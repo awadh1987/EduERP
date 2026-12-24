@@ -1,0 +1,2114 @@
+"""Finance Router: Tuition, Grants, Idempotent Receipts, Bank Proof Queue, WeasyPrint PDF & GL Reports."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import os
+import re
+import time
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlparse
+from uuid import UUID, uuid4
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import (
+    AuthenticatedUser,
+    assert_campus_access,
+    has_permission,
+    require_permission,
+)
+from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
+from app.modules.communications.communications_service import (
+    enqueue_templated_notification,
+)
+from app.modules.finance.gl_service import (
+    compute_base_currency_amount,
+    compute_budget_vs_actual,
+    compute_income_statement,
+    compute_trial_balance,
+    post_invoice_journal,
+    post_receipt_journal,
+    quantize_fx,
+    quantize_money,
+    resolve_locked_fx_rate,
+)
+
+finance_router = APIRouter(prefix="/api/v1/finance", tags=["Finance & General Ledger"])
+
+TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "templates" / "pdf"
+MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media")).resolve()
+MAX_PROOF_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+ALLOWED_PROOF_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+WEBHOOK_REPLAY_WINDOW_SECONDS = max(
+    30, int(os.getenv("PAYMENT_WEBHOOK_REPLAY_WINDOW_SECONDS", "300"))
+)
+
+
+def verify_webhook_hmac_and_timestamp(
+    secret: str,
+    raw_body: bytes,
+    signature_header: str | None,
+    timestamp_header: str | None,
+    *,
+    now_ts: int | None = None,
+    max_skew_seconds: int = WEBHOOK_REPLAY_WINDOW_SECONDS,
+) -> tuple[bool, str]:
+    """Verifies HMAC-SHA256 signature and timestamp replay window for payment gateway webhooks.
+
+    Signed payload format: ``f"{timestamp}.".encode("utf-8") + raw_body``.
+    """
+    if not secret or not secret.strip():
+        return False, "Webhook secret is not configured."
+    if not signature_header or not signature_header.strip():
+        return False, "Missing X-Webhook-Signature header."
+    if not timestamp_header or not timestamp_header.strip():
+        return False, "Missing X-Webhook-Timestamp header."
+
+    try:
+        req_ts = int(timestamp_header.strip())
+    except ValueError:
+        return False, "Invalid X-Webhook-Timestamp header (must be Unix epoch seconds)."
+
+    current_ts = int(time.time()) if now_ts is None else int(now_ts)
+    if abs(current_ts - req_ts) > max(1, int(max_skew_seconds)):
+        return False, "Webhook timestamp outside allowed replay window."
+
+    provided_sig = signature_header.strip()
+    if provided_sig.lower().startswith("sha256="):
+        provided_sig = provided_sig[7:].strip()
+
+    signed_payload = f"{req_ts}.".encode("utf-8") + raw_body
+    expected_sig = hmac.new(
+        secret.strip().encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected_sig, provided_sig):
+        return False, "Invalid webhook signature."
+
+    return True, "OK"
+
+_jinja_env = Environment(
+    loader=FileSystemLoader(str(TEMPLATE_DIR)),
+    autoescape=select_autoescape(["html", "xml"]),
+)
+
+
+# ------------------------------------------------------------------
+# Safe Asset Resolution for WeasyPrint PDF Receipts
+# ------------------------------------------------------------------
+def _sanitize_hex_color(value: str | None, fallback: str) -> str:
+    if value and _HEX_COLOR_RE.match(value.strip()):
+        return value.strip()
+    return fallback
+
+
+def _is_safe_public_url(raw_url: str) -> bool:
+    parsed = urlparse(raw_url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local") or host.endswith(".internal"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _resolve_branding_asset_for_pdf(raw_url: str | None) -> str | None:
+    if not raw_url:
+        return None
+    cleaned = raw_url.strip()
+    if cleaned.startswith("/media/"):
+        rel = cleaned[len("/media/"):].lstrip("/")
+        candidate = (MEDIA_ROOT / rel).resolve()
+        if candidate.is_relative_to(MEDIA_ROOT) and candidate.is_file():
+            return candidate.as_uri()
+        return None
+    if _is_safe_public_url(cleaned):
+        return cleaned
+    return None
+
+
+def _safe_weasyprint_url_fetcher(url: str) -> dict[str, Any]:
+    """Blocks SSRF & local file reads outside MEDIA_ROOT during PDF rendering."""
+    from weasyprint import default_url_fetcher
+
+    parsed = urlparse(url)
+    if parsed.scheme == "file":
+        candidate = Path(parsed.path).resolve()
+        if not candidate.is_relative_to(MEDIA_ROOT):
+            raise ValueError("Blocked local file access outside MEDIA_ROOT.")
+        return default_url_fetcher(url)
+    if _is_safe_public_url(url):
+        return default_url_fetcher(url)
+    raise ValueError("Blocked disallowed URL scheme or private host in PDF asset.")
+
+
+# ------------------------------------------------------------------
+# Request Schemas
+# ------------------------------------------------------------------
+class FeeStructureCreate(BaseModel):
+    campus_id: UUID
+    academic_year_id: UUID
+    program_grade_id: UUID | None = None
+    fee_category: Literal[
+        "TUITION",
+        "REGISTRATION",
+        "TRANSPORT",
+        "BOOKS",
+        "UNIFORM",
+        "ACTIVITY",
+        "MINISTRY_CAPITATION",
+    ]
+    name_en: str = Field(..., min_length=2, max_length=150)
+    name_ar: str = Field(..., min_length=2, max_length=150)
+    amount: Decimal = Field(..., ge=Decimal("0.00"))
+    revenue_account_code: str | None = Field(default=None, max_length=30)
+    is_mandatory: bool = True
+
+
+class InstallmentSpec(BaseModel):
+    label_en: str = Field(..., min_length=2, max_length=100)
+    label_ar: str = Field(..., min_length=2, max_length=100)
+    percentage: Decimal = Field(..., gt=Decimal("0.00"), le=Decimal("100.00"))
+    due_date: date
+    late_fee_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+
+
+class InstallmentGenerateRequest(BaseModel):
+    plan_type: Literal["ANNUAL", "TERMLY", "MONTHLY", "CUSTOM"] = "TERMLY"
+    first_due_date: date
+    installment_count: int = Field(default=3, ge=1, le=12)
+    late_fee_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    custom_installments: list[InstallmentSpec] | None = None
+
+
+class ScholarshipGrantCreate(BaseModel):
+    code: str = Field(..., min_length=2, max_length=40)
+    name_en: str = Field(..., min_length=2, max_length=150)
+    name_ar: str = Field(..., min_length=2, max_length=150)
+    grant_type: Literal[
+        "SCHOLARSHIP",
+        "SIBLING_DISCOUNT",
+        "FINANCIAL_AID",
+        "MINISTRY_GRANT",
+        "STAFF_CHILD",
+    ]
+    discount_mode: Literal["PERCENT", "FIXED"]
+    discount_value: Decimal = Field(..., ge=Decimal("0.00"))
+    funding_gl_account_code: str | None = Field(default=None, max_length=30)
+
+
+class StudentInvoiceCreate(BaseModel):
+    student_id: UUID
+    campus_id: UUID
+    academic_year_id: UUID
+    funding_source: Literal["PARENT", "MINISTRY_GRANT", "SCHOLARSHIP"] | None = None
+    fee_structure_id: UUID | None = None
+    scholarship_grant_id: UUID | None = None
+    auto_apply_sibling_discount: bool = True
+    gross_amount: Decimal = Field(..., ge=Decimal("0.00"))
+    due_date: date
+    currency_code: str = Field(default="YER", min_length=3, max_length=3)
+    fx_rate_used: Decimal | None = Field(default=None, gt=Decimal("0"))
+    idempotency_key: str | None = Field(default=None, max_length=64)
+
+
+class BatchInvoiceGenerateRequest(BaseModel):
+    campus_id: UUID
+    academic_year_id: UUID
+    fee_structure_id: UUID
+    program_grade_id: UUID | None = None
+    funding_source: Literal["PARENT", "MINISTRY_GRANT", "SCHOLARSHIP"] | None = None
+    auto_apply_sibling_discount: bool = True
+    currency_code: str = Field(default="YER", min_length=3, max_length=3)
+    fx_rate_used: Decimal | None = Field(default=None, gt=Decimal("0"))
+
+
+class PaymentReceiptCreate(BaseModel):
+    invoice_id: UUID
+    amount: Decimal = Field(..., gt=Decimal("0.00"))
+    payment_method: Literal[
+        "CASH",
+        "BANK_TRANSFER",
+        "CHEQUE",
+        "ONLINE_GATEWAY",
+        "MOBILE_WALLET",
+    ]
+    external_reference: str | None = Field(default=None, max_length=150)
+    proof_attachment_url: str | None = Field(default=None, max_length=500)
+    origin_node_id: str = Field(default="cloud", max_length=64)
+    currency_code: str = Field(default="YER", min_length=3, max_length=3)
+    fx_rate_used: Decimal | None = Field(default=None, gt=Decimal("0"))
+    idempotency_key: str | None = Field(default=None, max_length=64)
+    notify_locale: Literal["ar", "en"] = "ar"
+
+
+class ReceiptVerificationDecision(BaseModel):
+    decision: Literal["APPROVE", "REJECT"]
+    notes: str | None = Field(default=None, max_length=500)
+    notify_locale: Literal["ar", "en"] = "ar"
+
+
+class GatewayWebhookPayload(BaseModel):
+    invoice_id: UUID
+    amount: Decimal = Field(..., gt=Decimal("0.00"))
+    transaction_id: str = Field(..., min_length=4, max_length=150)
+    status: Literal["SUCCEEDED", "FAILED"]
+    payment_method: Literal["ONLINE_GATEWAY", "MOBILE_WALLET"] = "ONLINE_GATEWAY"
+    currency_code: str = Field(default="YER", min_length=3, max_length=3)
+    fx_rate_used: Decimal | None = Field(default=None, gt=Decimal("0"))
+
+
+# ------------------------------------------------------------------
+# Helpers: Public/Private Discount & Receipt Notification
+# ------------------------------------------------------------------
+async def _calculate_discount_for_student(
+    db: AsyncSession,
+    *,
+    student_id: UUID,
+    gross_amount: Decimal,
+    scholarship_grant_id: UUID | None,
+    auto_apply_sibling_discount: bool,
+    institution_sector: str,
+) -> tuple[Decimal, UUID | None]:
+    """Computes explicit scholarship or automatic sibling discount for Private schools."""
+    gross = quantize_money(gross_amount)
+    if gross <= Decimal("0.00"):
+        return Decimal("0.00"), scholarship_grant_id
+
+    grant_row = None
+    if scholarship_grant_id is not None:
+        grant_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id, discount_mode, discount_value
+                    FROM scholarships_and_grants
+                    WHERE id = :gid AND is_active = TRUE
+                    """
+                ),
+                {"gid": scholarship_grant_id},
+            )
+        ).mappings().first()
+        if not grant_row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Scholarship or grant rule not found or inactive.",
+            )
+    elif auto_apply_sibling_discount and institution_sector == "PRIVATE":
+        # Check if any linked guardian has >= 2 active students enrolled
+        sibling_count = (
+            await db.execute(
+                text(
+                    """
+                    SELECT COALESCE(MAX(cnt), 0) AS max_siblings
+                    FROM (
+                        SELECT sg2.guardian_id, COUNT(DISTINCT sg2.student_id) AS cnt
+                        FROM student_guardians sg1
+                        JOIN student_guardians sg2 ON sg2.guardian_id = sg1.guardian_id
+                        JOIN students st ON st.id = sg2.student_id AND st.status = 'ACTIVE'
+                        WHERE sg1.student_id = :student_id
+                        GROUP BY sg2.guardian_id
+                    ) t
+                    """
+                ),
+                {"student_id": student_id},
+            )
+        ).scalar_one()
+        if int(sibling_count or 0) >= 2:
+            grant_row = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id, discount_mode, discount_value
+                        FROM scholarships_and_grants
+                        WHERE grant_type = 'SIBLING_DISCOUNT' AND is_active = TRUE
+                        ORDER BY discount_value DESC
+                        LIMIT 1
+                        """
+                    )
+                )
+            ).mappings().first()
+
+    if not grant_row:
+        return Decimal("0.00"), None
+
+    if grant_row["discount_mode"] == "PERCENT":
+        pct = min(Decimal("100.00"), quantize_money(grant_row["discount_value"]))
+        discount = quantize_money(gross * pct / Decimal("100.00"))
+    else:
+        discount = min(gross, quantize_money(grant_row["discount_value"]))
+
+    return discount, grant_row["id"]
+
+
+async def _enqueue_fee_receipt_notification(
+    db: AsyncSession,
+    *,
+    student_id: UUID,
+    receipt_no: str,
+    amount: Decimal,
+    balance: Decimal,
+    currency_code: str,
+    locale: str = "ar",
+) -> None:
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT s.full_name_en, s.full_name_ar, g.phone
+                FROM students s
+                LEFT JOIN student_guardians sg ON sg.student_id = s.id AND sg.is_financial_sponsor = TRUE
+                LEFT JOIN guardians g ON g.id = sg.guardian_id
+                WHERE s.id = :student_id
+                LIMIT 1
+                """
+            ),
+            {"student_id": student_id},
+        )
+    ).mappings().first()
+
+    if not row or not row["phone"]:
+        return
+
+    student_name = row["full_name_ar"] if locale == "ar" else row["full_name_en"]
+    try:
+        await enqueue_templated_notification(
+            db,
+            event_code="FEE_RECEIPT",
+            channel="WHATSAPP",
+            recipient=str(row["phone"]),
+            locale=locale,
+            variables={
+                "receipt_no": receipt_no,
+                "student_name": student_name,
+                "amount": f"{quantize_money(amount):.2f}",
+                "balance": f"{quantize_money(balance):.2f}",
+                "currency": currency_code,
+            },
+        )
+    except HTTPException:
+        # Never roll back a verified payment receipt if the optional comms template was removed
+        return
+
+
+# ------------------------------------------------------------------
+# 1. Fee Structures & Installment Schedules
+# ------------------------------------------------------------------
+@finance_router.post("/fee-structures", status_code=status.HTTP_201_CREATED)
+async def create_fee_structure(
+    payload: FeeStructureCreate,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    assert_campus_access(current_user, payload.campus_id)
+
+    # Separated Public vs. Private school rules from PRD Section 4
+    if tenant.institution_sector == "PUBLIC" and payload.fee_category == "TUITION" and payload.amount > Decimal("0.00"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Public/Government schools enforce zero-tuition defaults. "
+                "Use fee_category='MINISTRY_CAPITATION' for government grants or 'ACTIVITY' for nominal fees."
+            ),
+        )
+
+    revenue_account_id = None
+    if payload.revenue_account_code:
+        revenue_account_id = (
+            await db.execute(
+                text(
+                    "SELECT id FROM gl_accounts WHERE code = :code AND account_type = 'REVENUE' AND is_active = TRUE"
+                ),
+                {"code": payload.revenue_account_code},
+            )
+        ).scalar_one_or_none()
+        if revenue_account_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Revenue GL account '{payload.revenue_account_code}' not found.",
+            )
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO fee_structures (
+                    campus_id, academic_year_id, program_grade_id, fee_category,
+                    name_en, name_ar, amount, revenue_account_id, is_mandatory
+                )
+                VALUES (
+                    :campus_id, :academic_year_id, :program_grade_id, :fee_category,
+                    :name_en, :name_ar, :amount, :revenue_account_id, :is_mandatory
+                )
+                RETURNING id, campus_id, academic_year_id, program_grade_id, fee_category,
+                          name_en, name_ar, amount, is_mandatory, created_at
+                """
+            ),
+            {
+                "campus_id": payload.campus_id,
+                "academic_year_id": payload.academic_year_id,
+                "program_grade_id": payload.program_grade_id,
+                "fee_category": payload.fee_category,
+                "name_en": payload.name_en.strip(),
+                "name_ar": payload.name_ar.strip(),
+                "amount": quantize_money(payload.amount),
+                "revenue_account_id": revenue_account_id,
+                "is_mandatory": payload.is_mandatory,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {
+        "id": str(row["id"]),
+        "campus_id": str(row["campus_id"]),
+        "fee_category": row["fee_category"],
+        "name_en": row["name_en"],
+        "name_ar": row["name_ar"],
+        "amount": float(row["amount"]),
+        "institution_sector": tenant.institution_sector,
+    }
+
+
+@finance_router.get("/fee-structures")
+async def list_fee_structures(
+    campus_id: UUID | None = Query(default=None),
+    academic_year_id: UUID | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    if campus_id is not None:
+        assert_campus_access(current_user, campus_id)
+
+    conditions = ["1=1"]
+    params: dict[str, Any] = {}
+    if campus_id is not None:
+        conditions.append("fs.campus_id = :campus_id")
+        params["campus_id"] = campus_id
+    elif current_user.campus_ids and "*" not in current_user.permissions:
+        conditions.append("fs.campus_id = ANY(:allowed_campuses)")
+        params["allowed_campuses"] = [UUID(c) for c in current_user.campus_ids]
+    if academic_year_id is not None:
+        conditions.append("fs.academic_year_id = :academic_year_id")
+        params["academic_year_id"] = academic_year_id
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT fs.id, fs.campus_id, fs.academic_year_id, fs.program_grade_id,
+                       fs.fee_category, fs.name_en, fs.name_ar, fs.amount, fs.is_mandatory,
+                       ga.code AS revenue_account_code
+                FROM fee_structures fs
+                LEFT JOIN gl_accounts ga ON ga.id = fs.revenue_account_id
+                WHERE {' AND '.join(conditions)}
+                ORDER BY fs.created_at DESC
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    return [
+        {
+            "id": str(r["id"]),
+            "campus_id": str(r["campus_id"]),
+            "academic_year_id": str(r["academic_year_id"]),
+            "program_grade_id": str(r["program_grade_id"]) if r["program_grade_id"] else None,
+            "fee_category": r["fee_category"],
+            "name_en": r["name_en"],
+            "name_ar": r["name_ar"],
+            "amount": float(r["amount"]),
+            "revenue_account_code": r["revenue_account_code"],
+            "is_mandatory": r["is_mandatory"],
+        }
+        for r in rows
+    ]
+
+
+@finance_router.post(
+    "/fee-structures/{fee_structure_id}/installments/generate",
+    status_code=status.HTTP_201_CREATED,
+)
+async def generate_installment_schedule(
+    fee_structure_id: UUID,
+    payload: InstallmentGenerateRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    fs = (
+        await db.execute(
+            text("SELECT id, campus_id, amount FROM fee_structures WHERE id = :id"),
+            {"id": fee_structure_id},
+        )
+    ).mappings().first()
+    if not fs:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fee structure not found.")
+    assert_campus_access(current_user, fs["campus_id"])
+
+    specs: list[InstallmentSpec] = []
+    if payload.plan_type == "CUSTOM":
+        if not payload.custom_installments:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="custom_installments must be provided when plan_type='CUSTOM'.",
+            )
+        specs = payload.custom_installments
+    else:
+        count = 1 if payload.plan_type == "ANNUAL" else payload.installment_count
+        step_days = 90 if payload.plan_type == "TERMLY" else 30
+        base_pct = quantize_money(Decimal("100.00") / Decimal(count))
+        running = Decimal("0.00")
+        for idx in range(1, count + 1):
+            pct = quantize_money(Decimal("100.00") - running) if idx == count else base_pct
+            running += pct
+            specs.append(
+                InstallmentSpec(
+                    label_en=f"Installment {idx} of {count}",
+                    label_ar=f"القسط {idx} من {count}",
+                    percentage=pct,
+                    due_date=payload.first_due_date + timedelta(days=step_days * (idx - 1)),
+                    late_fee_amount=payload.late_fee_amount,
+                )
+            )
+
+    total_pct = sum((quantize_money(s.percentage) for s in specs), Decimal("0.00"))
+    if total_pct != Decimal("100.00"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Installment percentages must sum to 100.00% (got {total_pct}%).",
+        )
+
+    await db.execute(
+        text("DELETE FROM fee_installment_schedules WHERE fee_structure_id = :fs_id"),
+        {"fs_id": fee_structure_id},
+    )
+
+    created = []
+    for idx, item in enumerate(specs, start=1):
+        row = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO fee_installment_schedules (
+                        fee_structure_id, installment_no, label_en, label_ar,
+                        percentage, due_date, late_fee_amount
+                    )
+                    VALUES (
+                        :fs_id, :no, :label_en, :label_ar, :percentage, :due_date, :late_fee
+                    )
+                    RETURNING id, installment_no, label_en, label_ar, percentage, due_date, late_fee_amount
+                    """
+                ),
+                {
+                    "fs_id": fee_structure_id,
+                    "no": idx,
+                    "label_en": item.label_en.strip(),
+                    "label_ar": item.label_ar.strip(),
+                    "percentage": quantize_money(item.percentage),
+                    "due_date": item.due_date,
+                    "late_fee": quantize_money(item.late_fee_amount),
+                },
+            )
+        ).mappings().one()
+        created.append(
+            {
+                "id": str(row["id"]),
+                "installment_no": row["installment_no"],
+                "label_en": row["label_en"],
+                "label_ar": row["label_ar"],
+                "percentage": float(row["percentage"]),
+                "due_date": str(row["due_date"]),
+                "late_fee_amount": float(row["late_fee_amount"]),
+            }
+        )
+
+    await db.commit()
+    return {"fee_structure_id": str(fee_structure_id), "installments": created}
+
+
+# ------------------------------------------------------------------
+# 2. Scholarships, Sibling Discounts & Ministry Grants
+# ------------------------------------------------------------------
+@finance_router.post("/scholarships", status_code=status.HTTP_201_CREATED)
+async def create_scholarship_or_grant(
+    payload: ScholarshipGrantCreate,
+    _current_user: AuthenticatedUser = Depends(require_permission("finance.scholarships.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    if payload.discount_mode == "PERCENT" and payload.discount_value > Decimal("100.00"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Percentage discount cannot exceed 100.00%.",
+        )
+
+    gl_id = None
+    if payload.funding_gl_account_code:
+        gl_id = (
+            await db.execute(
+                text("SELECT id FROM gl_accounts WHERE code = :code AND is_active = TRUE"),
+                {"code": payload.funding_gl_account_code},
+            )
+        ).scalar_one_or_none()
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO scholarships_and_grants (
+                    code, name_en, name_ar, grant_type, discount_mode,
+                    discount_value, funding_gl_account_id
+                )
+                VALUES (
+                    :code, :name_en, :name_ar, :grant_type, :discount_mode,
+                    :discount_value, :gl_id
+                )
+                RETURNING id, code, name_en, name_ar, grant_type, discount_mode, discount_value, is_active
+                """
+            ),
+            {
+                "code": payload.code.strip().upper(),
+                "name_en": payload.name_en.strip(),
+                "name_ar": payload.name_ar.strip(),
+                "grant_type": payload.grant_type,
+                "discount_mode": payload.discount_mode,
+                "discount_value": quantize_money(payload.discount_value),
+                "gl_id": gl_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {
+        "id": str(row["id"]),
+        "code": row["code"],
+        "name_en": row["name_en"],
+        "name_ar": row["name_ar"],
+        "grant_type": row["grant_type"],
+        "discount_mode": row["discount_mode"],
+        "discount_value": float(row["discount_value"]),
+        "is_active": row["is_active"],
+    }
+
+
+@finance_router.get("/scholarships")
+async def list_scholarships(
+    _current_user: AuthenticatedUser = Depends(require_permission("finance.scholarships.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id, code, name_en, name_ar, grant_type, discount_mode, discount_value, is_active
+                FROM scholarships_and_grants
+                ORDER BY code ASC
+                """
+            )
+        )
+    ).mappings().all()
+    return [
+        {
+            "id": str(r["id"]),
+            "code": r["code"],
+            "name_en": r["name_en"],
+            "name_ar": r["name_ar"],
+            "grant_type": r["grant_type"],
+            "discount_mode": r["discount_mode"],
+            "discount_value": float(r["discount_value"]),
+            "is_active": r["is_active"],
+        }
+        for r in rows
+    ]
+
+
+# ------------------------------------------------------------------
+# 3. Student Invoices (PARENT vs. MINISTRY_GRANT) + Batch Generation
+# ------------------------------------------------------------------
+@finance_router.post("/invoices", status_code=status.HTTP_201_CREATED)
+async def create_student_invoice(
+    payload: StudentInvoiceCreate,
+    idempotency_header: str | None = Header(default=None, alias="Idempotency-Key"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    assert_campus_access(current_user, payload.campus_id)
+    idem_key = (idempotency_header or payload.idempotency_key or "").strip() or None
+
+    if idem_key:
+        existing = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id, invoice_no, student_id, funding_source, gross_amount,
+                           discount_amount, net_amount, paid_amount, due_date, status
+                    FROM student_invoices
+                    WHERE idempotency_key = :idem
+                    """
+                ),
+                {"idem": idem_key},
+            )
+        ).mappings().first()
+        if existing:
+            return {
+                "id": str(existing["id"]),
+                "invoice_no": existing["invoice_no"],
+                "student_id": str(existing["student_id"]),
+                "funding_source": existing["funding_source"],
+                "gross_amount": float(existing["gross_amount"]),
+                "discount_amount": float(existing["discount_amount"]),
+                "net_amount": float(existing["net_amount"]),
+                "paid_amount": float(existing["paid_amount"]),
+                "due_date": str(existing["due_date"]),
+                "status": existing["status"],
+                "idempotent_replay": True,
+            }
+
+    effective_funding = payload.funding_source or (
+        "MINISTRY_GRANT" if tenant.institution_sector == "PUBLIC" else "PARENT"
+    )
+    gross = quantize_money(payload.gross_amount)
+    discount, applied_grant_id = await _calculate_discount_for_student(
+        db,
+        student_id=payload.student_id,
+        gross_amount=gross,
+        scholarship_grant_id=payload.scholarship_grant_id,
+        auto_apply_sibling_discount=payload.auto_apply_sibling_discount,
+        institution_sector=tenant.institution_sector,
+    )
+    net = max(Decimal("0.00"), quantize_money(gross - discount))
+    initial_status = "PAID" if net == Decimal("0.00") else "UNPAID"
+    invoice_no = f"INV-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
+    inv_currency = payload.currency_code.upper()
+    base_currency = (tenant.currency_code or "YER").upper()
+    inv_fx_rate = (
+        quantize_fx(payload.fx_rate_used)
+        if payload.fx_rate_used is not None
+        else await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=inv_currency
+        )
+    )
+    inv_base_amount = compute_base_currency_amount(
+        net,
+        currency_code=inv_currency,
+        fx_rate_used=inv_fx_rate,
+        base_currency=base_currency,
+    )
+
+    inv = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO student_invoices (
+                    invoice_no, student_id, campus_id, academic_year_id,
+                    funding_source, scholarship_grant_id, gross_amount,
+                    discount_amount, net_amount, paid_amount, due_date,
+                    currency_code, fx_rate_used, base_currency_amount,
+                    status, idempotency_key
+                )
+                VALUES (
+                    :invoice_no, :student_id, :campus_id, :academic_year_id,
+                    :funding_source, :grant_id, :gross,
+                    :discount, :net, 0.00, :due_date,
+                    :currency_code, :fx_rate_used, :base_currency_amount,
+                    :status, :idem_key
+                )
+                RETURNING id, invoice_no, student_id, funding_source, gross_amount,
+                          discount_amount, net_amount, paid_amount, due_date,
+                          currency_code, fx_rate_used, base_currency_amount, status
+                """
+            ),
+            {
+                "invoice_no": invoice_no,
+                "student_id": payload.student_id,
+                "campus_id": payload.campus_id,
+                "academic_year_id": payload.academic_year_id,
+                "funding_source": effective_funding,
+                "grant_id": applied_grant_id,
+                "gross": gross,
+                "discount": discount,
+                "net": net,
+                "due_date": payload.due_date,
+                "currency_code": inv_currency,
+                "fx_rate_used": inv_fx_rate,
+                "base_currency_amount": inv_base_amount,
+                "status": initial_status,
+                "idem_key": idem_key,
+            },
+        )
+    ).mappings().one()
+
+    gl_result = await post_invoice_journal(
+        db,
+        campus_id=payload.campus_id,
+        invoice_id=inv["id"],
+        invoice_no=inv["invoice_no"],
+        entry_date=date.today(),
+        funding_source=effective_funding,
+        gross_amount=gross,
+        discount_amount=discount,
+        net_amount=net,
+        created_by=current_user.user_id,
+        currency_code=inv_currency,
+        fx_rate_used=inv_fx_rate,
+    )
+    await db.commit()
+    return {
+        "id": str(inv["id"]),
+        "invoice_no": inv["invoice_no"],
+        "student_id": str(inv["student_id"]),
+        "funding_source": inv["funding_source"],
+        "gross_amount": float(inv["gross_amount"]),
+        "discount_amount": float(inv["discount_amount"]),
+        "net_amount": float(inv["net_amount"]),
+        "paid_amount": float(inv["paid_amount"]),
+        "currency_code": inv["currency_code"],
+        "fx_rate_used": float(inv["fx_rate_used"]),
+        "base_currency_amount": float(inv["base_currency_amount"]),
+        "due_date": str(inv["due_date"]),
+        "status": inv["status"],
+        "journal_entry": gl_result,
+        "idempotent_replay": False,
+    }
+
+
+@finance_router.post("/invoices/generate-batch", status_code=status.HTTP_201_CREATED)
+async def generate_batch_installment_invoices(
+    payload: BatchInvoiceGenerateRequest,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Generates installment invoices for all enrolled students matching the fee structure."""
+    assert_campus_access(current_user, payload.campus_id)
+
+    fs = (
+        await db.execute(
+            text(
+                """
+                SELECT fs.id, fs.amount, fs.program_grade_id, ga.code AS revenue_account_code
+                FROM fee_structures fs
+                LEFT JOIN gl_accounts ga ON ga.id = fs.revenue_account_id
+                WHERE fs.id = :fs_id AND fs.campus_id = :campus_id
+                """
+            ),
+            {"fs_id": payload.fee_structure_id, "campus_id": payload.campus_id},
+        )
+    ).mappings().first()
+    if not fs:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fee structure not found.")
+
+    installments = (
+        await db.execute(
+            text(
+                """
+                SELECT installment_no, percentage, due_date
+                FROM fee_installment_schedules
+                WHERE fee_structure_id = :fs_id
+                ORDER BY installment_no ASC
+                """
+            ),
+            {"fs_id": payload.fee_structure_id},
+        )
+    ).mappings().all()
+
+    if not installments:
+        installments = [{"installment_no": 1, "percentage": Decimal("100.00"), "due_date": date.today() + timedelta(days=30)}]
+
+    target_program = payload.program_grade_id or fs["program_grade_id"]
+    student_sql = """
+        SELECT DISTINCT se.student_id
+        FROM student_enrollments se
+        JOIN students s ON s.id = se.student_id
+        WHERE se.campus_id = :campus_id
+          AND se.academic_year_id = :academic_year_id
+          AND se.enrollment_status = 'ENROLLED'
+          AND s.status = 'ACTIVE'
+    """
+    params: dict[str, Any] = {
+        "campus_id": payload.campus_id,
+        "academic_year_id": payload.academic_year_id,
+    }
+    if target_program is not None:
+        student_sql += " AND se.program_grade_id = :program_grade_id"
+        params["program_grade_id"] = target_program
+
+    student_rows = (await db.execute(text(student_sql), params)).mappings().all()
+    effective_funding = payload.funding_source or (
+        "MINISTRY_GRANT" if tenant.institution_sector == "PUBLIC" else "PARENT"
+    )
+
+    created_count = 0
+    skipped_count = 0
+    batch_currency = payload.currency_code.upper()
+    base_currency = (tenant.currency_code or "YER").upper()
+    batch_fx_rate = (
+        quantize_fx(payload.fx_rate_used)
+        if payload.fx_rate_used is not None
+        else await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=batch_currency
+        )
+    )
+    for sr in student_rows:
+        sid = sr["student_id"]
+        for inst in installments:
+            idem_key = f"batch:{payload.fee_structure_id}:{sid}:inst{inst['installment_no']}"[:64]
+            exists = (
+                await db.execute(
+                    text("SELECT id FROM student_invoices WHERE idempotency_key = :k"),
+                    {"k": idem_key},
+                )
+            ).scalar_one_or_none()
+            if exists:
+                skipped_count += 1
+                continue
+
+            gross = quantize_money(Decimal(str(fs["amount"])) * Decimal(str(inst["percentage"])) / Decimal("100.00"))
+            discount, grant_id = await _calculate_discount_for_student(
+                db,
+                student_id=sid,
+                gross_amount=gross,
+                scholarship_grant_id=None,
+                auto_apply_sibling_discount=payload.auto_apply_sibling_discount,
+                institution_sector=tenant.institution_sector,
+            )
+            net = max(Decimal("0.00"), quantize_money(gross - discount))
+            base_amt = compute_base_currency_amount(
+                net,
+                currency_code=batch_currency,
+                fx_rate_used=batch_fx_rate,
+                base_currency=base_currency,
+            )
+            inv_no = f"INV-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
+            inv_id = (
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO student_invoices (
+                            invoice_no, student_id, campus_id, academic_year_id,
+                            funding_source, scholarship_grant_id, gross_amount,
+                            discount_amount, net_amount, paid_amount, due_date,
+                            currency_code, fx_rate_used, base_currency_amount,
+                            status, idempotency_key
+                        )
+                        VALUES (
+                            :inv_no, :sid, :campus_id, :ay_id,
+                            :funding_source, :grant_id, :gross,
+                            :discount, :net, 0.00, :due_date,
+                            :currency_code, :fx_rate_used, :base_currency_amount,
+                            :status, :idem_key
+                        )
+                        RETURNING id
+                        """
+                    ),
+                    {
+                        "inv_no": inv_no,
+                        "sid": sid,
+                        "campus_id": payload.campus_id,
+                        "ay_id": payload.academic_year_id,
+                        "funding_source": effective_funding,
+                        "grant_id": grant_id,
+                        "gross": gross,
+                        "discount": discount,
+                        "net": net,
+                        "due_date": inst["due_date"],
+                        "currency_code": batch_currency,
+                        "fx_rate_used": batch_fx_rate,
+                        "base_currency_amount": base_amt,
+                        "status": "PAID" if net == Decimal("0.00") else "UNPAID",
+                        "idem_key": idem_key,
+                    },
+                )
+            ).scalar_one()
+
+            await post_invoice_journal(
+                db,
+                campus_id=payload.campus_id,
+                invoice_id=inv_id,
+                invoice_no=inv_no,
+                entry_date=date.today(),
+                funding_source=effective_funding,
+                gross_amount=gross,
+                discount_amount=discount,
+                net_amount=net,
+                revenue_account_code=fs["revenue_account_code"],
+                created_by=current_user.user_id,
+                currency_code=batch_currency,
+                fx_rate_used=batch_fx_rate,
+            )
+            created_count += 1
+
+    await db.commit()
+    return {
+        "created_invoices": created_count,
+        "skipped_existing": skipped_count,
+        "funding_source": effective_funding,
+        "institution_sector": tenant.institution_sector,
+    }
+
+
+@finance_router.get("/invoices")
+async def list_student_invoices(
+    campus_id: UUID | None = Query(default=None),
+    student_id: UUID | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    funding_source: str | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    if campus_id is not None:
+        assert_campus_access(current_user, campus_id)
+
+    conditions = ["1=1"]
+    params: dict[str, Any] = {}
+    if campus_id is not None:
+        conditions.append("si.campus_id = :campus_id")
+        params["campus_id"] = campus_id
+    elif current_user.campus_ids and "*" not in current_user.permissions:
+        conditions.append("si.campus_id = ANY(:allowed_campuses)")
+        params["allowed_campuses"] = [UUID(c) for c in current_user.campus_ids]
+    if student_id is not None:
+        conditions.append("si.student_id = :student_id")
+        params["student_id"] = student_id
+    if status_filter:
+        conditions.append("si.status = :status_filter")
+        params["status_filter"] = status_filter
+    if funding_source:
+        conditions.append("si.funding_source = :funding_source")
+        params["funding_source"] = funding_source
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT si.id, si.invoice_no, si.student_id, s.admission_no,
+                       s.full_name_en, s.full_name_ar, si.campus_id, si.funding_source,
+                       si.gross_amount, si.discount_amount, si.net_amount, si.paid_amount,
+                       si.due_date, si.status
+                FROM student_invoices si
+                JOIN students s ON s.id = si.student_id
+                WHERE {' AND '.join(conditions)}
+                ORDER BY si.due_date ASC, si.created_at DESC
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    return [
+        {
+            "id": str(r["id"]),
+            "invoice_no": r["invoice_no"],
+            "student_id": str(r["student_id"]),
+            "admission_no": r["admission_no"],
+            "student_name_en": r["full_name_en"],
+            "student_name_ar": r["full_name_ar"],
+            "campus_id": str(r["campus_id"]),
+            "funding_source": r["funding_source"],
+            "gross_amount": float(r["gross_amount"]),
+            "discount_amount": float(r["discount_amount"]),
+            "net_amount": float(r["net_amount"]),
+            "paid_amount": float(r["paid_amount"]),
+            "remaining_balance": float(quantize_money(r["net_amount"]) - quantize_money(r["paid_amount"])),
+            "due_date": str(r["due_date"]),
+            "status": r["status"],
+        }
+        for r in rows
+    ]
+
+
+# ------------------------------------------------------------------
+# 4. Idempotent Receipt Collection, Bank Proof Upload & Verification Queue
+# ------------------------------------------------------------------
+@finance_router.post("/receipts", status_code=status.HTTP_201_CREATED)
+async def collect_payment_receipt(
+    payload: PaymentReceiptCreate,
+    idempotency_header: str | None = Header(default=None, alias="Idempotency-Key"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.receipts.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Idempotently records Cash, Cheque, Online, Mobile Wallet, or Bank Transfer receipt."""
+    idem_key = (idempotency_header or payload.idempotency_key or "").strip() or None
+    if idem_key:
+        existing = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id, receipt_no, invoice_id, student_id, amount,
+                           payment_method, verification_status, paid_at
+                    FROM payment_receipts
+                    WHERE idempotency_key = :idem
+                    """
+                ),
+                {"idem": idem_key},
+            )
+        ).mappings().first()
+        if existing:
+            return {
+                "id": str(existing["id"]),
+                "receipt_no": existing["receipt_no"],
+                "invoice_id": str(existing["invoice_id"]),
+                "student_id": str(existing["student_id"]),
+                "amount": float(existing["amount"]),
+                "payment_method": existing["payment_method"],
+                "verification_status": existing["verification_status"],
+                "paid_at": existing["paid_at"].isoformat(),
+                "idempotent_replay": True,
+            }
+
+    inv = (
+        await db.execute(
+            text(
+                """
+                SELECT id, student_id, campus_id, funding_source, net_amount, paid_amount, status
+                FROM student_invoices
+                WHERE id = :invoice_id
+                FOR UPDATE
+                """
+            ),
+            {"invoice_id": payload.invoice_id},
+        )
+    ).mappings().first()
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student invoice not found.")
+    assert_campus_access(current_user, inv["campus_id"])
+    if inv["status"] == "CANCELLED":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot pay a cancelled invoice.")
+
+    net_amt = quantize_money(inv["net_amount"])
+    paid_amt = quantize_money(inv["paid_amount"])
+    pay_amt = quantize_money(payload.amount)
+    remaining = net_amt - paid_amt
+    if pay_amt > remaining:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Payment amount ({pay_amt}) exceeds remaining invoice balance ({remaining}).",
+        )
+
+    # BANK_TRANSFER enters Accountant verification queue until deposit slip is approved
+    is_pending = payload.payment_method == "BANK_TRANSFER"
+    verification_status = "PENDING_VERIFICATION" if is_pending else "VERIFIED"
+    node_prefix = re.sub(r"[^A-Za-z0-9]", "", payload.origin_node_id.upper())[:8] or "CLOUD"
+    receipt_no = f"{node_prefix}-RCP-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
+    rcp_currency = payload.currency_code.upper()
+    base_currency = (tenant.currency_code or "YER").upper()
+    rcp_fx_rate = (
+        quantize_fx(payload.fx_rate_used)
+        if payload.fx_rate_used is not None
+        else await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=rcp_currency
+        )
+    )
+    rcp_base_amount = compute_base_currency_amount(
+        pay_amt,
+        currency_code=rcp_currency,
+        fx_rate_used=rcp_fx_rate,
+        base_currency=base_currency,
+    )
+
+    rec = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO payment_receipts (
+                    receipt_no, invoice_id, student_id, amount, payment_method,
+                    external_reference, proof_attachment_url, verification_status,
+                    currency_code, fx_rate_used, base_currency_amount,
+                    received_by, verified_by, idempotency_key, origin_node_id
+                )
+                VALUES (
+                    :receipt_no, :invoice_id, :student_id, :amount, :payment_method,
+                    :external_reference, :proof_url, :verification_status,
+                    :currency_code, :fx_rate_used, :base_currency_amount,
+                    :received_by, :verified_by, :idem_key, :origin_node_id
+                )
+                RETURNING id, receipt_no, invoice_id, student_id, amount,
+                          currency_code, fx_rate_used, base_currency_amount,
+                          payment_method, verification_status, paid_at
+                """
+            ),
+            {
+                "receipt_no": receipt_no,
+                "invoice_id": inv["id"],
+                "student_id": inv["student_id"],
+                "amount": pay_amt,
+                "payment_method": payload.payment_method,
+                "external_reference": payload.external_reference,
+                "proof_url": payload.proof_attachment_url,
+                "verification_status": verification_status,
+                "currency_code": rcp_currency,
+                "fx_rate_used": rcp_fx_rate,
+                "base_currency_amount": rcp_base_amount,
+                "received_by": current_user.user_id,
+                "verified_by": None if is_pending else current_user.user_id,
+                "idem_key": idem_key,
+                "origin_node_id": payload.origin_node_id,
+            },
+        )
+    ).mappings().one()
+
+    gl_result = None
+    new_balance = remaining
+    if not is_pending:
+        new_paid = paid_amt + pay_amt
+        new_status = "PAID" if new_paid >= net_amt else "PARTIAL"
+        new_balance = net_amt - new_paid
+        await db.execute(
+            text(
+                """
+                UPDATE student_invoices
+                SET paid_amount = :new_paid, status = :new_status, updated_at = NOW()
+                WHERE id = :invoice_id
+                """
+            ),
+            {"new_paid": new_paid, "new_status": new_status, "invoice_id": inv["id"]},
+        )
+        gl_result = await post_receipt_journal(
+            db,
+            campus_id=inv["campus_id"],
+            receipt_id=rec["id"],
+            receipt_no=rec["receipt_no"],
+            entry_date=date.today(),
+            amount=pay_amt,
+            payment_method=payload.payment_method,
+            funding_source=inv["funding_source"],
+            created_by=current_user.user_id,
+            currency_code=rcp_currency,
+            fx_rate_used=rcp_fx_rate,
+        )
+        await _enqueue_fee_receipt_notification(
+            db,
+            student_id=inv["student_id"],
+            receipt_no=rec["receipt_no"],
+            amount=pay_amt,
+            balance=new_balance,
+            currency_code=rcp_currency,
+            locale=payload.notify_locale,
+        )
+
+    await db.commit()
+    return {
+        "id": str(rec["id"]),
+        "receipt_no": rec["receipt_no"],
+        "invoice_id": str(rec["invoice_id"]),
+        "student_id": str(rec["student_id"]),
+        "amount": float(rec["amount"]),
+        "currency_code": rec["currency_code"],
+        "fx_rate_used": float(rec["fx_rate_used"]),
+        "base_currency_amount": float(rec["base_currency_amount"]),
+        "payment_method": rec["payment_method"],
+        "verification_status": rec["verification_status"],
+        "remaining_balance": float(new_balance),
+        "journal_entry": gl_result,
+        "idempotent_replay": False,
+    }
+
+
+@finance_router.post("/receipts/{receipt_id}/proof")
+async def upload_bank_transfer_proof(
+    receipt_id: UUID,
+    file: UploadFile = File(...),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("portal.receipts.upload")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Securely stores bank deposit slip / transfer receipt photo for accountant verification."""
+    rec = (
+        await db.execute(
+            text(
+                """
+                SELECT pr.id, pr.student_id, pr.verification_status, si.campus_id
+                FROM payment_receipts pr
+                JOIN student_invoices si ON si.id = pr.invoice_id
+                WHERE pr.id = :rid
+                """
+            ),
+            {"rid": receipt_id},
+        )
+    ).mappings().first()
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found.")
+
+    # Parents may only upload proof for their own linked children
+    if not has_permission(current_user.permissions, "finance.receipts.write"):
+        linked = (
+            await db.execute(
+                text(
+                    """
+                    SELECT 1
+                    FROM student_guardians sg
+                    JOIN guardians g ON g.id = sg.guardian_id
+                    WHERE sg.student_id = :sid AND g.user_id = :uid
+                    """
+                ),
+                {"sid": rec["student_id"], "uid": current_user.user_id},
+            )
+        ).scalar_one_or_none()
+        if not linked:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not authorized to upload payment proof for this student.",
+            )
+    else:
+        assert_campus_access(current_user, rec["campus_id"])
+
+    original_name = Path(file.filename or "receipt.png").name
+    ext = Path(original_name).suffix.lower()
+    if ext not in ALLOWED_PROOF_EXTS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported proof file type '{ext}'. Allowed: {sorted(ALLOWED_PROOF_EXTS)}.",
+        )
+
+    data = await file.read()
+    if not data or len(data) > MAX_PROOF_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Proof attachment must be non-empty and under 10 MB.",
+        )
+
+    tenant_slug = re.sub(r"[^a-z0-9_-]", "", tenant.slug.lower()) or "tenant"
+    dest_dir = (MEDIA_ROOT / tenant_slug / "receipts").resolve()
+    if not dest_dir.is_relative_to(MEDIA_ROOT):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid storage path.")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = f"{uuid4().hex}{ext}"
+    dest_path = (dest_dir / safe_name).resolve()
+    if not dest_path.is_relative_to(dest_dir):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid target path.")
+
+    dest_path.write_bytes(data)
+    checksum = hashlib.sha256(data).hexdigest()
+    public_url = f"/media/{tenant_slug}/receipts/{safe_name}"
+
+    await db.execute(
+        text(
+            """
+            INSERT INTO media_assets (
+                folder, original_filename, public_url, mime_type,
+                size_bytes, checksum_sha256, uploaded_by
+            )
+            VALUES (
+                'receipts', :orig_name, :public_url, :mime_type,
+                :size_bytes, :checksum, :uploaded_by
+            )
+            """
+        ),
+        {
+            "orig_name": original_name[:255],
+            "public_url": public_url,
+            "mime_type": (file.content_type or "application/octet-stream")[:100],
+            "size_bytes": len(data),
+            "checksum": checksum,
+            "uploaded_by": current_user.user_id,
+        },
+    )
+    await db.execute(
+        text("UPDATE payment_receipts SET proof_attachment_url = :url WHERE id = :rid"),
+        {"url": public_url, "rid": receipt_id},
+    )
+    await db.commit()
+    return {
+        "receipt_id": str(receipt_id),
+        "proof_attachment_url": public_url,
+        "checksum_sha256": checksum,
+    }
+
+
+@finance_router.get("/receipts/pending-verification")
+async def list_pending_bank_transfer_receipts(
+    campus_id: UUID | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    """Accountant verification queue for uploaded bank transfer deposit slips."""
+    if campus_id is not None:
+        assert_campus_access(current_user, campus_id)
+
+    conditions = ["pr.verification_status = 'PENDING_VERIFICATION'"]
+    params: dict[str, Any] = {}
+    if campus_id is not None:
+        conditions.append("si.campus_id = :campus_id")
+        params["campus_id"] = campus_id
+    elif current_user.campus_ids and "*" not in current_user.permissions:
+        conditions.append("si.campus_id = ANY(:allowed_campuses)")
+        params["allowed_campuses"] = [UUID(c) for c in current_user.campus_ids]
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT pr.id, pr.receipt_no, pr.invoice_id, si.invoice_no, pr.student_id,
+                       s.full_name_en, s.full_name_ar, pr.amount, pr.payment_method,
+                       pr.external_reference, pr.proof_attachment_url, pr.paid_at
+                FROM payment_receipts pr
+                JOIN student_invoices si ON si.id = pr.invoice_id
+                JOIN students s ON s.id = pr.student_id
+                WHERE {' AND '.join(conditions)}
+                ORDER BY pr.paid_at ASC
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    return [
+        {
+            "id": str(r["id"]),
+            "receipt_no": r["receipt_no"],
+            "invoice_id": str(r["invoice_id"]),
+            "invoice_no": r["invoice_no"],
+            "student_id": str(r["student_id"]),
+            "student_name_en": r["full_name_en"],
+            "student_name_ar": r["full_name_ar"],
+            "amount": float(r["amount"]),
+            "payment_method": r["payment_method"],
+            "external_reference": r["external_reference"],
+            "proof_attachment_url": r["proof_attachment_url"],
+            "paid_at": r["paid_at"].isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@finance_router.patch("/receipts/{receipt_id}/verify")
+async def verify_bank_transfer_receipt(
+    receipt_id: UUID,
+    payload: ReceiptVerificationDecision,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.receipts.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Approves or rejects a pending bank transfer receipt and posts to GL upon approval."""
+    rec = (
+        await db.execute(
+            text(
+                """
+                SELECT pr.id, pr.receipt_no, pr.invoice_id, pr.student_id, pr.amount,
+                       pr.payment_method, pr.verification_status,
+                       si.campus_id, si.funding_source, si.net_amount, si.paid_amount
+                FROM payment_receipts pr
+                JOIN student_invoices si ON si.id = pr.invoice_id
+                WHERE pr.id = :rid
+                FOR UPDATE OF pr, si
+                """
+            ),
+            {"rid": receipt_id},
+        )
+    ).mappings().first()
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found.")
+    assert_campus_access(current_user, rec["campus_id"])
+
+    if rec["verification_status"] != "PENDING_VERIFICATION":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Receipt is already in status '{rec['verification_status']}'.",
+        )
+
+    if payload.decision == "REJECT":
+        await db.execute(
+            text(
+                """
+                UPDATE payment_receipts
+                SET verification_status = 'REJECTED', verified_by = :uid
+                WHERE id = :rid
+                """
+            ),
+            {"uid": current_user.user_id, "rid": receipt_id},
+        )
+        await db.commit()
+        return {
+            "id": str(receipt_id),
+            "receipt_no": rec["receipt_no"],
+            "verification_status": "REJECTED",
+            "journal_entry": None,
+        }
+
+    net_amt = quantize_money(rec["net_amount"])
+    paid_amt = quantize_money(rec["paid_amount"])
+    pay_amt = quantize_money(rec["amount"])
+    if paid_amt + pay_amt > net_amt:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Approving this receipt would exceed the invoice net balance.",
+        )
+
+    new_paid = paid_amt + pay_amt
+    new_status = "PAID" if new_paid >= net_amt else "PARTIAL"
+    new_balance = net_amt - new_paid
+
+    await db.execute(
+        text(
+            """
+            UPDATE payment_receipts
+            SET verification_status = 'VERIFIED', verified_by = :uid
+            WHERE id = :rid
+            """
+        ),
+        {"uid": current_user.user_id, "rid": receipt_id},
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE student_invoices
+            SET paid_amount = :new_paid, status = :new_status, updated_at = NOW()
+            WHERE id = :invoice_id
+            """
+        ),
+        {"new_paid": new_paid, "new_status": new_status, "invoice_id": rec["invoice_id"]},
+    )
+
+    gl_result = await post_receipt_journal(
+        db,
+        campus_id=rec["campus_id"],
+        receipt_id=rec["id"],
+        receipt_no=rec["receipt_no"],
+        entry_date=date.today(),
+        amount=pay_amt,
+        payment_method=rec["payment_method"],
+        funding_source=rec["funding_source"],
+        created_by=current_user.user_id,
+    )
+    await _enqueue_fee_receipt_notification(
+        db,
+        student_id=rec["student_id"],
+        receipt_no=rec["receipt_no"],
+        amount=pay_amt,
+        balance=new_balance,
+        currency_code=tenant.currency_code,
+        locale=payload.notify_locale,
+    )
+    await db.commit()
+
+    return {
+        "id": str(receipt_id),
+        "receipt_no": rec["receipt_no"],
+        "verification_status": "VERIFIED",
+        "invoice_status": new_status,
+        "remaining_balance": float(new_balance),
+        "journal_entry": gl_result,
+    }
+
+
+@finance_router.post("/webhooks/{gateway}")
+async def handle_payment_gateway_webhook(
+    gateway: str,
+    request: Request,
+    payload: GatewayWebhookPayload,
+    x_webhook_signature: str | None = Header(default=None, alias="X-Webhook-Signature"),
+    x_webhook_timestamp: str | None = Header(default=None, alias="X-Webhook-Timestamp"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Idempotent payment gateway callback secured with HMAC-SHA256 & timestamp replay protection."""
+    secret = os.getenv("PAYMENT_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Payment gateway webhook secret is not configured on this server.",
+        )
+
+    raw_body = await request.body()
+    is_valid, reason = verify_webhook_hmac_and_timestamp(
+        secret=secret,
+        raw_body=raw_body,
+        signature_header=x_webhook_signature,
+        timestamp_header=x_webhook_timestamp,
+    )
+    if not is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=reason,
+        )
+
+    if payload.status != "SUCCEEDED":
+        return {"gateway": gateway, "acknowledged": True, "posted": False}
+
+    idem_key = f"gw:{gateway.lower()}:{payload.transaction_id}"[:64]
+    existing = (
+        await db.execute(
+            text("SELECT id, receipt_no FROM payment_receipts WHERE idempotency_key = :k"),
+            {"k": idem_key},
+        )
+    ).mappings().first()
+    if existing:
+        return {
+            "gateway": gateway,
+            "receipt_id": str(existing["id"]),
+            "receipt_no": existing["receipt_no"],
+            "idempotent_replay": True,
+        }
+
+    inv = (
+        await db.execute(
+            text(
+                """
+                SELECT id, student_id, campus_id, funding_source, net_amount, paid_amount, status,
+                       COALESCE(currency_code, :default_cur) AS currency_code
+                FROM student_invoices
+                WHERE id = :inv_id
+                FOR UPDATE
+                """
+            ),
+            {"inv_id": payload.invoice_id, "default_cur": tenant.currency_code},
+        )
+    ).mappings().first()
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+
+    net_amt = quantize_money(inv["net_amount"])
+    paid_amt = quantize_money(inv["paid_amount"])
+    pay_amt = quantize_money(payload.amount)
+    if paid_amt + pay_amt > net_amt:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Webhook amount exceeds balance.")
+
+    tx_currency = (payload.currency_code or inv["currency_code"] or tenant.currency_code).upper()
+    base_currency = (tenant.currency_code or "YER").upper()
+    fx_rate = (
+        quantize_fx(payload.fx_rate_used)
+        if payload.fx_rate_used is not None
+        else await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=tx_currency
+        )
+    )
+    base_amt = compute_base_currency_amount(
+        pay_amt,
+        currency_code=tx_currency,
+        fx_rate_used=fx_rate,
+        base_currency=base_currency,
+    )
+
+    receipt_no = f"GW-RCP-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
+    rec_id = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO payment_receipts (
+                    receipt_no, invoice_id, student_id, amount, payment_method,
+                    external_reference, verification_status, idempotency_key, origin_node_id,
+                    currency_code, fx_rate_used, base_currency_amount
+                )
+                VALUES (
+                    :receipt_no, :invoice_id, :student_id, :amount, :payment_method,
+                    :ext_ref, 'VERIFIED', :idem_key, :origin,
+                    :currency_code, :fx_rate_used, :base_currency_amount
+                )
+                RETURNING id
+                """
+            ),
+            {
+                "receipt_no": receipt_no,
+                "invoice_id": inv["id"],
+                "student_id": inv["student_id"],
+                "amount": pay_amt,
+                "payment_method": payload.payment_method,
+                "ext_ref": payload.transaction_id,
+                "idem_key": idem_key,
+                "origin": f"gateway:{gateway.lower()[:24]}",
+                "currency_code": tx_currency,
+                "fx_rate_used": fx_rate,
+                "base_currency_amount": base_amt,
+            },
+        )
+    ).scalar_one()
+
+    new_paid = paid_amt + pay_amt
+    new_status = "PAID" if new_paid >= net_amt else "PARTIAL"
+    await db.execute(
+        text(
+            "UPDATE student_invoices SET paid_amount = :p, status = :s, updated_at = NOW() WHERE id = :id"
+        ),
+        {"p": new_paid, "s": new_status, "id": inv["id"]},
+    )
+    gl_result = await post_receipt_journal(
+        db,
+        campus_id=inv["campus_id"],
+        receipt_id=rec_id,
+        receipt_no=receipt_no,
+        entry_date=date.today(),
+        amount=pay_amt,
+        payment_method=payload.payment_method,
+        funding_source=inv["funding_source"],
+        created_by=None,
+    )
+    await _enqueue_fee_receipt_notification(
+        db,
+        student_id=inv["student_id"],
+        receipt_no=receipt_no,
+        amount=pay_amt,
+        balance=net_amt - new_paid,
+        currency_code=tx_currency,
+        locale=tenant.default_locale,
+    )
+    await db.commit()
+    return {
+        "gateway": gateway,
+        "receipt_id": str(rec_id),
+        "receipt_no": receipt_no,
+        "currency_code": tx_currency,
+        "fx_rate_used": float(fx_rate),
+        "base_currency_amount": float(base_amt),
+        "journal_entry": gl_result,
+        "idempotent_replay": False,
+    }
+
+
+# ------------------------------------------------------------------
+# 5. Bilingual WeasyPrint PDF Fee Receipt
+# ------------------------------------------------------------------
+@finance_router.get("/receipts/{receipt_id}/pdf")
+async def export_bilingual_fee_receipt_pdf(
+    receipt_id: UUID,
+    lang: Literal["ar", "en"] = Query(default="ar"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    """Renders a white-labeled bilingual Arabic RTL / English LTR PDF fee receipt via WeasyPrint."""
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT pr.id, pr.receipt_no, pr.amount, pr.payment_method, pr.external_reference,
+                       pr.verification_status, pr.paid_at,
+                       si.invoice_no, si.funding_source, si.net_amount, si.paid_amount, si.campus_id,
+                       s.admission_no, s.full_name_en, s.full_name_ar,
+                       c.name_en AS campus_name_en, c.name_ar AS campus_name_ar
+                FROM payment_receipts pr
+                JOIN student_invoices si ON si.id = pr.invoice_id
+                JOIN students s ON s.id = pr.student_id
+                JOIN campuses c ON c.id = si.campus_id
+                WHERE pr.id = :rid
+                """
+            ),
+            {"rid": receipt_id},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found.")
+    assert_campus_access(current_user, row["campus_id"])
+
+    brand_row = (
+        await db.execute(
+            text(
+                """
+                SELECT brand_name_en, brand_name_ar, logo_light_url, primary_color,
+                       secondary_color, accent_color, report_header_en, report_header_ar,
+                       report_footer_en, report_footer_ar, official_stamp_url, principal_signature_url
+                FROM school_branding_settings
+                WHERE campus_id = :campus_id OR campus_id IS NULL
+                ORDER BY CASE WHEN campus_id IS NOT NULL THEN 0 ELSE 1 END
+                LIMIT 1
+                """
+            ),
+            {"campus_id": row["campus_id"]},
+        )
+    ).mappings().first()
+
+    brand_cfg = tenant.branding_config or {}
+    branding = {
+        "brand_name": (
+            (brand_row["brand_name_ar"] if lang == "ar" else brand_row["brand_name_en"])
+            if brand_row
+            else tenant.slug
+        ),
+        "primary_color": _sanitize_hex_color(
+            (brand_row["primary_color"] if brand_row else brand_cfg.get("primary_color")),
+            "#1E3A8A",
+        ),
+        "secondary_color": _sanitize_hex_color(
+            (brand_row["secondary_color"] if brand_row else brand_cfg.get("secondary_color")),
+            "#0D9488",
+        ),
+        "accent_color": _sanitize_hex_color(
+            (brand_row["accent_color"] if brand_row else brand_cfg.get("accent_color")),
+            "#F59E0B",
+        ),
+        "logo_light_url": _resolve_branding_asset_for_pdf(
+            brand_row["logo_light_url"] if brand_row else brand_cfg.get("logo_light_url")
+        ),
+        "official_stamp_url": _resolve_branding_asset_for_pdf(
+            brand_row["official_stamp_url"] if brand_row else None
+        ),
+        "principal_signature_url": _resolve_branding_asset_for_pdf(
+            brand_row["principal_signature_url"] if brand_row else None
+        ),
+        "report_header": (
+            (brand_row["report_header_ar"] if lang == "ar" else brand_row["report_header_en"])
+            if brand_row
+            else None
+        ),
+        "report_footer": (
+            (brand_row["report_footer_ar"] if lang == "ar" else brand_row["report_footer_en"])
+            if brand_row
+            else None
+        ),
+        "hide_platform_branding": tenant.hide_platform_branding,
+    }
+
+    labels = (
+        {
+            "document_title": "سند قبض رسوم دراسية",
+            "receipt_no": "رقم السند",
+            "paid_at": "تاريخ السداد",
+            "student_name": "اسم الطالب/ة",
+            "admission_no": "الرقم الأكاديمي",
+            "invoice_no": "رقم الفاتورة",
+            "payment_method": "طريقة الدفع",
+            "funding_source": "مصدر التمويل",
+            "reference": "المرجع البنكي",
+            "amount_received": "المبلغ المستلم",
+            "invoice_net": "صافي الفاتورة",
+            "paid_this_receipt": "المدفوع بهذا السند",
+            "total_paid_to_date": "إجمالي المسدد",
+            "remaining_balance": "الرصيد المتبقي",
+            "verification_status": "حالة التحقق",
+            "cashier_signature": "أمين الصندوق",
+            "official_stamp": "الختم الرسمي",
+            "accountant_signature": "المدير المالي",
+            "generated_electronically": "سند صادر إلكترونياً ومقيد في دفتر الأستاذ العام.",
+        }
+        if lang == "ar"
+        else {
+            "document_title": "Official Fee Payment Receipt",
+            "receipt_no": "Receipt No",
+            "paid_at": "Paid Date",
+            "student_name": "Student Name",
+            "admission_no": "Admission No",
+            "invoice_no": "Invoice No",
+            "payment_method": "Payment Method",
+            "funding_source": "Funding Source",
+            "reference": "External Ref",
+            "amount_received": "Amount Received",
+            "invoice_net": "Invoice Net",
+            "paid_this_receipt": "Paid This Receipt",
+            "total_paid_to_date": "Total Paid to Date",
+            "remaining_balance": "Remaining Balance",
+            "verification_status": "Status",
+            "cashier_signature": "Cashier / Bursar",
+            "official_stamp": "Official Stamp",
+            "accountant_signature": "Finance Director",
+            "generated_electronically": "Electronically generated receipt posted to General Ledger.",
+        }
+    )
+
+    net_amt = quantize_money(row["net_amount"])
+    paid_amt = quantize_money(row["paid_amount"])
+    remaining = max(Decimal("0.00"), net_amt - paid_amt)
+
+    template = _jinja_env.get_template("fee_receipt_template.html")
+    html_content = template.render(
+        lang=lang,
+        currency_code=tenant.currency_code,
+        branding=branding,
+        labels=labels,
+        receipt={
+            "receipt_no": row["receipt_no"],
+            "paid_at": row["paid_at"].strftime("%Y-%m-%d %H:%M"),
+            "student_name": row["full_name_ar"] if lang == "ar" else row["full_name_en"],
+            "admission_no": row["admission_no"],
+            "campus_name": row["campus_name_ar"] if lang == "ar" else row["campus_name_en"],
+            "invoice_no": row["invoice_no"],
+            "payment_method": row["payment_method"],
+            "funding_source": row["funding_source"],
+            "external_reference": row["external_reference"],
+            "amount": float(quantize_money(row["amount"])),
+            "invoice_net_amount": float(net_amt),
+            "invoice_paid_amount": float(paid_amt),
+            "remaining_balance": float(remaining),
+            "verification_status": row["verification_status"],
+        },
+    )
+
+    from weasyprint import HTML
+
+    pdf_bytes = HTML(
+        string=html_content,
+        base_url=str(TEMPLATE_DIR),
+        url_fetcher=_safe_weasyprint_url_fetcher,
+    ).write_pdf()
+
+    safe_file_id = re.sub(r"[^A-Za-z0-9_-]", "", str(row["receipt_no"])) or "receipt"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="receipt_{safe_file_id}_{lang}.pdf"'},
+    )
+
+
+# ------------------------------------------------------------------
+# 6. General Ledger Reports: Trial Balance & Income Statement
+# ------------------------------------------------------------------
+@finance_router.get("/reports/trial-balance")
+async def get_trial_balance_report(
+    campus_id: UUID | None = Query(default=None),
+    as_of_date: date | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    if campus_id is not None:
+        assert_campus_access(current_user, campus_id)
+    return await compute_trial_balance(db, campus_id=campus_id, as_of_date=as_of_date)
+
+
+@finance_router.get("/reports/income-statement")
+async def get_income_statement_report(
+    start_date: date = Query(...),
+    end_date: date = Query(...),
+    campus_id: UUID | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    if end_date < start_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="end_date must be on or after start_date.",
+        )
+    if campus_id is not None:
+        assert_campus_access(current_user, campus_id)
+    return await compute_income_statement(
+        db, start_date=start_date, end_date=end_date, campus_id=campus_id
+    )
+
+
+@finance_router.get("/reports/budget-vs-actual")
+async def get_budget_vs_actual_report(
+    academic_year_id: UUID | None = Query(default=None),
+    campus_id: UUID | None = Query(default=None),
+    reporting_currency: str = Query(default="USD", min_length=3, max_length=3),
+    fx_rate_override: Decimal | None = Query(default=None, gt=Decimal("0")),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns H1, H2, and annual Budget vs. Actual figures (YER & USD) with CapEx vs. OpEx variance warnings."""
+    if campus_id is not None:
+        assert_campus_access(current_user, campus_id)
+    return await compute_budget_vs_actual(
+        db,
+        academic_year_id=academic_year_id,
+        campus_id=campus_id,
+        reporting_currency=reporting_currency,
+        fx_rate_override=fx_rate_override,
+    )
+
+
+@finance_router.get("/equity")
+async def get_shareholders_and_custodian_equity(
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns Paid-in Partner Capital (GL 3100), Custodian Clearing balances (GL 1150), and locked FX rates."""
+    fx_rate = await resolve_locked_fx_rate(db)
+    shareholders = (
+        await db.execute(
+            text(
+                """
+                SELECT id, partner_code, partner_name_en, partner_name_ar, role_type,
+                       shares_count, capital_amount, currency_code, fx_rate_used,
+                       ownership_pct, direction, status, gl_account_code, effective_date
+                FROM shareholders_equity
+                ORDER BY ownership_pct DESC, partner_code ASC
+                """
+            )
+        )
+    ).mappings().all()
+
+    custodians = (
+        await db.execute(
+            text(
+                """
+                SELECT id, entry_code, partner_code, custodian_name_en, custodian_name_ar,
+                       role_type, capital_amount, settled_amount, currency_code, fx_rate_used,
+                       ownership_pct, direction, status, gl_account_code, recorded_date, notes
+                FROM custodian_clearing_entries
+                ORDER BY status ASC, recorded_date DESC
+                """
+            )
+        )
+    ).mappings().all()
+
+    total_capital = sum((quantize_money(s["capital_amount"]) for s in shareholders), Decimal("0.00"))
+    open_custodian = sum(
+        (
+            quantize_money(c["capital_amount"]) - quantize_money(c["settled_amount"])
+            for c in custodians
+            if c["status"] in ("OPEN", "PARTIAL")
+        ),
+        Decimal("0.00"),
+    )
+    return {
+        "base_currency": "YER",
+        "reporting_currency": "USD",
+        "locked_fx_rate": float(fx_rate),
+        "total_partner_capital_yer": float(total_capital),
+        "total_partner_capital_usd": float(quantize_money(total_capital / fx_rate)),
+        "open_custodian_clearing_yer": float(open_custodian),
+        "open_custodian_clearing_usd": float(quantize_money(open_custodian / fx_rate)),
+        "shareholders": [
+            {
+                "id": str(s["id"]),
+                "partner_code": s["partner_code"],
+                "partner_name_en": s["partner_name_en"],
+                "partner_name_ar": s["partner_name_ar"],
+                "role_type": s["role_type"],
+                "shares_count": float(s["shares_count"]),
+                "capital_amount_yer": float(s["capital_amount"]),
+                "capital_amount_usd": float(quantize_money(Decimal(str(s["capital_amount"])) / fx_rate)),
+                "ownership_pct": float(s["ownership_pct"]),
+                "direction": s["direction"],
+                "status": s["status"],
+                "gl_account_code": s["gl_account_code"],
+            }
+            for s in shareholders
+        ],
+        "custodian_clearing": [
+            {
+                "id": str(c["id"]),
+                "entry_code": c["entry_code"],
+                "partner_code": c["partner_code"],
+                "custodian_name_en": c["custodian_name_en"],
+                "custodian_name_ar": c["custodian_name_ar"],
+                "role_type": c["role_type"],
+                "holding_amount_yer": float(c["capital_amount"]),
+                "settled_amount_yer": float(c["settled_amount"]),
+                "open_balance_yer": float(quantize_money(c["capital_amount"]) - quantize_money(c["settled_amount"])),
+                "direction": c["direction"],
+                "status": c["status"],
+                "gl_account_code": c["gl_account_code"],
+                "notes": c["notes"],
+            }
+            for c in custodians
+        ],
+    }

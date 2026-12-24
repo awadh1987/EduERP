@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+:root {
+  --brand-primary: #1E3A8A;
+  --brand-secondary: #0D9488;
+  --brand-accent: #D97706;
+  --font-sans-en: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans-ar: "Cairo", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-mono-code: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+html[lang="ar"] body {
+  font-family: var(--font-sans-ar);
+}
+
+html[lang="en"] body {
+  font-family: var(--font-sans-en);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.brand-bg-primary {
+  background-color: var(--brand-primary);
+}
+
+.brand-bg-secondary {
+  background-color: var(--brand-secondary);
+}
+
+.brand-bg-accent {
+  background-color: var(--brand-accent);
+}
+
+.brand-text-primary {
+  color: var(--brand-primary);
+}
+
+.brand-text-secondary {
+  color: var(--brand-secondary);
+}
+
+.brand-border-primary {
+  border-color: var(--brand-primary);
+}

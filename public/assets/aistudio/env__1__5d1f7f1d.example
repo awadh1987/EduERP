@@ -1,0 +1,23 @@
+# --- Control Plane & PostgreSQL ---
+POSTGRES_USER=erp_admin
+POSTGRES_PASSWORD=CHANGE_ME_STRONG_DB_PASSWORD
+CONTROL_DATABASE_URL=postgresql+asyncpg://erp_admin:CHANGE_ME_STRONG_DB_PASSWORD@pgbouncer:6432/erp_control_plane
+POSTGRES_ADMIN_URL=postgresql+asyncpg://erp_admin:CHANGE_ME_STRONG_DB_PASSWORD@postgres:5432/postgres
+
+# --- Redis & Celery ---
+REDIS_URL=redis://redis:6379/0
+
+# --- Security & Multi-Tenant Encryption ---
+JWT_SECRET_KEY=CHANGE_ME_64_CHAR_RANDOM_JWT_SECRET
+TENANT_DB_ENCRYPTION_KEY=CHANGE_ME_32_BYTE_FERNET_KEY_HERE!!
+
+# --- SaaS Domain & Localization ---
+BASE_DOMAIN=erpdomain.com
+DEFAULT_LOCALE=ar
+
+# --- Campus Local Edge Mode (Set EDGE_MODE=true only on local campus offline server) ---
+EDGE_MODE=false
+EDGE_TENANT_DB_URL=
+CLOUD_SYNC_URL=https://schoolslug.erpdomain.com
+EDGE_NODE_ID=campus-01-edge
+EDGE_SYNC_TOKEN=

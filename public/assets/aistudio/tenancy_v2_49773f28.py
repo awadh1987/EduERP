@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
+from typing import Any
+
+import asyncpg
+from cryptography.fernet import Fernet
+from fastapi import Depends, HTTPException, Request, status
+from pydantic_settings import BaseSettings
+from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+
+class Settings(BaseSettings):
+    CONTROL_DATABASE_URL: str = "postgresql+asyncpg://erp_admin:changeme@pgbouncer:6432/erp_control_plane"
+    POSTGRES_ADMIN_URL: str = "postgresql+asyncpg://erp_admin:changeme@postgres:5432/postgres"
+    REDIS_URL: str = "redis://redis:6379/0"
+    TENANT_DB_ENCRYPTION_KEY: str = "CHANGE_ME_32_BYTE_SECRET_KEY_HERE!!"
+    BASE_DOMAIN: str = "erpdomain.com"
+    EDGE_MODE: bool = False
+    EDGE_TENANT_DB_URL: str | None = None
+
+    class Config:
+        env_file = ".env"
+        extra = "ignore"
+
+
+settings = Settings()
+
+
+def _get_fernet() -> Fernet:
+    digest = hashlib.sha256(settings.TENANT_DB_ENCRYPTION_KEY.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def encrypt_secret(raw: str) -> str:
+    return _get_fernet().encrypt(raw.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_secret(token: str) -> str:
+    return _get_fernet().decrypt(token.encode("utf-8")).decode("utf-8")
+
+
+@dataclass(slots=True)
+class TenantContext:
+    tenant_id: str
+    slug: str
+    custom_domain: str | None
+    institution_type: str
+    institution_sector: str
+    status: str
+    db_uri: str
+    db_ssl_mode: str
+    default_locale: str
+    currency_code: str
+    enabled_modules: dict[str, Any]
+    branding_config: dict[str, Any]
+    hide_platform_branding: bool
+
+
+control_engine: AsyncEngine = create_async_engine(
+    settings.CONTROL_DATABASE_URL,
+    pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+)
+ControlSessionLocal = async_sessionmaker(control_engine, expire_on_commit=False)
+
+redis_client: Redis = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+_tenant_engines: dict[str, AsyncEngine] = {}
+_tenant_sessionmakers: dict[str, async_sessionmaker[AsyncSession]] = {}
+
+
+def get_tenant_sessionmaker(tenant: TenantContext) -> async_sessionmaker[AsyncSession]:
+    maker = _tenant_sessionmakers.get(tenant.tenant_id)
+    if maker is not None:
+        return maker
+
+    connect_args: dict[str, Any] = {}
+    if tenant.db_ssl_mode in {"require", "verify-ca", "verify-full"}:
+        connect_args["ssl"] = "require"
+
+    engine = create_async_engine(
+        tenant.db_uri,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
+        connect_args=connect_args,
+    )
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    _tenant_engines[tenant.tenant_id] = engine
+    _tenant_sessionmakers[tenant.tenant_id] = maker
+    return maker
+
+
+def extract_host_lookup(request: Request) -> tuple[str | None, str | None]:
+    """Returns (slug, custom_domain) resolved from headers or Host."""
+    header_slug = request.headers.get("X-Tenant-Slug")
+    if header_slug:
+        return header_slug.strip().lower(), None
+
+    raw_host = request.headers.get("X-Forwarded-Host") or request.headers.get("host", "")
+    host = raw_host.split(":")[0].strip().lower()
+    if not host:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing Host or X-Tenant-Slug header.",
+        )
+
+    base = settings.BASE_DOMAIN.lower()
+    suffix = f".{base}"
+    if host == base or host in {f"www.{base}", f"admin.{base}", f"api.{base}"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Root platform host accessed without tenant context.",
+        )
+
+    if host.endswith(suffix):
+        subdomain = host[: -len(suffix)]
+        return subdomain, None
+
+    return None, host
+
+
+async def resolve_tenant(request: Request) -> TenantContext:
+    if settings.EDGE_MODE and settings.EDGE_TENANT_DB_URL:
+        return TenantContext(
+            tenant_id="edge-local-tenant",
+            slug="edge-local",
+            custom_domain=None,
+            institution_type="K12",
+            institution_sector="PRIVATE",
+            status="ACTIVE",
+            db_uri=settings.EDGE_TENANT_DB_URL,
+            db_ssl_mode="disable",
+            default_locale="ar",
+            currency_code="YER",
+            enabled_modules={"lms": True, "transport": True, "library": True, "inventory": True, "hr": True},
+            branding_config={},
+            hide_platform_branding=False,
+        )
+
+    slug, custom_domain = extract_host_lookup(request)
+    cache_key = f"tenant:slug:{slug}" if slug else f"tenant:domain:{custom_domain}"
+    cached = await redis_client.get(cache_key)
+
+    if cached:
+        data = json.loads(cached)
+    else:
+        async with ControlSessionLocal() as session:
+            if slug:
+                stmt = text(
+                    """
+                    SELECT id::text, slug, custom_domain, institution_type, institution_sector,
+                           status, db_host, db_port, db_name, db_user, db_password_encrypted,
+                           COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           default_locale, currency_code, enabled_modules,
+                           COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                           COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                    FROM tenants
+                    WHERE slug = :slug
+                    LIMIT 1
+                    """
+                )
+                row = (await session.execute(stmt, {"slug": slug})).mappings().first()
+            else:
+                stmt = text(
+                    """
+                    SELECT id::text, slug, custom_domain, institution_type, institution_sector,
+                           status, db_host, db_port, db_name, db_user, db_password_encrypted,
+                           COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           default_locale, currency_code, enabled_modules,
+                           COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                           COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                    FROM tenants
+                    WHERE LOWER(custom_domain) = :custom_domain
+                    LIMIT 1
+                    """
+                )
+                row = (
+                    await session.execute(stmt, {"custom_domain": custom_domain})
+                ).mappings().first()
+
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="School tenant not found.")
+
+        plain_pwd = decrypt_secret(row["db_password_encrypted"])
+        db_uri = (
+            f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
+            f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
+        )
+        data = {
+            "tenant_id": row["id"],
+            "slug": row["slug"],
+            "custom_domain": row["custom_domain"],
+            "institution_type": row["institution_type"],
+            "institution_sector": row["institution_sector"],
+            "status": row["status"],
+            "db_uri": db_uri,
+            "db_ssl_mode": row["db_ssl_mode"],
+            "default_locale": row["default_locale"],
+            "currency_code": row["currency_code"],
+            "enabled_modules": row["enabled_modules"],
+            "branding_config": row["branding_config"],
+            "hide_platform_branding": row["hide_platform_branding"],
+        }
+        serialized = json.dumps(data)
+        await redis_client.setex(f"tenant:slug:{row['slug']}", 300, serialized)
+        if row["custom_domain"]:
+            await redis_client.setex(
+                f"tenant:domain:{row['custom_domain'].lower()}", 300, serialized
+            )
+
+    if data["status"] != "ACTIVE":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Tenant account is {data['status']}.",
+        )
+
+    tenant = TenantContext(**data)
+    request.state.tenant = tenant
+    return tenant
+
+
+async def get_tenant_db(
+    tenant: TenantContext = Depends(resolve_tenant),
+) -> AsyncGenerator[AsyncSession, None]:
+    session_maker = get_tenant_sessionmaker(tenant)
+    async with session_maker() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+
+
+async def verify_external_db_connection(
+    *,
+    db_host: str,
+    db_port: int,
+    db_name: str,
+    db_user: str,
+    db_password: str,
+    ssl_mode: str = "require",
+) -> dict[str, Any]:
+    """Tests external PostgreSQL server connectivity and version before onboarding."""
+    ssl_arg = "require" if ssl_mode in {"require", "verify-ca", "verify-full"} else None
+    conn = await asyncpg.connect(
+        host=db_host,
+        port=db_port,
+        database=db_name,
+        user=db_user,
+        password=db_password,
+        ssl=ssl_arg,
+        timeout=10.0,
+    )
+    try:
+        pg_version = await conn.fetchval("SELECT version()")
+        can_create = await conn.fetchval(
+            "SELECT has_database_privilege(current_user, current_database(), 'CREATE')"
+        )
+        if not can_create:
+            raise ValueError("Provided DB user lacks CREATE privilege on the target database.")
+        return {"ok": True, "postgres_version": pg_version}
+    finally:
+        await conn.close()
+
+
+async def invalidate_tenant_cache(slug: str, custom_domain: str | None = None) -> None:
+    await redis_client.delete(f"tenant:slug:{slug.lower()}")
+    if custom_domain:
+        await redis_client.delete(f"tenant:domain:{custom_domain.lower()}")
+
+
+async def dispose_all_engines() -> None:
+    for engine in _tenant_engines.values():
+        await engine.dispose()
+    _tenant_engines.clear()
+    _tenant_sessionmakers.clear()
+    await control_engine.dispose()
+    await redis_client.aclose()

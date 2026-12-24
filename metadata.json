@@ -1,0 +1,6 @@
+{
+  "name": "EduERP Phase 1 — Database Foundations & Control Plane",
+  "description": "Multi-tenant School & University ERP database foundations, Alembic migrations for isolated PostgreSQL control and tenant planes, and FastAPI router registry workbench.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

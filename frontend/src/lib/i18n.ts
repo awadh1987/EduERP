@@ -1,0 +1,157 @@
+"use client";
+
+import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+
+export type Locale = "ar" | "en";
+
+export interface BrandThemeTokens {
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+}
+
+export interface SchoolBranding {
+  slug: string;
+  brand_name_en: string;
+  brand_name_ar: string;
+  logo_light_url: string;
+  logo_dark_url?: string | null;
+  favicon_url: string;
+  apple_touch_icon_url?: string | null;
+  login_banner_url?: string | null;
+  official_stamp_url?: string | null;
+  principal_signature_url?: string | null;
+  primary_color: string;
+  secondary_color: string;
+  accent_color: string;
+  hide_platform_branding: boolean;
+}
+
+const DICTIONARY: Record<Locale, Record<string, string>> = {
+  ar: {
+    onlineAdmission: "التقديم الإلكتروني",
+    portalLogin: "بوابة الدخول",
+    adminDashboard: "لوحة الإدارة",
+    parentPortal: "بوابة ولي الأمر والطالب",
+    superAdmin: "إدارة المنصة",
+    switchLang: "English",
+    admissionsOpenBanner: "باب القبول والتسجيل مفتوح للعام الدراسي الجديد",
+    applyNow: "قدّم طلب التحاق الآن",
+    loginSubtitle: "سجّل الدخول بحساب المؤسسة للوصول إلى البوابة التعليمية",
+    emailOrUsername: "البريد الإلكتروني أو اسم المستخدم",
+    password: "كلمة المرور",
+    signIn: "تسجيل الدخول",
+    forgotPassword: "نسيت كلمة المرور؟",
+    submitApplication: "إرسال طلب الالتحاق",
+    trackApplication: "تتبع حالة الطلب",
+    downloadReportCard: "تحميل كشف الدرجات PDF",
+    uploadTransferSlip: "رفع إيصال الحوالة البنكية",
+    saveChanges: "حفظ التغييرات",
+    triggerBackup: "إنشاء نسخة احتياطية مشفرة",
+    poweredBy: "مدعوم بواسطة EduERP Cloud",
+  },
+  en: {
+    onlineAdmission: "Online Admission",
+    portalLogin: "ERP Portal Login",
+    adminDashboard: "Admin Dashboard",
+    parentPortal: "Parent & Student Portal",
+    superAdmin: "Super Admin",
+    switchLang: "العربية",
+    admissionsOpenBanner: "Admissions Open for the New Academic Year",
+    applyNow: "Apply Now",
+    loginSubtitle: "Sign in with your institutional account to access your ERP workspace",
+    emailOrUsername: "Email or Username",
+    password: "Password",
+    signIn: "Sign In",
+    forgotPassword: "Forgot password?",
+    submitApplication: "Submit Admission Application",
+    trackApplication: "Track Application Status",
+    downloadReportCard: "Download Report Card PDF",
+    uploadTransferSlip: "Upload Bank Transfer Slip",
+    saveChanges: "Save Changes",
+    triggerBackup: "Create Encrypted Backup",
+    poweredBy: "Powered by EduERP Cloud",
+  },
+};
+
+const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+
+export function sanitizeHexColor(value: string | undefined | null, fallback: string): string {
+  if (value && HEX_COLOR_RE.test(value.trim())) {
+    return value.trim();
+  }
+  return fallback;
+}
+
+interface LocaleContextValue {
+  locale: Locale;
+  dir: "rtl" | "ltr";
+  isAr: boolean;
+  brand: SchoolBranding;
+  setLocale: (next: Locale) => void;
+  toggleLocale: () => void;
+  updateBrandTheme: (tokens: Partial<BrandThemeTokens>) => void;
+  updateBrandMeta: (patch: Partial<SchoolBranding>) => void;
+  t: (key: string) => string;
+}
+
+const LocaleContext = createContext<LocaleContextValue | null>(null);
+
+export function LocaleProvider({
+  initialLocale,
+  initialBrand,
+  children,
+}: {
+  initialLocale: Locale;
+  initialBrand: SchoolBranding;
+  children: React.ReactNode;
+}) {
+  const [locale, setLocaleState] = useState<Locale>(initialLocale);
+  const [brand, setBrand] = useState<SchoolBranding>(initialBrand);
+
+  const dir: "rtl" | "ltr" = locale === "ar" ? "rtl" : "ltr";
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.documentElement.dir = dir;
+    document.cookie = `eduerp_locale=${locale}; path=/; max-age=31536000; SameSite=Lax`;
+  }, [locale, dir]);
+
+  useEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--brand-primary", sanitizeHexColor(brand.primary_color, "#1E3A8A"));
+    root.setProperty("--brand-secondary", sanitizeHexColor(brand.secondary_color, "#0D9488"));
+    root.setProperty("--brand-accent", sanitizeHexColor(brand.accent_color, "#D97706"));
+  }, [brand.primary_color, brand.secondary_color, brand.accent_color]);
+
+  const value = useMemo<LocaleContextValue>(
+    () => ({
+      locale,
+      dir,
+      isAr: locale === "ar",
+      brand,
+      setLocale: (next: Locale) => setLocaleState(next),
+      toggleLocale: () => setLocaleState((prev) => (prev === "ar" ? "en" : "ar")),
+      updateBrandTheme: (tokens) =>
+        setBrand((prev) => ({
+          ...prev,
+          primary_color: sanitizeHexColor(tokens.primaryColor, prev.primary_color),
+          secondary_color: sanitizeHexColor(tokens.secondaryColor, prev.secondary_color),
+          accent_color: sanitizeHexColor(tokens.accentColor, prev.accent_color),
+        })),
+      updateBrandMeta: (patch) => setBrand((prev) => ({ ...prev, ...patch })),
+      t: (key: string) => DICTIONARY[locale][key] ?? key,
+    }),
+    [locale, dir, brand],
+  );
+
+  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
+}
+
+export function useLocale(): LocaleContextValue {
+  const ctx = useContext(LocaleContext);
+  if (!ctx) {
+    throw new Error("useLocale must be used inside LocaleProvider.");
+  }
+  return ctx;
+}

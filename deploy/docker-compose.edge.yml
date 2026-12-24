@@ -1,0 +1,152 @@
+# Offline Campus Edge Stack (`EDGE_MODE=true`) for school-erp-saas
+# Designed for up to 14 days of autonomous LAN operation with periodic Cloud Sync.
+# Usage:
+#   docker compose -f deploy/docker-compose.edge.yml --env-file backend/.env up -d --build
+
+name: school-erp-edge
+
+services:
+  postgres-edge:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${EDGE_DB_USER:-edge_admin}
+      POSTGRES_PASSWORD: ${EDGE_DB_PASSWORD:?Set EDGE_DB_PASSWORD in backend/.env}
+      POSTGRES_DB: ${EDGE_DB_NAME:-tenant_edge_local}
+    volumes:
+      - edge_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${EDGE_DB_USER:-edge_admin} -d ${EDGE_DB_NAME:-tenant_edge_local}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - campus_lan
+
+  redis-edge:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - edge_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - campus_lan
+
+  api-edge:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ../backend/.env
+    environment:
+      EDGE_MODE: "true"
+      EDGE_NODE_ID: ${EDGE_NODE_ID:-campus-01-edge}
+      EDGE_TENANT_SLUG: ${EDGE_TENANT_SLUG:-sanaa-public-01}
+      EDGE_TENANT_DB_URL: postgresql+asyncpg://${EDGE_DB_USER:-edge_admin}:${EDGE_DB_PASSWORD:?Set EDGE_DB_PASSWORD}@postgres-edge:5432/${EDGE_DB_NAME:-tenant_edge_local}
+      REDIS_URL: redis://redis-edge:6379/0
+      MEDIA_ROOT: /app/media
+      BACKUP_ROOT: /var/backups/school-erp
+    depends_on:
+      postgres-edge:
+        condition: service_healthy
+      redis-edge:
+        condition: service_healthy
+    volumes:
+      - edge_media_data:/app/media
+      - edge_backup_data:/var/backups/school-erp
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    networks:
+      campus_lan:
+        aliases:
+          - api
+
+  sync-agent:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "edge_agent.py"]
+    env_file:
+      - ../backend/.env
+    environment:
+      EDGE_MODE: "true"
+      EDGE_NODE_ID: ${EDGE_NODE_ID:-campus-01-edge}
+      EDGE_TENANT_SLUG: ${EDGE_TENANT_SLUG:-sanaa-public-01}
+      EDGE_TENANT_DB_URL: postgresql+asyncpg://${EDGE_DB_USER:-edge_admin}:${EDGE_DB_PASSWORD:?Set EDGE_DB_PASSWORD}@postgres-edge:5432/${EDGE_DB_NAME:-tenant_edge_local}
+      CLOUD_SYNC_URL: ${CLOUD_SYNC_URL:?Set CLOUD_SYNC_URL (e.g. https://school.erpdomain.com/api/v1/sync/push)}
+      EDGE_SYNC_TOKEN: ${EDGE_SYNC_TOKEN:?Set EDGE_SYNC_TOKEN in backend/.env}
+      EDGE_SYNC_STATE_FILE: /var/lib/eduerp/edge_sync_state.json
+    depends_on:
+      postgres-edge:
+        condition: service_healthy
+      api-edge:
+        condition: service_healthy
+    volumes:
+      - edge_sync_state:/var/lib/eduerp
+    networks:
+      - campus_lan
+
+  frontend-edge:
+    image: node:20-alpine
+    working_dir: /app
+    restart: unless-stopped
+    command: sh -c "npm ci && npm run build && npm run start"
+    volumes:
+      - ../frontend:/app
+      - edge_frontend_node_modules:/app/node_modules
+      - edge_frontend_next_cache:/app/.next
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      INTERNAL_API_URL: http://api-edge:8000
+      NEXT_PUBLIC_BASE_DOMAIN: ${EDGE_LAN_DOMAIN:-campus.local}
+    depends_on:
+      api-edge:
+        condition: service_healthy
+    networks:
+      campus_lan:
+        aliases:
+          - frontend
+
+  nginx-edge:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      api-edge:
+        condition: service_healthy
+      frontend-edge:
+        condition: service_started
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - edge_media_data:/app/media:ro
+    networks:
+      - campus_lan
+
+volumes:
+  edge_pg_data:
+  edge_redis_data:
+  edge_media_data:
+  edge_backup_data:
+  edge_sync_state:
+  edge_frontend_node_modules:
+  edge_frontend_next_cache:
+
+networks:
+  campus_lan:
+    driver: bridge

@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ 'rtl' if lang == 'ar' else 'ltr' }}">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{ labels.document_title }} — {{ student.full_name }}</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 16mm 14mm 18mm 14mm;
+      @bottom-center {
+        content: "{{ labels.page }} " counter(page) " / " counter(pages);
+        font-size: 9pt;
+        color: #64748b;
+      }
+    }
+
+    :root {
+      --brand-primary: {{ branding.primary_color }};
+      --brand-secondary: {{ branding.secondary_color }};
+      --brand-accent: {{ branding.accent_color }};
+      --ink-900: #0f172a;
+      --ink-600: #475569;
+      --border-200: #cbd5e1;
+      --surface-50: #f8fafc;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: "Noto Naskh Arabic", "Cairo", "DejaVu Sans", Arial, sans-serif;
+      color: var(--ink-900);
+      font-size: 10.5pt;
+      line-height: 1.45;
+      background: #ffffff;
+    }
+
+    .letterhead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 2.5pt solid var(--brand-primary);
+      padding-bottom: 10pt;
+      margin-bottom: 14pt;
+    }
+
+    .brand-block {
+      display: flex;
+      align-items: center;
+      gap: 12pt;
+    }
+
+    .school-logo {
+      width: 58pt;
+      height: 58pt;
+      object-fit: contain;
+    }
+
+    .school-title {
+      margin: 0;
+      font-size: 15pt;
+      font-weight: 700;
+      color: var(--brand-primary);
+    }
+
+    .school-subtitle {
+      margin: 2pt 0 0 0;
+      font-size: 9.5pt;
+      color: var(--ink-600);
+    }
+
+    .doc-badge {
+      text-align: {{ 'left' if lang == 'ar' else 'right' }};
+    }
+
+    .doc-badge h2 {
+      margin: 0;
+      font-size: 13pt;
+      color: var(--brand-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.4pt;
+    }
+
+    .doc-badge p {
+      margin: 3pt 0 0 0;
+      font-size: 9pt;
+      color: var(--ink-600);
+    }
+
+    .student-grid {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 14pt;
+      background: var(--surface-50);
+      border: 1pt solid var(--border-200);
+    }
+
+    .student-grid td {
+      padding: 6pt 9pt;
+      border: 0.5pt solid var(--border-200);
+      font-size: 9.5pt;
+    }
+
+    .field-label {
+      color: var(--ink-600);
+      font-weight: 600;
+      width: 18%;
+    }
+
+    .field-value {
+      color: var(--ink-900);
+      font-weight: 500;
+      width: 32%;
+    }
+
+    .marks-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 14pt;
+    }
+
+    .marks-table thead th {
+      background: var(--brand-primary);
+      color: #ffffff;
+      padding: 7pt 8pt;
+      font-size: 9.5pt;
+      font-weight: 600;
+      text-align: {{ 'right' if lang == 'ar' else 'left' }};
+      border: 0.5pt solid var(--brand-primary);
+    }
+
+    .marks-table thead th.num,
+    .marks-table tbody td.num {
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .marks-table tbody td {
+      padding: 6.5pt 8pt;
+      border: 0.5pt solid var(--border-200);
+      font-size: 9.5pt;
+    }
+
+    .marks-table tbody tr:nth-child(even) {
+      background: var(--surface-50);
+    }
+
+    .summary-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10pt;
+      margin-bottom: 22pt;
+    }
+
+    .summary-card {
+      flex: 1;
+      border: 1pt solid var(--border-200);
+      border-top: 2.5pt solid var(--brand-secondary);
+      padding: 8pt 10pt;
+      background: #ffffff;
+    }
+
+    .summary-card .k {
+      font-size: 8.5pt;
+      color: var(--ink-600);
+      margin-bottom: 2pt;
+    }
+
+    .summary-card .v {
+      font-size: 13pt;
+      font-weight: 700;
+      color: var(--ink-900);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .signatures {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      margin-top: 26pt;
+      padding-top: 10pt;
+    }
+
+    .sig-box {
+      width: 31%;
+      text-align: center;
+    }
+
+    .sig-img {
+      max-height: 48pt;
+      max-width: 120pt;
+      object-fit: contain;
+      display: block;
+      margin: 0 auto 4pt auto;
+    }
+
+    .stamp-img {
+      max-height: 64pt;
+      max-width: 90pt;
+      object-fit: contain;
+      display: block;
+      margin: 0 auto 4pt auto;
+    }
+
+    .sig-line {
+      border-top: 0.75pt solid var(--ink-600);
+      padding-top: 4pt;
+      font-size: 9pt;
+      font-weight: 600;
+      color: var(--ink-900);
+    }
+
+    .footer-note {
+      margin-top: 20pt;
+      padding-top: 8pt;
+      border-top: 0.5pt solid var(--border-200);
+      font-size: 8.5pt;
+      color: var(--ink-600);
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header class="letterhead">
+    <div class="brand-block">
+      {% if branding.logo_light_url %}
+      <img class="school-logo" src="{{ branding.logo_light_url }}" alt="{{ branding.brand_name }}" />
+      {% endif %}
+      <div>
+        <h1 class="school-title">{{ branding.brand_name }}</h1>
+        {% if branding.report_header %}
+        <p class="school-subtitle">{{ branding.report_header }}</p>
+        {% endif %}
+        <p class="school-subtitle">{{ student.campus_name }}</p>
+      </div>
+    </div>
+    <div class="doc-badge">
+      <h2>{{ labels.document_title }}</h2>
+      <p>{{ term.academic_year_name }} — {{ term.name }}</p>
+      <p>{{ labels.issued_on }}: {{ generated_date }}</p>
+    </div>
+  </header>
+
+  <table class="student-grid">
+    <tr>
+      <td class="field-label">{{ labels.student_name }}</td>
+      <td class="field-value">{{ student.full_name }}</td>
+      <td class="field-label">{{ labels.admission_no }}</td>
+      <td class="field-value">{{ student.admission_no }}</td>
+    </tr>
+    <tr>
+      <td class="field-label">{{ labels.program_grade }}</td>
+      <td class="field-value">{{ student.program_name }}</td>
+      <td class="field-label">{{ labels.section_roll }}</td>
+      <td class="field-value">{{ student.section_name }} / #{{ student.roll_number }}</td>
+    </tr>
+  </table>
+
+  <table class="marks-table">
+    <thead>
+      <tr>
+        <th>{{ labels.subject_code }}</th>
+        <th>{{ labels.subject_name }}</th>
+        <th class="num">{{ labels.credit_hours }}</th>
+        <th class="num">{{ labels.marks_obtained }}</th>
+        <th class="num">{{ labels.max_marks }}</th>
+        <th class="num">{{ labels.percentage }}</th>
+        <th class="num">{{ labels.grade }}</th>
+        <th class="num">{{ labels.gpa }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in subjects %}
+      <tr>
+        <td>{{ row.subject_code }}</td>
+        <td>{{ row.subject_name }}</td>
+        <td class="num">{{ "%.2f"|format(row.credit_hours) }}</td>
+        <td class="num">{{ "%.2f"|format(row.marks_obtained) }}</td>
+        <td class="num">{{ "%.2f"|format(row.max_marks) }}</td>
+        <td class="num">{{ "%.1f"|format(row.percentage) }}%</td>
+        <td class="num"><strong dir="ltr">{{ row.grade_letter }}</strong></td>
+        <td class="num">{{ "%.2f"|format(row.gpa_points) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <section class="summary-row">
+    <div class="summary-card">
+      <div class="k">{{ labels.overall_percentage }}</div>
+      <div class="v">{{ "%.2f"|format(summary.overall_percentage) }}%</div>
+    </div>
+    <div class="summary-card">
+      <div class="k">{{ labels.term_gpa }}</div>
+      <div class="v">{{ "%.2f"|format(summary.term_gpa) }} / 4.00</div>
+    </div>
+    <div class="summary-card">
+      <div class="k">{{ labels.total_credits }}</div>
+      <div class="v">{{ "%.2f"|format(summary.total_credit_hours) }}</div>
+    </div>
+    <div class="summary-card">
+      <div class="k">{{ labels.overall_grade }}</div>
+      <div class="v" dir="ltr">{{ summary.overall_grade_letter }}</div>
+    </div>
+  </section>
+
+  <section class="signatures">
+    <div class="sig-box">
+      <div style="height: 48pt;"></div>
+      <div class="sig-line">{{ labels.registrar_signature }}</div>
+    </div>
+
+    <div class="sig-box">
+      {% if branding.official_stamp_url %}
+      <img class="stamp-img" src="{{ branding.official_stamp_url }}" alt="{{ labels.official_stamp }}" />
+      {% else %}
+      <div style="height: 64pt;"></div>
+      {% endif %}
+      <div class="sig-line">{{ labels.official_stamp }}</div>
+    </div>
+
+    <div class="sig-box">
+      {% if branding.principal_signature_url %}
+      <img class="sig-img" src="{{ branding.principal_signature_url }}" alt="{{ labels.principal_signature }}" />
+      {% else %}
+      <div style="height: 48pt;"></div>
+      {% endif %}
+      <div class="sig-line">{{ labels.principal_signature }}</div>
+    </div>
+  </section>
+
+  <footer class="footer-note">
+    {% if branding.report_footer %}
+      <div>{{ branding.report_footer }}</div>
+    {% endif %}
+    {% if not branding.hide_platform_branding %}
+      <div>{{ labels.generated_electronically }}</div>
+    {% endif %}
+  </footer>
+</body>
+</html>

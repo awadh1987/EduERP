@@ -1,0 +1,1253 @@
+"""SIS & Admissions Router: Public Admissions, Registrar Review/Approval, Transfers & Multi-Campus Directory."""
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import date
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import (
+    AuthenticatedUser,
+    assert_campus_access,
+    require_permission,
+)
+from app.core.tenancy import (
+    TenantContext,
+    get_tenant_db,
+    resolve_tenant,
+)
+
+sis_router = APIRouter(tags=["SIS & Admissions"])
+
+
+# ------------------------------------------------------------------
+# Request Schemas
+# ------------------------------------------------------------------
+class GuardianInfoPayload(BaseModel):
+    full_name_en: str = Field(..., min_length=2, max_length=255)
+    full_name_ar: str = Field(..., min_length=2, max_length=255)
+    phone_primary: str = Field(..., min_length=6, max_length=50)
+    phone_whatsapp: str | None = Field(default=None, max_length=50)
+    national_id: str | None = Field(default=None, max_length=50)
+    relationship: Literal["FATHER", "MOTHER", "GUARDIAN", "SPONSOR"] = "FATHER"
+    occupation: str | None = Field(default=None, max_length=100)
+    address: str | None = Field(default=None, max_length=500)
+
+
+class DocumentChecklistItem(BaseModel):
+    code: str = Field(..., min_length=2, max_length=60)
+    label: str = Field(..., min_length=2, max_length=150)
+    file_url: str | None = Field(default=None, max_length=500)
+    verified: bool = False
+
+
+class PublicAdmissionPayload(BaseModel):
+    campus_id: UUID
+    target_academic_year_id: UUID | None = None
+    target_program_grade_id: UUID
+    student_name_en: str = Field(..., min_length=2, max_length=255)
+    student_name_ar: str = Field(..., min_length=2, max_length=255)
+    date_of_birth: date
+    gender: Literal["MALE", "FEMALE"]
+    guardian_info: GuardianInfoPayload
+    documents_checklist: list[DocumentChecklistItem] = Field(default_factory=list)
+    public_zoning_code: str | None = Field(default=None, max_length=50)
+
+
+class ApplicationReviewPayload(BaseModel):
+    status: Literal["DOC_REVIEW", "EXAM", "ACCEPTED", "REJECTED"]
+    documents_checklist: list[DocumentChecklistItem] | None = None
+    public_zoning_code: str | None = Field(default=None, max_length=50)
+
+
+class ApplicationApprovePayload(BaseModel):
+    section_id: UUID | None = None
+    national_id: str | None = Field(default=None, max_length=50)
+    roll_number: str | None = Field(default=None, max_length=30)
+    is_financial_sponsor: bool = True
+
+
+class TransferCertificatePayload(BaseModel):
+    transfer_type: Literal["INTERNAL_CAMPUS", "EXTERNAL_TC"]
+    to_campus_id: UUID | None = None
+    to_program_grade_id: UUID | None = None
+    to_section_id: UUID | None = None
+    destination_school_name: str | None = Field(default=None, max_length=255)
+    reason: str | None = Field(default=None, max_length=1000)
+    effective_date: date | None = None
+    override_clearances: bool = False
+
+
+# ------------------------------------------------------------------
+# Helpers
+# ------------------------------------------------------------------
+async def _generate_admission_no(
+    db: AsyncSession,
+    *,
+    academic_year_code: str,
+    campus_code: str,
+) -> str:
+    year_prefix = academic_year_code.split("-")[0][:4]
+    clean_campus = "".join(ch for ch in campus_code.upper() if ch.isalnum())[:6] or "MAIN"
+    prefix = f"ADM-{year_prefix}-{clean_campus}-"
+
+    existing_count = (
+        await db.execute(
+            text("SELECT COUNT(*) FROM students WHERE admission_no LIKE :pattern"),
+            {"pattern": f"{prefix}%"},
+        )
+    ).scalar_one()
+
+    for offset in range(1, 50):
+        candidate = f"{prefix}{existing_count + offset:04d}"
+        exists = (
+            await db.execute(
+                text("SELECT 1 FROM students WHERE admission_no = :no LIMIT 1"),
+                {"no": candidate},
+            )
+        ).first()
+        if not exists:
+            return candidate
+    return f"{prefix}{secrets.token_hex(3).upper()}"
+
+
+async def _generate_certificate_no(db: AsyncSession, *, effective: date) -> str:
+    prefix = f"TC-{effective.year}-"
+    existing_count = (
+        await db.execute(
+            text("SELECT COUNT(*) FROM student_transfers WHERE certificate_no LIKE :pattern"),
+            {"pattern": f"{prefix}%"},
+        )
+    ).scalar_one()
+
+    for offset in range(1, 50):
+        candidate = f"{prefix}{existing_count + offset:04d}"
+        exists = (
+            await db.execute(
+                text("SELECT 1 FROM student_transfers WHERE certificate_no = :no LIMIT 1"),
+                {"no": candidate},
+            )
+        ).first()
+        if not exists:
+            return candidate
+    return f"{prefix}{secrets.token_hex(3).upper()}"
+
+
+# ------------------------------------------------------------------
+# 1. Public Online Admission Application (Unauthenticated)
+# ------------------------------------------------------------------
+@sis_router.post("/api/v1/public/admissions", status_code=status.HTTP_201_CREATED)
+async def submit_public_admission(
+    payload: PublicAdmissionPayload,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Accepts a public online student admission application for a school campus."""
+    landing = (
+        await db.execute(
+            text(
+                """
+                SELECT admissions_open
+                FROM school_landing_pages
+                WHERE campus_id = CAST(:cid AS uuid) OR campus_id IS NULL
+                ORDER BY campus_id NULLS LAST
+                LIMIT 1
+                """
+            ),
+            {"cid": str(payload.campus_id)},
+        )
+    ).mappings().first()
+    if landing is not None and not landing["admissions_open"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Online admissions are currently closed for this campus.",
+        )
+
+    campus = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, code, name_en, name_ar
+                FROM campuses
+                WHERE id = CAST(:cid AS uuid) AND is_active = TRUE
+                LIMIT 1
+                """
+            ),
+            {"cid": str(payload.campus_id)},
+        )
+    ).mappings().first()
+    if not campus:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target campus not found.")
+
+    if payload.target_academic_year_id:
+        year_row = (
+            await db.execute(
+                text("SELECT id::text AS id, code FROM academic_years WHERE id = CAST(:yid AS uuid)"),
+                {"yid": str(payload.target_academic_year_id)},
+            )
+        ).mappings().first()
+    else:
+        year_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, code
+                    FROM academic_years
+                    WHERE is_current = TRUE
+                    ORDER BY start_date DESC
+                    LIMIT 1
+                    """
+                )
+            )
+        ).mappings().first()
+
+    if not year_row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active academic year found for admission.",
+        )
+
+    program = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, name_en, name_ar
+                FROM programs_or_grades
+                WHERE id = CAST(:pgid AS uuid) AND campus_id = CAST(:cid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"pgid": str(payload.target_program_grade_id), "cid": campus["id"]},
+        )
+    ).mappings().first()
+    if not program:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selected grade/program does not belong to the chosen campus.",
+        )
+
+    year_prefix = year_row["code"].split("-")[0][:4]
+    application_no = f"APP-{year_prefix}-{secrets.token_hex(3).upper()}"
+
+    inserted = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO admission_applications (
+                    application_no, campus_id, target_academic_year_id, target_program_grade_id,
+                    student_name_en, student_name_ar, date_of_birth, gender,
+                    guardian_info, documents_checklist, status, public_zoning_code
+                )
+                VALUES (
+                    :application_no, CAST(:campus_id AS uuid), CAST(:year_id AS uuid), CAST(:pg_id AS uuid),
+                    :student_name_en, :student_name_ar, :dob, :gender,
+                    CAST(:guardian_info AS jsonb), CAST(:docs AS jsonb), 'APPLIED', :zoning_code
+                )
+                RETURNING id::text AS id, application_no, status, submitted_at
+                """
+            ),
+            {
+                "application_no": application_no,
+                "campus_id": campus["id"],
+                "year_id": year_row["id"],
+                "pg_id": program["id"],
+                "student_name_en": payload.student_name_en.strip(),
+                "student_name_ar": payload.student_name_ar.strip(),
+                "dob": payload.date_of_birth,
+                "gender": payload.gender,
+                "guardian_info": json.dumps(payload.guardian_info.model_dump()),
+                "docs": json.dumps([d.model_dump() for d in payload.documents_checklist]),
+                "zoning_code": payload.public_zoning_code.strip() if payload.public_zoning_code else None,
+            },
+        )
+    ).mappings().first()
+
+    # Queue bilingual receipt confirmation to guardian WhatsApp/SMS
+    guardian_contact = payload.guardian_info.phone_whatsapp or payload.guardian_info.phone_primary
+    if guardian_contact:
+        channel = "WHATSAPP" if payload.guardian_info.phone_whatsapp else "SMS"
+        if tenant.default_locale == "ar":
+            body = (
+                f"تم استلام طلب القبول للطالب/ة {payload.student_name_ar} بنجاح. "
+                f"رقم الطلب: {application_no}."
+            )
+        else:
+            body = (
+                f"Admission application received for {payload.student_name_en}. "
+                f"Reference No: {application_no}."
+            )
+        await db.execute(
+            text(
+                """
+                INSERT INTO notification_outbox (channel, recipient, body, status)
+                VALUES (:channel, :recipient, :body, 'QUEUED')
+                """
+            ),
+            {"channel": channel, "recipient": guardian_contact, "body": body},
+        )
+
+    return {
+        "application_id": inserted["id"],
+        "application_no": inserted["application_no"],
+        "status": inserted["status"],
+        "campus": dict(campus),
+        "program_grade": dict(program),
+        "submitted_at": inserted["submitted_at"].isoformat(),
+    }
+
+
+@sis_router.get("/api/v1/public/admissions/{application_no}/status")
+async def track_public_admission_status(
+    application_no: str,
+    guardian_phone: str = Query(..., min_length=6, max_length=50),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Allows a guardian to track application status using reference number + guardian phone."""
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT a.application_no, a.student_name_en, a.student_name_ar,
+                       a.status, a.submitted_at, a.updated_at,
+                       c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                       pg.name_en AS program_name_en, pg.name_ar AS program_name_ar
+                FROM admission_applications a
+                JOIN campuses c ON c.id = a.campus_id
+                JOIN programs_or_grades pg ON pg.id = a.target_program_grade_id
+                WHERE a.application_no = :app_no
+                  AND (a.guardian_info->>'phone_primary' = :phone
+                       OR a.guardian_info->>'phone_whatsapp' = :phone)
+                LIMIT 1
+                """
+            ),
+            {"app_no": application_no.strip().upper(), "phone": guardian_phone.strip()},
+        )
+    ).mappings().first()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Application not found for the provided reference number and guardian phone.",
+        )
+
+    return {
+        "application_no": row["application_no"],
+        "student_name_en": row["student_name_en"],
+        "student_name_ar": row["student_name_ar"],
+        "status": row["status"],
+        "campus_name_en": row["campus_name_en"],
+        "campus_name_ar": row["campus_name_ar"],
+        "program_name_en": row["program_name_en"],
+        "program_name_ar": row["program_name_ar"],
+        "submitted_at": row["submitted_at"].isoformat(),
+        "updated_at": row["updated_at"].isoformat(),
+    }
+
+
+# ------------------------------------------------------------------
+# 2. Registrar Application Review & Approval (Auto-Enrollment)
+# ------------------------------------------------------------------
+@sis_router.get("/api/v1/sis/admissions")
+async def list_admission_applications(
+    campus_id: UUID | None = Query(default=None),
+    application_status: str | None = Query(default=None, alias="status"),
+    academic_year_id: UUID | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Lists admission applications scoped to the registrar's authorized campuses."""
+    where_clauses: list[str] = ["1=1"]
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+
+    if campus_id:
+        assert_campus_access(current_user, str(campus_id))
+        where_clauses.append("a.campus_id = CAST(:campus_id AS uuid)")
+        params["campus_id"] = str(campus_id)
+    elif not current_user.has_all_campus_access:
+        if not current_user.campus_ids:
+            return {"total": 0, "items": []}
+        where_clauses.append("a.campus_id = ANY(CAST(:allowed_campuses AS uuid[]))")
+        params["allowed_campuses"] = current_user.campus_ids
+
+    if application_status:
+        where_clauses.append("a.status = :status")
+        params["status"] = application_status.upper()
+
+    if academic_year_id:
+        where_clauses.append("a.target_academic_year_id = CAST(:year_id AS uuid)")
+        params["year_id"] = str(academic_year_id)
+
+    if search:
+        where_clauses.append(
+            "(a.application_no ILIKE :q OR a.student_name_en ILIKE :q OR a.student_name_ar ILIKE :q "
+            "OR a.guardian_info->>'phone_primary' ILIKE :q)"
+        )
+        params["q"] = f"%{search.strip()}%"
+
+    where_sql = " AND ".join(where_clauses)
+
+    total = (
+        await db.execute(
+            text(f"SELECT COUNT(*) FROM admission_applications a WHERE {where_sql}"),
+            params,
+        )
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT a.id::text AS id, a.application_no, a.campus_id::text AS campus_id,
+                       c.code AS campus_code, c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                       a.target_academic_year_id::text AS target_academic_year_id,
+                       ay.code AS academic_year_code,
+                       a.target_program_grade_id::text AS target_program_grade_id,
+                       pg.name_en AS program_name_en, pg.name_ar AS program_name_ar,
+                       a.student_name_en, a.student_name_ar, a.date_of_birth, a.gender,
+                       a.guardian_info, a.documents_checklist, a.status,
+                       a.public_zoning_code, a.reviewed_by::text AS reviewed_by,
+                       a.submitted_at, a.updated_at
+                FROM admission_applications a
+                JOIN campuses c ON c.id = a.campus_id
+                JOIN academic_years ay ON ay.id = a.target_academic_year_id
+                JOIN programs_or_grades pg ON pg.id = a.target_program_grade_id
+                WHERE {where_sql}
+                ORDER BY a.submitted_at DESC
+                LIMIT :limit OFFSET :offset
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+@sis_router.patch("/api/v1/sis/admissions/{application_id}/review")
+async def review_admission_application(
+    application_id: UUID,
+    payload: ApplicationReviewPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.review")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Updates application review stage (DOC_REVIEW / EXAM / ACCEPTED / REJECTED) & checklist."""
+    app_row = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, campus_id::text AS campus_id, status
+                FROM admission_applications
+                WHERE id = CAST(:aid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"aid": str(application_id)},
+        )
+    ).mappings().first()
+
+    if not app_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Admission application not found.")
+
+    assert_campus_access(current_user, app_row["campus_id"])
+    if app_row["status"] == "ENROLLED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Application has already been enrolled as a student.",
+        )
+
+    updates = [
+        "status = :new_status",
+        "reviewed_by = CAST(:reviewer_id AS uuid)",
+        "updated_at = NOW()",
+    ]
+    params: dict[str, Any] = {
+        "aid": str(application_id),
+        "new_status": payload.status,
+        "reviewer_id": current_user.user_id,
+    }
+    if payload.documents_checklist is not None:
+        updates.append("documents_checklist = CAST(:docs AS jsonb)")
+        params["docs"] = json.dumps([d.model_dump() for d in payload.documents_checklist])
+    if payload.public_zoning_code is not None:
+        updates.append("public_zoning_code = :zoning_code")
+        params["zoning_code"] = payload.public_zoning_code.strip() or None
+
+    updated = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE admission_applications
+                SET {", ".join(updates)}
+                WHERE id = CAST(:aid AS uuid)
+                RETURNING id::text AS id, application_no, status, documents_checklist,
+                          reviewed_by::text AS reviewed_by, updated_at
+                """
+            ),
+            params,
+        )
+    ).mappings().first()
+
+    return dict(updated)
+
+
+@sis_router.post(
+    "/api/v1/sis/admissions/{application_id}/approve",
+    status_code=status.HTTP_201_CREATED,
+)
+async def approve_and_enroll_application(
+    application_id: UUID,
+    payload: ApplicationApprovePayload,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.approve")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Approves an admission application and atomically creates student, guardian link, and enrollment."""
+    app_row = (
+        await db.execute(
+            text(
+                """
+                SELECT a.id::text AS id, a.application_no, a.campus_id::text AS campus_id,
+                       a.target_academic_year_id::text AS academic_year_id,
+                       a.target_program_grade_id::text AS program_grade_id,
+                       a.student_name_en, a.student_name_ar, a.date_of_birth, a.gender,
+                       a.guardian_info, a.status,
+                       c.code AS campus_code, ay.code AS academic_year_code
+                FROM admission_applications a
+                JOIN campuses c ON c.id = a.campus_id
+                JOIN academic_years ay ON ay.id = a.target_academic_year_id
+                WHERE a.id = CAST(:aid AS uuid)
+                FOR UPDATE OF a
+                """
+            ),
+            {"aid": str(application_id)},
+        )
+    ).mappings().first()
+
+    if not app_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Admission application not found.")
+
+    assert_campus_access(current_user, app_row["campus_id"])
+
+    if app_row["status"] == "ENROLLED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Application is already enrolled.")
+    if app_row["status"] == "REJECTED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot approve a rejected application. Re-open it via review first.",
+        )
+
+    section_id_str: str | None = None
+    roll_number = payload.roll_number.strip() if payload.roll_number else None
+
+    if payload.section_id:
+        sec_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT s.id::text AS id, s.capacity,
+                           (SELECT COUNT(*) FROM student_enrollments se
+                            WHERE se.section_id = s.id AND se.enrollment_status = 'ENROLLED') AS current_count
+                    FROM sections s
+                    WHERE s.id = CAST(:sid AS uuid)
+                      AND s.program_grade_id = CAST(:pgid AS uuid)
+                      AND s.academic_year_id = CAST(:yid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {
+                    "sid": str(payload.section_id),
+                    "pgid": app_row["program_grade_id"],
+                    "yid": app_row["academic_year_id"],
+                },
+            )
+        ).mappings().first()
+        if not sec_row:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Section does not match the application's grade/program and academic year.",
+            )
+        if sec_row["current_count"] >= sec_row["capacity"]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Selected section has reached maximum student capacity.",
+            )
+        section_id_str = sec_row["id"]
+        if not roll_number:
+            roll_number = f"{sec_row['current_count'] + 1:02d}"
+
+    # 1. Auto-generate Admission Number & QR Badge Token
+    admission_no = await _generate_admission_no(
+        db,
+        academic_year_code=app_row["academic_year_code"],
+        campus_code=app_row["campus_code"],
+    )
+    qr_badge_token = f"STU-{secrets.token_urlsafe(24)}"
+
+    # 2. Insert Student Record
+    student_row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO students (
+                    admission_no, national_id, full_name_en, full_name_ar,
+                    date_of_birth, gender, qr_badge_token, status
+                )
+                VALUES (
+                    :admission_no, :national_id, :full_name_en, :full_name_ar,
+                    :dob, :gender, :qr_token, 'ACTIVE'
+                )
+                RETURNING id::text AS id, admission_no, qr_badge_token, status
+                """
+            ),
+            {
+                "admission_no": admission_no,
+                "national_id": payload.national_id.strip() if payload.national_id else None,
+                "full_name_en": app_row["student_name_en"],
+                "full_name_ar": app_row["student_name_ar"],
+                "dob": app_row["date_of_birth"],
+                "gender": app_row["gender"],
+                "qr_token": qr_badge_token,
+            },
+        )
+    ).mappings().first()
+
+    # 3. Create or Re-use Guardian Record (sibling deduplication by national_id or phone_primary)
+    g_info = app_row["guardian_info"] or {}
+    g_phone = str(g_info.get("phone_primary") or "").strip()
+    g_nid = str(g_info.get("national_id") or "").strip() or None
+    relationship = str(g_info.get("relationship") or "FATHER").upper()
+    if relationship not in {"FATHER", "MOTHER", "GUARDIAN", "SPONSOR"}:
+        relationship = "GUARDIAN"
+
+    existing_guardian = None
+    if g_nid:
+        existing_guardian = (
+            await db.execute(
+                text("SELECT id::text AS id FROM guardians WHERE national_id = :nid LIMIT 1"),
+                {"nid": g_nid},
+            )
+        ).mappings().first()
+    if not existing_guardian and g_phone:
+        existing_guardian = (
+            await db.execute(
+                text("SELECT id::text AS id FROM guardians WHERE phone_primary = :phone LIMIT 1"),
+                {"phone": g_phone},
+            )
+        ).mappings().first()
+
+    if existing_guardian:
+        guardian_id = existing_guardian["id"]
+    else:
+        guardian_id = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO guardians (
+                        national_id, full_name_en, full_name_ar,
+                        phone_primary, phone_whatsapp, occupation, address
+                    )
+                    VALUES (
+                        :nid, :name_en, :name_ar,
+                        :phone_primary, :phone_whatsapp, :occupation, :address
+                    )
+                    RETURNING id::text
+                    """
+                ),
+                {
+                    "nid": g_nid,
+                    "name_en": str(g_info.get("full_name_en") or "Guardian").strip(),
+                    "name_ar": str(g_info.get("full_name_ar") or "ولي الأمر").strip(),
+                    "phone_primary": g_phone or "N/A",
+                    "phone_whatsapp": g_info.get("phone_whatsapp"),
+                    "occupation": g_info.get("occupation"),
+                    "address": g_info.get("address"),
+                },
+            )
+        ).scalar_one()
+
+    await db.execute(
+        text(
+            """
+            INSERT INTO student_guardians (student_id, guardian_id, relationship, is_financial_sponsor)
+            VALUES (CAST(:sid AS uuid), CAST(:gid AS uuid), :rel, :is_sponsor)
+            ON CONFLICT (student_id, guardian_id) DO NOTHING
+            """
+        ),
+        {
+            "sid": student_row["id"],
+            "gid": guardian_id,
+            "rel": relationship,
+            "is_sponsor": payload.is_financial_sponsor,
+        },
+    )
+
+    # 4. Create Enrollment Record
+    enrollment_row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO student_enrollments (
+                    student_id, campus_id, academic_year_id, program_grade_id,
+                    section_id, roll_number, enrollment_status
+                )
+                VALUES (
+                    CAST(:student_id AS uuid), CAST(:campus_id AS uuid), CAST(:year_id AS uuid),
+                    CAST(:pg_id AS uuid), CAST(:section_id AS uuid), :roll_number, 'ENROLLED'
+                )
+                RETURNING id::text AS id, enrollment_status, roll_number, enrolled_at
+                """
+            ),
+            {
+                "student_id": student_row["id"],
+                "campus_id": app_row["campus_id"],
+                "year_id": app_row["academic_year_id"],
+                "pg_id": app_row["program_grade_id"],
+                "section_id": section_id_str,
+                "roll_number": roll_number,
+            },
+        )
+    ).mappings().first()
+
+    # 5. Mark Admission Application as ENROLLED
+    await db.execute(
+        text(
+            """
+            UPDATE admission_applications
+            SET status = 'ENROLLED',
+                reviewed_by = CAST(:reviewer_id AS uuid),
+                updated_at = NOW()
+            WHERE id = CAST(:aid AS uuid)
+            """
+        ),
+        {"reviewer_id": current_user.user_id, "aid": app_row["id"]},
+    )
+
+    # 6. Enqueue Bilingual Welcome Notification
+    contact = g_info.get("phone_whatsapp") or g_phone
+    if contact:
+        channel = "WHATSAPP" if g_info.get("phone_whatsapp") else "SMS"
+        if tenant.default_locale == "ar":
+            welcome_body = (
+                f"مبارك! تم قبول وتسجيل الطالب/ة {app_row['student_name_ar']}. "
+                f"الرقم الأكاديمي: {admission_no}."
+            )
+        else:
+            welcome_body = (
+                f"Congratulations! {app_row['student_name_en']} is officially enrolled. "
+                f"Admission No: {admission_no}."
+            )
+        await db.execute(
+            text(
+                """
+                INSERT INTO notification_outbox (channel, recipient, body, status)
+                VALUES (:channel, :recipient, :body, 'QUEUED')
+                """
+            ),
+            {"channel": channel, "recipient": contact, "body": welcome_body},
+        )
+
+    return {
+        "application_id": app_row["id"],
+        "application_no": app_row["application_no"],
+        "student_id": student_row["id"],
+        "admission_no": student_row["admission_no"],
+        "qr_badge_token": student_row["qr_badge_token"],
+        "guardian_id": guardian_id,
+        "enrollment_id": enrollment_row["id"],
+        "roll_number": enrollment_row["roll_number"],
+        "enrollment_status": enrollment_row["enrollment_status"],
+        "enrolled_at": enrollment_row["enrolled_at"].isoformat(),
+    }
+
+
+# ------------------------------------------------------------------
+# 3. Student Transfer Certificates (Internal Campus & External TC)
+# ------------------------------------------------------------------
+@sis_router.post(
+    "/api/v1/sis/students/{student_id}/transfers",
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_student_transfer(
+    student_id: UUID,
+    payload: TransferCertificatePayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.transfers.create")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Issues an External Transfer Certificate (TC) or performs an Internal Campus transfer."""
+    student_row = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, s.user_id::text AS user_id, s.admission_no,
+                       s.full_name_en, s.full_name_ar, s.status,
+                       se.id::text AS enrollment_id, se.campus_id::text AS current_campus_id,
+                       se.academic_year_id::text AS academic_year_id,
+                       se.program_grade_id::text AS program_grade_id
+                FROM students s
+                LEFT JOIN LATERAL (
+                    SELECT id, campus_id, academic_year_id, program_grade_id
+                    FROM student_enrollments
+                    WHERE student_id = s.id
+                    ORDER BY enrolled_at DESC
+                    LIMIT 1
+                ) se ON TRUE
+                WHERE s.id = CAST(:sid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"sid": str(student_id)},
+        )
+    ).mappings().first()
+
+    if not student_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    if not student_row["current_campus_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Student has no active campus enrollment to transfer from.",
+        )
+
+    assert_campus_access(current_user, student_row["current_campus_id"])
+
+    # Compute live financial & library clearances
+    unpaid_balance = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(SUM(net_amount - paid_amount), 0)
+                FROM student_invoices
+                WHERE student_id = CAST(:sid AS uuid)
+                  AND status IN ('UNPAID', 'PARTIAL')
+                """
+            ),
+            {"sid": student_row["id"]},
+        )
+    ).scalar_one()
+
+    unreturned_books = 0
+    if student_row["user_id"]:
+        unreturned_books = (
+            await db.execute(
+                text(
+                    """
+                    SELECT COUNT(*)
+                    FROM library_loans
+                    WHERE borrower_user_id = CAST(:uid AS uuid)
+                      AND returned_at IS NULL
+                    """
+                ),
+                {"uid": student_row["user_id"]},
+            )
+        ).scalar_one()
+
+    financial_clearance = float(unpaid_balance) <= 0.0
+    library_clearance = int(unreturned_books) == 0
+
+    if payload.transfer_type == "EXTERNAL_TC":
+        if not payload.destination_school_name or len(payload.destination_school_name.strip()) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="destination_school_name is required for an External Transfer Certificate.",
+            )
+        if (not financial_clearance or not library_clearance) and not payload.override_clearances:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": "Transfer Certificate blocked pending clearance.",
+                    "financial_clearance": financial_clearance,
+                    "unpaid_balance": float(unpaid_balance),
+                    "library_clearance": library_clearance,
+                    "unreturned_books": int(unreturned_books),
+                },
+            )
+    else:
+        if not payload.to_campus_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="to_campus_id is required for an INTERNAL_CAMPUS transfer.",
+            )
+        if str(payload.to_campus_id) == student_row["current_campus_id"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Target campus must differ from the student's current campus.",
+            )
+        target_campus = (
+            await db.execute(
+                text("SELECT id::text FROM campuses WHERE id = CAST(:cid AS uuid) AND is_active = TRUE"),
+                {"cid": str(payload.to_campus_id)},
+            )
+        ).scalar_one_or_none()
+        if not target_campus:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Destination campus not found.")
+
+    eff_date = payload.effective_date or date.today()
+    certificate_no = await _generate_certificate_no(db, effective=eff_date)
+
+    transfer_row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO student_transfers (
+                    student_id, transfer_type, from_campus_id, to_campus_id,
+                    destination_school_name, certificate_no,
+                    financial_clearance, library_clearance,
+                    reason, approved_by, effective_date
+                )
+                VALUES (
+                    CAST(:student_id AS uuid), :transfer_type, CAST(:from_campus_id AS uuid),
+                    CAST(:to_campus_id AS uuid), :destination_school, :certificate_no,
+                    :fin_clear, :lib_clear,
+                    :reason, CAST(:approved_by AS uuid), :effective_date
+                )
+                RETURNING id::text AS id, certificate_no, transfer_type,
+                          financial_clearance, library_clearance, effective_date, created_at
+                """
+            ),
+            {
+                "student_id": student_row["id"],
+                "transfer_type": payload.transfer_type,
+                "from_campus_id": student_row["current_campus_id"],
+                "to_campus_id": str(payload.to_campus_id) if payload.to_campus_id else None,
+                "destination_school": (
+                    payload.destination_school_name.strip() if payload.destination_school_name else None
+                ),
+                "certificate_no": certificate_no,
+                "fin_clear": financial_clearance,
+                "lib_clear": library_clearance,
+                "reason": payload.reason.strip() if payload.reason else None,
+                "approved_by": current_user.user_id,
+                "effective_date": eff_date,
+            },
+        )
+    ).mappings().first()
+
+    if payload.transfer_type == "EXTERNAL_TC":
+        await db.execute(
+            text("UPDATE students SET status = 'TRANSFERRED', updated_at = NOW() WHERE id = CAST(:sid AS uuid)"),
+            {"sid": student_row["id"]},
+        )
+        await db.execute(
+            text(
+                """
+                UPDATE student_enrollments
+                SET enrollment_status = 'TRANSFERRED'
+                WHERE id = CAST(:eid AS uuid)
+                """
+            ),
+            {"eid": student_row["enrollment_id"]},
+        )
+    else:
+        next_pg_id = str(payload.to_program_grade_id) if payload.to_program_grade_id else student_row["program_grade_id"]
+        await db.execute(
+            text(
+                """
+                UPDATE student_enrollments
+                SET campus_id = CAST(:to_cid AS uuid),
+                    program_grade_id = CAST(:to_pg AS uuid),
+                    section_id = CAST(:to_sec AS uuid)
+                WHERE id = CAST(:eid AS uuid)
+                """
+            ),
+            {
+                "to_cid": str(payload.to_campus_id),
+                "to_pg": next_pg_id,
+                "to_sec": str(payload.to_section_id) if payload.to_section_id else None,
+                "eid": student_row["enrollment_id"],
+            },
+        )
+
+    return {
+        "transfer_id": transfer_row["id"],
+        "student_id": student_row["id"],
+        "admission_no": student_row["admission_no"],
+        "certificate_no": transfer_row["certificate_no"],
+        "transfer_type": transfer_row["transfer_type"],
+        "financial_clearance": transfer_row["financial_clearance"],
+        "library_clearance": transfer_row["library_clearance"],
+        "effective_date": transfer_row["effective_date"].isoformat(),
+        "created_at": transfer_row["created_at"].isoformat(),
+    }
+
+
+@sis_router.get("/api/v1/sis/transfers")
+async def list_student_transfers(
+    campus_id: UUID | None = Query(default=None),
+    transfer_type: Literal["INTERNAL_CAMPUS", "EXTERNAL_TC"] | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.transfers.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Lists issued Transfer Certificates & internal campus transfers."""
+    where_clauses = ["1=1"]
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+
+    if campus_id:
+        assert_campus_access(current_user, str(campus_id))
+        where_clauses.append(
+            "(t.from_campus_id = CAST(:cid AS uuid) OR t.to_campus_id = CAST(:cid AS uuid))"
+        )
+        params["cid"] = str(campus_id)
+    elif not current_user.has_all_campus_access:
+        if not current_user.campus_ids:
+            return {"total": 0, "items": []}
+        where_clauses.append(
+            "(t.from_campus_id = ANY(CAST(:allowed AS uuid[])) OR t.to_campus_id = ANY(CAST(:allowed AS uuid[])))"
+        )
+        params["allowed"] = current_user.campus_ids
+
+    if transfer_type:
+        where_clauses.append("t.transfer_type = :ttype")
+        params["ttype"] = transfer_type
+
+    where_sql = " AND ".join(where_clauses)
+    total = (
+        await db.execute(text(f"SELECT COUNT(*) FROM student_transfers t WHERE {where_sql}"), params)
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT t.id::text AS id, t.certificate_no, t.transfer_type,
+                       t.student_id::text AS student_id, s.admission_no,
+                       s.full_name_en, s.full_name_ar,
+                       fc.name_en AS from_campus_en, fc.name_ar AS from_campus_ar,
+                       tc.name_en AS to_campus_en, tc.name_ar AS to_campus_ar,
+                       t.destination_school_name, t.financial_clearance, t.library_clearance,
+                       t.reason, t.effective_date, t.created_at
+                FROM student_transfers t
+                JOIN students s ON s.id = t.student_id
+                JOIN campuses fc ON fc.id = t.from_campus_id
+                LEFT JOIN campuses tc ON tc.id = t.to_campus_id
+                WHERE {where_sql}
+                ORDER BY t.created_at DESC
+                LIMIT :limit OFFSET :offset
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+# ------------------------------------------------------------------
+# 4. Multi-Campus Student Directory & Full Student Profile
+# ------------------------------------------------------------------
+@sis_router.get("/api/v1/sis/students")
+async def list_students_directory(
+    campus_id: UUID | None = Query(default=None),
+    academic_year_id: UUID | None = Query(default=None),
+    program_grade_id: UUID | None = Query(default=None),
+    section_id: UUID | None = Query(default=None),
+    student_status: Literal["ACTIVE", "TRANSFERRED", "GRADUATED", "WITHDRAWN"] | None = Query(
+        default=None, alias="status"
+    ),
+    gender: Literal["MALE", "FEMALE"] | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Multi-campus student directory with campus-scoped RBAC enforcement and guardian lookup."""
+    where_clauses = ["1=1"]
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+
+    if campus_id:
+        assert_campus_access(current_user, str(campus_id))
+        where_clauses.append("se.campus_id = CAST(:campus_id AS uuid)")
+        params["campus_id"] = str(campus_id)
+    elif not current_user.has_all_campus_access:
+        if not current_user.campus_ids:
+            return {"total": 0, "items": []}
+        where_clauses.append("se.campus_id = ANY(CAST(:allowed_campuses AS uuid[]))")
+        params["allowed_campuses"] = current_user.campus_ids
+
+    if academic_year_id:
+        where_clauses.append("se.academic_year_id = CAST(:year_id AS uuid)")
+        params["year_id"] = str(academic_year_id)
+    if program_grade_id:
+        where_clauses.append("se.program_grade_id = CAST(:pg_id AS uuid)")
+        params["pg_id"] = str(program_grade_id)
+    if section_id:
+        where_clauses.append("se.section_id = CAST(:section_id AS uuid)")
+        params["section_id"] = str(section_id)
+    if student_status:
+        where_clauses.append("s.status = :student_status")
+        params["student_status"] = student_status
+    if gender:
+        where_clauses.append("s.gender = :gender")
+        params["gender"] = gender
+    if search:
+        where_clauses.append(
+            "(s.admission_no ILIKE :q OR s.full_name_en ILIKE :q OR s.full_name_ar ILIKE :q "
+            "OR s.national_id ILIKE :q OR g.phone_primary ILIKE :q)"
+        )
+        params["q"] = f"%{search.strip()}%"
+
+    where_sql = " AND ".join(where_clauses)
+
+    base_joins = """
+        FROM students s
+        LEFT JOIN LATERAL (
+            SELECT se1.*
+            FROM student_enrollments se1
+            ORDER BY se1.enrolled_at DESC
+            LIMIT 1
+        ) se ON se.student_id = s.id
+        LEFT JOIN campuses c ON c.id = se.campus_id
+        LEFT JOIN academic_years ay ON ay.id = se.academic_year_id
+        LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
+        LEFT JOIN sections sec ON sec.id = se.section_id
+        LEFT JOIN LATERAL (
+            SELECT g1.full_name_en, g1.full_name_ar, g1.phone_primary, sg1.relationship
+            FROM student_guardians sg1
+            JOIN guardians g1 ON g1.id = sg1.guardian_id
+            WHERE sg1.student_id = s.id
+            ORDER BY sg1.is_financial_sponsor DESC
+            LIMIT 1
+        ) g ON TRUE
+    """
+
+    total = (
+        await db.execute(
+            text(f"SELECT COUNT(*) {base_joins} WHERE {where_sql}"),
+            params,
+        )
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT s.id::text AS id, s.admission_no, s.national_id,
+                       s.full_name_en, s.full_name_ar, s.date_of_birth, s.gender,
+                       s.status, s.qr_badge_token,
+                       se.campus_id::text AS campus_id, c.code AS campus_code,
+                       c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                       ay.code AS academic_year_code,
+                       pg.name_en AS program_name_en, pg.name_ar AS program_name_ar,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       se.roll_number, se.enrollment_status,
+                       g.full_name_en AS guardian_name_en, g.full_name_ar AS guardian_name_ar,
+                       g.phone_primary AS guardian_phone, g.relationship AS guardian_relationship
+                {base_joins}
+                WHERE {where_sql}
+                ORDER BY s.created_at DESC
+                LIMIT :limit OFFSET :offset
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+@sis_router.get("/api/v1/sis/students/{student_id}")
+async def get_student_profile(
+    student_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns full multi-campus student dossier: identity, enrollments, guardians, and transfers."""
+    student = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, user_id::text AS user_id, admission_no, national_id,
+                       full_name_en, full_name_ar, date_of_birth, gender,
+                       qr_badge_token, status, created_at, updated_at
+                FROM students
+                WHERE id = CAST(:sid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"sid": str(student_id)},
+        )
+    ).mappings().first()
+
+    if not student:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    enrollments = (
+        await db.execute(
+            text(
+                """
+                SELECT se.id::text AS id, se.campus_id::text AS campus_id,
+                       c.code AS campus_code, c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                       ay.code AS academic_year_code,
+                       pg.name_en AS program_name_en, pg.name_ar AS program_name_ar,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       se.roll_number, se.enrollment_status, se.enrolled_at
+                FROM student_enrollments se
+                JOIN campuses c ON c.id = se.campus_id
+                JOIN academic_years ay ON ay.id = se.academic_year_id
+                JOIN programs_or_grades pg ON pg.id = se.program_grade_id
+                LEFT JOIN sections sec ON sec.id = se.section_id
+                WHERE se.student_id = CAST(:sid AS uuid)
+                ORDER BY se.enrolled_at DESC
+                """
+            ),
+            {"sid": student["id"]},
+        )
+    ).mappings().all()
+
+    if enrollments and not current_user.has_all_campus_access:
+        enrolled_campuses = {e["campus_id"] for e in enrollments}
+        if not enrolled_campuses.intersection(set(current_user.campus_ids)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: student does not belong to your assigned campus(es).",
+            )
+
+    guardians = (
+        await db.execute(
+            text(
+                """
+                SELECT g.id::text AS id, g.national_id, g.full_name_en, g.full_name_ar,
+                       g.phone_primary, g.phone_whatsapp, g.occupation, g.address,
+                       sg.relationship, sg.is_financial_sponsor
+                FROM student_guardians sg
+                JOIN guardians g ON g.id = sg.guardian_id
+                WHERE sg.student_id = CAST(:sid AS uuid)
+                ORDER BY sg.is_financial_sponsor DESC
+                """
+            ),
+            {"sid": student["id"]},
+        )
+    ).mappings().all()
+
+    transfers = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, transfer_type, certificate_no,
+                       destination_school_name, financial_clearance, library_clearance,
+                       reason, effective_date, created_at
+                FROM student_transfers
+                WHERE student_id = CAST(:sid AS uuid)
+                ORDER BY created_at DESC
+                """
+            ),
+            {"sid": student["id"]},
+        )
+    ).mappings().all()
+
+    return {
+        **dict(student),
+        "enrollments": [dict(e) for e in enrollments],
+        "guardians": [dict(g) for g in guardians],
+        "transfers": [dict(t) for t in transfers],
+    }

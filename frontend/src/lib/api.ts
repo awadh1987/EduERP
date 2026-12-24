@@ -1,0 +1,168 @@
+import type { SchoolBranding } from "./i18n";
+
+export interface LandingSection {
+  type: "PROGRAMS" | "GALLERY" | "NEWS" | "STATS";
+  title_en: string;
+  title_ar: string;
+  items: Array<{
+    title_en: string;
+    title_ar: string;
+    description_en?: string;
+    description_ar?: string;
+    image_url?: string;
+    badge?: string;
+  }>;
+}
+
+export interface SchoolLandingData {
+  hero_title_en: string;
+  hero_title_ar: string;
+  hero_subtitle_en?: string | null;
+  hero_subtitle_ar?: string | null;
+  about_en?: string | null;
+  about_ar?: string | null;
+  admissions_open: boolean;
+  sections_json: LandingSection[];
+  contact_json: {
+    phone?: string;
+    whatsapp?: string;
+    email?: string;
+    address_en?: string;
+    address_ar?: string;
+  };
+}
+
+export const DEFAULT_BRANDING: SchoolBranding = {
+  slug: "alnoor-academy",
+  brand_name_en: "Al-Noor International Academy",
+  brand_name_ar: "أكاديمية النور الدولية",
+  logo_light_url: "/assets/default-school-logo.svg",
+  favicon_url: "/assets/default-favicon.ico",
+  primary_color: "#1E3A8A",
+  secondary_color: "#0D9488",
+  accent_color: "#D97706",
+  hide_platform_branding: false,
+};
+
+export const DEFAULT_LANDING_PAGE: SchoolLandingData = {
+  hero_title_en: "Empowering Bilingual Excellence from K-12 to University",
+  hero_title_ar: "نصنع التميز التعليمي ثنائي اللغة من التمهيدي حتى الجامعة",
+  hero_subtitle_en:
+    "Accredited STEM & bilingual programs with integrated parent communication, transparent tuition tracking, and campus safety.",
+  hero_subtitle_ar:
+    "برامج تعليمية معتمدة ثنائية اللغة مع متابعة فورية لأولياء الأمور وشفافية كاملة في الرسوم والحضور المدرسي.",
+  about_en:
+    "Al-Noor International Academy operates three campuses delivering modern K-12 curricula, computer science labs, and accredited Arabic and English tracks.",
+  about_ar:
+    "تضم أكاديمية النور الدولية ثلاثة فروع تعليمية مجهزة بمختبرات العلوم والحاسوب وتقدم مسارات معتمدة باللغتين العربية والإنجليزية.",
+  admissions_open: true,
+  sections_json: [
+    {
+      type: "PROGRAMS",
+      title_en: "Academic Stages & Programs",
+      title_ar: "المراحل والبرامج الدراسية",
+      items: [
+        {
+          title_en: "Primary & Elementary (Grades 1–6)",
+          title_ar: "المرحلة الابتدائية (الصفوف 1–6)",
+          description_en: "Foundational Arabic literacy, English immersion, and interactive numeracy.",
+          description_ar: "تأسيس متكامل في اللغة العربية والإنجليزية والرياضيات التفاعلية.",
+          badge: "K-12",
+        },
+        {
+          title_en: "Preparatory & Middle School (Grades 7–9)",
+          title_ar: "المرحلة الإعدادية (الصفوف 7–9)",
+          description_en: "Inquiry-driven STEM labs, robotics, and bilingual academic coaching.",
+          description_ar: "مختبرات علوم وروبوتات وتوجيه أكاديمي متقدم.",
+          badge: "STEM",
+        },
+        {
+          title_en: "High School & Honors Track (Grades 10–12)",
+          title_ar: "المرحلة الثانوية ومسار التفوق (الصفوف 10–12)",
+          description_en: "University readiness, exam preparation, and career counseling.",
+          description_ar: "تأهيل جامعي واختبارات دولية وإرشاد مهني متكامل.",
+          badge: "HONORS",
+        },
+      ],
+    },
+    {
+      type: "STATS",
+      title_en: "Institution at a Glance",
+      title_ar: "الأكاديمية بالأرقام",
+      items: [
+        {
+          title_en: "3 Campuses",
+          title_ar: "3 فروع تعليمية",
+          description_en: "Main, North Girls, and STEM High School campuses.",
+          description_ar: "الفرع الرئيسي، فرع البنات، وفرع العلوم والتقنية.",
+        },
+        {
+          title_en: "98.4% Graduation Rate",
+          title_ar: "نسبة نجاح 98.4%",
+          description_en: "Consistent regional distinction in national and international exams.",
+          description_ar: "نتائج متميزة في الاختبارات الوزارية والدولية.",
+        },
+        {
+          title_en: "100% Digital Parent Access",
+          title_ar: "متابعة إلكترونية متكاملة",
+          description_en: "Instant WhatsApp absence alerts, PDF report cards, and online receipts.",
+          description_ar: "إشعارات حضور فورية عبر واتساب وكشوف درجات إلكترونية.",
+        },
+      ],
+    },
+  ],
+  contact_json: {
+    phone: "+967 1 445 890",
+    whatsapp: "+967 771 234 567",
+    email: "admissions@alnoor.edu.ye",
+    address_en: "Hadda Street, Diplomatic Quarter, Sanaa",
+    address_ar: "شارع حدة، الحي الدبلوماسي، صنعاء",
+  },
+};
+
+export function sanitizePublicAssetUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function clientApiFetch<T>(
+  path: string,
+  options: RequestInit & { locale?: "ar" | "en"; token?: string | null } = {},
+): Promise<T> {
+  const { locale = "ar", token, headers, ...rest } = options;
+  const mergedHeaders = new Headers(headers);
+  mergedHeaders.set("Accept-Language", locale);
+  if (token) {
+    mergedHeaders.set("Authorization", `Bearer ${token}`);
+  }
+  if (rest.body && !(rest.body instanceof FormData) && !mergedHeaders.has("Content-Type")) {
+    mergedHeaders.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(path, { ...rest, headers: mergedHeaders });
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const err = await res.json();
+      if (typeof err?.detail === "string") {
+        message = err.detail;
+      }
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}
