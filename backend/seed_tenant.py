@@ -273,6 +273,7 @@ BILINGUAL_CHART_OF_ACCOUNTS = [
     ("4160", "Canteen Sales Revenue", "إيرادات مبيعات المقصف", "REVENUE", "4000"),
     ("4400", "Government Capitation Grants", "المنح والدعم الحكومي", "REVENUE", "4000"),
     ("4410", "Foreign Exchange Gain", "أرباح فروق العملة", "REVENUE", "4000"),
+    ("4420", "Gain on Disposal of Fixed Assets", "أرباح استبعاد الأصول الثابتة", "REVENUE", "4000"),
     ("5000", "Operating Expenses", "المصروفات التشغيلية", "EXPENSE", None),
     ("5050", "Cost of Goods Sold (Books & Uniforms)", "تكلفة البضاعة المباعة (الكتب والزي)", "EXPENSE", "5000"),
     ("5100", "Scholarships & Sibling Discounts", "المنح الدراسية وخصومات الإخوة", "EXPENSE", "5000"),
@@ -284,6 +285,7 @@ BILINGUAL_CHART_OF_ACCOUNTS = [
     ("5310", "Fleet Fuel & Maintenance", "وقود وصيانة الحافلات", "EXPENSE", "5000"),
     ("5400", "Utilities & Campus Maintenance", "الكهرباء والمياه وصيانة المباني", "EXPENSE", "5000"),
     ("5450", "Foreign Exchange Loss", "خسائر فروق العملة", "EXPENSE", "5000"),
+    ("5460", "Loss on Disposal of Fixed Assets", "خسائر استبعاد الأصول الثابتة", "EXPENSE", "5000"),
     ("5500", "Depreciation Expense", "مصروف إهلاك الأصول الثابتة", "EXPENSE", "5000"),
 ]
 
@@ -576,6 +578,22 @@ async def seed_tenant_database(
         await conn.execute(
             text("SELECT gl_ensure_monthly_fiscal_periods(CAST(:ay AS uuid), DATE '2026-09-01', 12)"),
             {"ay": str(ay_id)},
+        )
+
+        # Seed default cost centers (Academic, Administration, Transport, Facilities)
+        await conn.execute(
+            text(
+                """
+                INSERT INTO cost_centers (code, name_en, name_ar, campus_id, center_type)
+                VALUES
+                    ('CC-ACAD', 'Academic & Teaching Programs', 'البرامج الأكاديمية والتعليمية', CAST(:cid AS uuid), 'PROGRAM'),
+                    ('CC-ADMIN', 'General Administration', 'الإدارة العامة والمالية', CAST(:cid AS uuid), 'ADMIN'),
+                    ('CC-TRANS', 'School Transport Fleet', 'أسطول النقل المدرسي', CAST(:cid AS uuid), 'TRANSPORT'),
+                    ('CC-FAC', 'Campus Facilities & Labs', 'المرافق والمختبرات والصيانة', CAST(:cid AS uuid), 'FACILITIES')
+                ON CONFLICT (code) DO NOTHING
+                """
+            ),
+            {"cid": str(campus_id)},
         )
 
         # Seed default multi-part installment plan templates (Annual / 3-Term / 10-Month)

@@ -13,6 +13,10 @@ import TenantBillingInfraHub, {
   NextTenantBillingStatusBanner,
 } from "@/components/dashboard/TenantBillingInfraHub";
 import FinanceTuitionHub from "@/components/dashboard/FinanceTuitionHub";
+import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedgerHub";
+import FinanceTreasuryClosingHub from "@/components/dashboard/FinanceTreasuryClosingHub";
+import FinancePayablesHub from "@/components/dashboard/FinancePayablesHub";
+import FinanceAssetsCostCentersHub from "@/components/dashboard/FinanceAssetsCostCentersHub";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -50,7 +54,11 @@ type ModuleId =
   | "lms_insights"
   | "approvals"
   | "approval_workflows"
+  | "finance_gl"
   | "finance"
+  | "finance_treasury"
+  | "finance_payables"
+  | "finance_assets_cc"
   | "budget_vs_actual"
   | "shareholders_equity"
   | "hr_payroll"
@@ -84,7 +92,11 @@ const MODULE_NAV: Array<{
   { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني" },
   { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
   { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
+  { id: "finance_gl", group: "finance_ops", label_en: "General Ledger & Reports", label_ar: "المحاسبة العامة والتقارير" },
   { id: "finance", group: "finance_ops", label_en: "Finance & Receipts", label_ar: "المالية والإيصالات" },
+  { id: "finance_treasury", group: "finance_ops", label_en: "Treasury, Banks & Closing", label_ar: "الخزينة والبنوك والإقفال" },
+  { id: "finance_payables", group: "finance_ops", label_en: "Accounts Payable & Vendors", label_ar: "الموردون والذمم الدائنة" },
+  { id: "finance_assets_cc", group: "finance_ops", label_en: "Fixed Assets & Cost Centers", label_ar: "الأصول الثابتة ومراكز التكلفة" },
   { id: "budget_vs_actual", group: "finance_ops", label_en: "Budget vs. Actual", label_ar: "الميزانية مقابل الفعلي" },
   { id: "shareholders_equity", group: "finance_ops", label_en: "Partners & Equity", label_ar: "الشركاء وحقوق الملكية" },
   { id: "hr_payroll", group: "finance_ops", label_en: "HR & Payroll", label_ar: "الموارد والرواتب" },
@@ -906,9 +918,21 @@ export default function SchoolAdminDashboard({
           {activeModule === "approvals" && <LiveApprovalsPanel mode="inbox" onApprovalsChanged={refreshApprovalsCount} />}
           {activeModule === "approval_workflows" && <LiveApprovalsPanel mode="workflows" />}
 
-          {/* 13. Finance & Tuition Pricing, Multi-Part Installments, AR & IFRS 15 Hub */}
+          {/* 13. Enterprise Core Accounting, Tuition, Treasury, Payables & Fixed Assets Hubs */}
+          {activeModule === "finance_gl" && (
+            <FinanceGeneralLedgerHub activeCampusId={activeCampusId} />
+          )}
           {activeModule === "finance" && (
             <FinanceTuitionHub activeCampusId={activeCampusId} activeYearId={activeYearId} />
+          )}
+          {activeModule === "finance_treasury" && (
+            <FinanceTreasuryClosingHub activeCampusId={activeCampusId} activeYearId={activeYearId} />
+          )}
+          {activeModule === "finance_payables" && (
+            <FinancePayablesHub activeCampusId={activeCampusId} />
+          )}
+          {activeModule === "finance_assets_cc" && (
+            <FinanceAssetsCostCentersHub activeCampusId={activeCampusId} />
           )}
 
           {/* 14. Budget vs Actual CRUD */}

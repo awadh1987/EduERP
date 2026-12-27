@@ -9,17 +9,12 @@ import {
   CrudModal,
   CrudToolbar,
 } from "@/components/shared/CrudPrimitives";
-import FinanceCashBankPanel from "@/components/dashboard/FinanceCashBankPanel";
-import FinanceClosingReconPanel from "@/components/dashboard/FinanceClosingReconPanel";
-
 type FinanceTab =
   | "grade_pricing"
   | "installment_plans"
   | "student_tuition"
   | "collections"
-  | "revenue_aging"
-  | "cash_bank"
-  | "closing_recon";
+  | "revenue_aging";
 
 interface FinanceTuitionHubProps {
   activeCampusId?: string;
@@ -1004,8 +999,6 @@ export default function FinanceTuitionHub({
     { id: "student_tuition", ar: "رسوم وأقساط الطلاب", en: "Student Tuition & Schedules" },
     { id: "collections", ar: "التحصيل والإيصالات", en: "Collections, Credits & Refunds" },
     { id: "revenue_aging", ar: "الاعتراف بالإيرادات والأعمار", en: "IFRS 15 Revenue & AR Aging" },
-    { id: "cash_bank", ar: "الخزينة والبنوك والتسوية", en: "Cash, Bank & Recon" },
-    { id: "closing_recon", ar: "المطابقة وإقفال الفترات", en: "Reconciliation & Closing" },
   ];
 
   return (
@@ -1917,14 +1910,6 @@ export default function FinanceTuitionHub({
             )}
           </div>
         </div>
-      )}
-
-      {/* TAB 6: Cash, Bank, Cheques, Petty Cash & Reconciliation */}
-      {tab === "cash_bank" && <FinanceCashBankPanel campusId={effectiveCampusId} />}
-
-      {/* TAB 7: Subledger-to-GL Reconciliation & Per-Campus Closing */}
-      {tab === "closing_recon" && (
-        <FinanceClosingReconPanel campusId={effectiveCampusId} yearId={effectiveYearId} />
       )}
 
       {/* MODALS */}

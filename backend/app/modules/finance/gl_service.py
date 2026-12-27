@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -101,6 +101,7 @@ ACCOUNT_TRANSPORT_REVENUE = "4200"
 ACCOUNT_STORE_SALES_REVENUE = "4300"
 ACCOUNT_GOVT_GRANTS_REVENUE = "4400"
 ACCOUNT_FX_GAIN = "4410"
+ACCOUNT_ASSET_DISPOSAL_GAIN = "4420"
 ACCOUNT_COGS = "5050"
 ACCOUNT_SCHOLARSHIP_DISCOUNT_EXPENSE = "5100"
 ACCOUNT_BUS_DRIVERS_WAGES = "5110"
@@ -109,6 +110,7 @@ ACCOUNT_SALARIES_EXPENSE = "5200"
 ACCOUNT_TAXES_ZAKAT_EXPENSE = "5210"
 ACCOUNT_CONSUMABLES_STATIONERY = "5300"
 ACCOUNT_FX_LOSS = "5450"
+ACCOUNT_ASSET_DISPOSAL_LOSS = "5460"
 ACCOUNT_DEPRECIATION_EXPENSE = "5500"
 
 PAYMENT_METHOD_ASSET_ACCOUNT: dict[str, str] = {
@@ -208,6 +210,7 @@ class JournalLineInput:
     currency_code: str | None = None
     fx_rate_used: Decimal | None = None
     base_amount: Decimal | None = None
+    cost_center_id: UUID | None = None
 
 
 def validate_balanced_lines(
@@ -382,6 +385,7 @@ class _ResolvedLine:
     currency_code: str
     fx_rate_used: Decimal
     base_amount: Decimal
+    cost_center_id: UUID | None = None
 
 
 async def _resolve_lines(
@@ -428,7 +432,7 @@ async def _resolve_lines(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"Account {ln.account_code}: base-currency amount rounds to zero.",
             )
-        resolved.append(_ResolvedLine(ln.account_code, d, c, cur, rate, base_amt))
+        resolved.append(_ResolvedLine(ln.account_code, d, c, cur, rate, base_amt, ln.cost_center_id))
 
     base_debit = sum((r.base_amount for r in resolved if r.debit > 0), Decimal("0.00"))
     base_credit = sum((r.base_amount for r in resolved if r.credit > 0), Decimal("0.00"))
@@ -444,7 +448,7 @@ async def _resolve_lines(
             )
             r = resolved[idx]
             resolved[idx] = _ResolvedLine(
-                r.account_code, r.debit, r.credit, r.currency_code, r.fx_rate_used, r.base_amount + abs(diff)
+                r.account_code, r.debit, r.credit, r.currency_code, r.fx_rate_used, r.base_amount + abs(diff), r.cost_center_id
             )
         else:
             raise HTTPException(
@@ -609,11 +613,11 @@ async def post_journal_entry(
                 """
                 INSERT INTO journal_lines (
                     journal_entry_id, account_id, debit, credit,
-                    currency_code, fx_rate_used, base_currency_amount
+                    currency_code, fx_rate_used, base_currency_amount, cost_center_id
                 )
                 VALUES (
                     :journal_entry_id, :account_id, :debit, :credit,
-                    :currency_code, :fx_rate_used, :base_currency_amount
+                    :currency_code, :fx_rate_used, :base_currency_amount, :cost_center_id
                 )
                 """
             ),
@@ -625,6 +629,7 @@ async def post_journal_entry(
                 "currency_code": r.currency_code,
                 "fx_rate_used": r.fx_rate_used,
                 "base_currency_amount": r.base_amount,
+                "cost_center_id": r.cost_center_id,
             },
         )
 
@@ -812,7 +817,8 @@ async def reverse_journal_entry(
                 SELECT ga.code AS account_code, jl.debit, jl.credit,
                        COALESCE(jl.currency_code, :base_cur) AS currency_code,
                        COALESCE(jl.fx_rate_used, 1.000000) AS fx_rate_used,
-                       COALESCE(jl.base_currency_amount, GREATEST(jl.debit, jl.credit)) AS base_amount
+                       COALESCE(jl.base_currency_amount, GREATEST(jl.debit, jl.credit)) AS base_amount,
+                       jl.cost_center_id
                 FROM journal_lines jl
                 JOIN gl_accounts ga ON ga.id = jl.account_id
                 WHERE jl.journal_entry_id = :je_id
@@ -835,6 +841,7 @@ async def reverse_journal_entry(
             currency_code=str(line["currency_code"]),
             fx_rate_used=quantize_fx(line["fx_rate_used"]),
             base_amount=quantize_money(line["base_amount"]),
+            cost_center_id=line["cost_center_id"],
         )
         for line in orig_lines
     ]
@@ -1471,78 +1478,121 @@ async def compute_trial_balance(
     campus_id: UUID | None = None,
     allowed_campus_ids: list[UUID] | None = None,
     as_of_date: date | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    include_zero_balances: bool = False,
     base_currency: str = DEFAULT_BASE_CURRENCY,
 ) -> dict[str, Any]:
     """Computes Base-Currency General Ledger Trial Balance across POSTED & REVERSED ledger entries.
 
-    Reversed originals remain in the ledger and are netted out by their REVERSAL mirror entries
-    so same-period reversals net to 0.00 and cross-period reversals never rewrite locked history.
+    Supports either cumulative ``as_of_date`` or explicit ``start_date``..``end_date`` period range,
+    plus ``include_zero_balances`` to list all active posting GL accounts.
     """
-    conditions = [f"je.status IN {LEDGER_STATUS_SQL}"]
+    effective_end = end_date or as_of_date
+    je_conds = [f"je.status IN {LEDGER_STATUS_SQL}"]
     params: dict[str, Any] = {}
     _apply_campus_filter(
-        conditions, params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+        je_conds, params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
     )
-    if as_of_date is not None:
-        conditions.append("je.entry_date <= :as_of_date")
-        params["as_of_date"] = as_of_date
+    if start_date is not None:
+        je_conds.append("je.entry_date >= :start_date")
+        params["start_date"] = start_date
+    if effective_end is not None:
+        je_conds.append("je.entry_date <= :effective_end")
+        params["effective_end"] = effective_end
 
-    where_sql = " AND ".join(conditions)
-    rows = (
-        await db.execute(
-            text(
-                f"""
+    je_where_sql = " AND ".join(je_conds)
+    if include_zero_balances:
+        sql = f"""
+            WITH agg AS (
                 SELECT
-                    ga.code,
-                    ga.name_en,
-                    ga.name_ar,
-                    ga.account_type,
+                    jl.account_id,
                     COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
                     COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
                 FROM journal_lines jl
                 INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
-                INNER JOIN gl_accounts ga ON ga.id = jl.account_id
-                WHERE {where_sql}
-                GROUP BY ga.id, ga.code, ga.name_en, ga.name_ar, ga.account_type
-                HAVING COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) > 0
-                    OR COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) > 0
-                ORDER BY ga.code ASC
-                """
-            ),
-            params,
-        )
-    ).mappings().all()
+                WHERE {je_where_sql}
+                GROUP BY jl.account_id
+            )
+            SELECT
+                ga.code,
+                ga.name_en,
+                ga.name_ar,
+                ga.account_type,
+                COALESCE(agg.total_debit, 0.00) AS total_debit,
+                COALESCE(agg.total_credit, 0.00) AS total_credit
+            FROM gl_accounts ga
+            LEFT JOIN agg ON agg.account_id = ga.id
+            WHERE COALESCE(ga.allow_posting, TRUE) = TRUE
+              AND (ga.is_active = TRUE OR COALESCE(agg.total_debit, 0.00) > 0 OR COALESCE(agg.total_credit, 0.00) > 0)
+            ORDER BY ga.code ASC
+        """
+    else:
+        sql = f"""
+            SELECT
+                ga.code,
+                ga.name_en,
+                ga.name_ar,
+                ga.account_type,
+                COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
+                COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
+            FROM journal_lines jl
+            INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
+            INNER JOIN gl_accounts ga ON ga.id = jl.account_id
+            WHERE {je_where_sql}
+            GROUP BY ga.id, ga.code, ga.name_en, ga.name_ar, ga.account_type
+            HAVING COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) > 0
+                OR COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) > 0
+            ORDER BY ga.code ASC
+        """
+
+    rows = (await db.execute(text(sql), params)).mappings().all()
 
     accounts: list[dict[str, Any]] = []
     grand_debit = Decimal("0.00")
     grand_credit = Decimal("0.00")
+    grand_net_debit = Decimal("0.00")
+    grand_net_credit = Decimal("0.00")
 
     for r in rows:
         d = quantize_money(r["total_debit"])
         c = quantize_money(r["total_credit"])
         grand_debit += d
         grand_credit += c
-        net_balance = d - c if r["account_type"] in ("ASSET", "EXPENSE") else c - d
+        net_d = max(Decimal("0.00"), d - c)
+        net_c = max(Decimal("0.00"), c - d)
+        grand_net_debit += net_d
+        grand_net_credit += net_c
+        is_dr = r["account_type"] in ("ASSET", "EXPENSE")
+        net_balance = d - c if is_dr else c - d
         accounts.append(
             {
                 "code": r["code"],
                 "name_en": r["name_en"],
                 "name_ar": r["name_ar"],
                 "account_type": r["account_type"],
+                "normal_balance": "DEBIT" if is_dr else "CREDIT",
                 "total_debit": float(d),
                 "total_credit": float(c),
+                "net_debit": float(net_d),
+                "net_credit": float(net_c),
                 "net_balance": float(net_balance),
             }
         )
 
     return {
-        "as_of_date": str(as_of_date or date.today()),
+        "start_date": str(start_date) if start_date else None,
+        "end_date": str(effective_end) if effective_end else None,
+        "as_of_date": str(effective_end or date.today()),
         "campus_id": str(campus_id) if campus_id else None,
         "base_currency": base_currency.upper(),
+        "include_zero_balances": include_zero_balances,
         "accounts": accounts,
         "total_debit": float(grand_debit),
         "total_credit": float(grand_credit),
-        "is_balanced": grand_debit == grand_credit,
+        "total_net_debit": float(grand_net_debit),
+        "total_net_credit": float(grand_net_credit),
+        "is_balanced": grand_debit == grand_credit and grand_net_debit == grand_net_credit,
     }
 
 
@@ -1553,91 +1603,154 @@ async def compute_income_statement(
     end_date: date,
     campus_id: UUID | None = None,
     allowed_campus_ids: list[UUID] | None = None,
+    cost_center_id: UUID | None = None,
+    compare_prior_period: bool = False,
+    prior_start_date: date | None = None,
+    prior_end_date: date | None = None,
     base_currency: str = DEFAULT_BASE_CURRENCY,
 ) -> dict[str, Any]:
-    """Computes Base-Currency P&L / Income Statement (REVENUE vs EXPENSE) for the selected period.
+    """Computes Base-Currency P&L / Income Statement (REVENUE vs EXPENSE) with optional comparative prior period.
 
     Includes both POSTED and REVERSED originals (so reversals net properly) and excludes year-end
     CLOSING entries so closed years still report actual revenue and expense.
     """
-    conditions = [
-        f"je.status IN {LEDGER_STATUS_SQL}",
-        "COALESCE(je.reference_type, '') <> 'CLOSING'",
-        "je.entry_date >= :start_date",
-        "je.entry_date <= :end_date",
-        "ga.account_type IN ('REVENUE', 'EXPENSE')",
-    ]
-    params: dict[str, Any] = {"start_date": start_date, "end_date": end_date}
-    _apply_campus_filter(
-        conditions, params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+    async def _run_single(p_start: date, p_end: date) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], Decimal, Decimal]:
+        conditions = [
+            f"je.status IN {LEDGER_STATUS_SQL}",
+            "COALESCE(je.reference_type, '') <> 'CLOSING'",
+            "je.entry_date >= :start_date",
+            "je.entry_date <= :end_date",
+            "ga.account_type IN ('REVENUE', 'EXPENSE')",
+        ]
+        params: dict[str, Any] = {"start_date": p_start, "end_date": p_end}
+        _apply_campus_filter(
+            conditions, params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+        )
+        if cost_center_id is not None:
+            conditions.append("jl.cost_center_id = :cc_id")
+            params["cc_id"] = cost_center_id
+
+        where_sql = " AND ".join(conditions)
+        rows = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT
+                        ga.code,
+                        ga.name_en,
+                        ga.name_ar,
+                        ga.account_type,
+                        COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
+                        COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
+                    FROM journal_lines jl
+                    INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
+                    INNER JOIN gl_accounts ga ON ga.id = jl.account_id
+                    WHERE {where_sql}
+                    GROUP BY ga.id, ga.code, ga.name_en, ga.name_ar, ga.account_type
+                    ORDER BY ga.code ASC
+                    """
+                ),
+                params,
+            )
+        ).mappings().all()
+
+        rev_map: dict[str, dict[str, Any]] = {}
+        exp_map: dict[str, dict[str, Any]] = {}
+        tot_rev = Decimal("0.00")
+        tot_exp = Decimal("0.00")
+        for r in rows:
+            d = quantize_money(r["total_debit"])
+            c = quantize_money(r["total_credit"])
+            if r["account_type"] == "REVENUE":
+                amt = c - d
+                tot_rev += amt
+                rev_map[str(r["code"])] = {
+                    "code": str(r["code"]),
+                    "name_en": r["name_en"],
+                    "name_ar": r["name_ar"],
+                    "amount": amt,
+                }
+            else:
+                amt = d - c
+                tot_exp += amt
+                exp_map[str(r["code"])] = {
+                    "code": str(r["code"]),
+                    "name_en": r["name_en"],
+                    "name_ar": r["name_ar"],
+                    "amount": amt,
+                }
+        return rev_map, exp_map, tot_rev, tot_exp
+
+    cur_rev_map, cur_exp_map, total_revenue, total_expense = await _run_single(start_date, end_date)
+    net_surplus = total_revenue - total_expense
+    margin_pct = (
+        float(quantize_money((net_surplus / total_revenue) * Decimal("100")))
+        if total_revenue > Decimal("0.00")
+        else 0.0
     )
 
-    where_sql = " AND ".join(conditions)
-    rows = (
-        await db.execute(
-            text(
-                f"""
-                SELECT
-                    ga.code,
-                    ga.name_en,
-                    ga.name_ar,
-                    ga.account_type,
-                    COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
-                    COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
-                FROM journal_lines jl
-                INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
-                INNER JOIN gl_accounts ga ON ga.id = jl.account_id
-                WHERE {where_sql}
-                GROUP BY ga.id, ga.code, ga.name_en, ga.name_ar, ga.account_type
-                ORDER BY ga.code ASC
-                """
-            ),
-            params,
-        )
-    ).mappings().all()
+    prior_summary: dict[str, Any] | None = None
+    prior_rev_map: dict[str, dict[str, Any]] = {}
+    prior_exp_map: dict[str, dict[str, Any]] = {}
+    if compare_prior_period or (prior_start_date is not None and prior_end_date is not None):
+        span_days = (end_date - start_date).days + 1
+        p_end = prior_end_date or (start_date - timedelta(days=1))
+        p_start = prior_start_date or (p_end - timedelta(days=span_days - 1))
+        prior_rev_map, prior_exp_map, prior_tot_rev, prior_tot_exp = await _run_single(p_start, p_end)
+        prior_net = prior_tot_rev - prior_tot_exp
+        prior_summary = {
+            "start_date": str(p_start),
+            "end_date": str(p_end),
+            "total_revenue": float(prior_tot_rev),
+            "total_expense": float(prior_tot_exp),
+            "net_surplus": float(prior_net),
+            "net_profit_loss": float(prior_net),
+            "revenue_variance": float(total_revenue - prior_tot_rev),
+            "expense_variance": float(total_expense - prior_tot_exp),
+            "net_surplus_variance": float(net_surplus - prior_net),
+        }
 
-    revenues: list[dict[str, Any]] = []
-    expenses: list[dict[str, Any]] = []
-    total_revenue = Decimal("0.00")
-    total_expense = Decimal("0.00")
+    def _merge_section(
+        cur_map: dict[str, dict[str, Any]], pri_map: dict[str, dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for code in sorted(set(cur_map.keys()) | set(pri_map.keys())):
+            meta = cur_map.get(code) or pri_map[code]
+            cur_amt = cur_map[code]["amount"] if code in cur_map else Decimal("0.00")
+            entry: dict[str, Any] = {
+                "code": code,
+                "name_en": meta["name_en"],
+                "name_ar": meta["name_ar"],
+                "amount": float(cur_amt),
+            }
+            if prior_summary is not None:
+                pri_amt = pri_map[code]["amount"] if code in pri_map else Decimal("0.00")
+                var = cur_amt - pri_amt
+                var_pct = (
+                    float(quantize_money((var / abs(pri_amt)) * Decimal("100")))
+                    if pri_amt != Decimal("0.00")
+                    else (100.0 if cur_amt > Decimal("0.00") else 0.0)
+                )
+                entry["prior_amount"] = float(pri_amt)
+                entry["variance"] = float(var)
+                entry["variance_pct"] = var_pct
+            out.append(entry)
+        return out
 
-    for r in rows:
-        d = quantize_money(r["total_debit"])
-        c = quantize_money(r["total_credit"])
-        if r["account_type"] == "REVENUE":
-            amt = c - d
-            total_revenue += amt
-            revenues.append(
-                {
-                    "code": r["code"],
-                    "name_en": r["name_en"],
-                    "name_ar": r["name_ar"],
-                    "amount": float(amt),
-                }
-            )
-        else:
-            amt = d - c
-            total_expense += amt
-            expenses.append(
-                {
-                    "code": r["code"],
-                    "name_en": r["name_en"],
-                    "name_ar": r["name_ar"],
-                    "amount": float(amt),
-                }
-            )
-
-    net_surplus = total_revenue - total_expense
     return {
         "start_date": str(start_date),
         "end_date": str(end_date),
         "campus_id": str(campus_id) if campus_id else None,
+        "cost_center_id": str(cost_center_id) if cost_center_id else None,
         "base_currency": base_currency.upper(),
-        "revenues": revenues,
-        "expenses": expenses,
+        "revenues": _merge_section(cur_rev_map, prior_rev_map),
+        "expenses": _merge_section(cur_exp_map, prior_exp_map),
         "total_revenue": float(total_revenue),
         "total_expense": float(total_expense),
         "net_surplus": float(net_surplus),
+        "net_profit_loss": float(net_surplus),
+        "profit_margin_pct": margin_pct,
+        "prior_period": prior_summary,
     }
 
 
@@ -1698,6 +1811,8 @@ async def compute_balance_sheet(
         "total_equity": float(total_equity),
         "current_period_net_surplus": float(current_period_surplus),
         "total_liabilities_and_equity": float(total_liabilities_and_equity),
+        "balance_difference": float(total_assets - total_liabilities_and_equity),
+        "accounting_equation_ok": total_assets == total_liabilities_and_equity,
         "is_balanced": total_assets == total_liabilities_and_equity,
     }
 
@@ -2578,4 +2693,485 @@ async def compute_subledger_gl_reconciliation(
         "base_currency": norm_base,
         "all_reconciled": all(s["is_reconciled"] for s in sections),
         "sections": sections,
+    }
+
+
+async def compute_cash_flow_statement(
+    db: AsyncSession,
+    *,
+    start_date: date,
+    end_date: date,
+    campus_id: UUID | None = None,
+    allowed_campus_ids: list[UUID] | None = None,
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+) -> dict[str, Any]:
+    """Computes Direct Cash Flow Statement (IAS 7) grouped into Operating, Investing, and Financing.
+
+    Derived directly from posted/reversed GL movements on Cash & Cash Equivalent accounts
+    (1101, 1102, 1103, 1104 + all GL accounts linked to bank_accounts or petty_cash_funds).
+    Guarantees exact tie-out: ``opening_cash + operating_net + investing_net + financing_net == closing_cash``.
+    """
+    norm_base = base_currency.upper()
+    cash_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT DISTINCT ga.id, ga.code, ga.name_en, ga.name_ar
+                FROM gl_accounts ga
+                WHERE ga.code IN ('1101', '1102', '1103', '1104')
+                   OR ga.id IN (SELECT gl_account_id FROM bank_accounts WHERE gl_account_id IS NOT NULL)
+                   OR ga.id IN (SELECT gl_account_id FROM petty_cash_funds WHERE gl_account_id IS NOT NULL)
+                ORDER BY ga.code ASC
+                """
+            )
+        )
+    ).mappings().all()
+    cash_ids = {r["id"] for r in cash_rows}
+    cash_id_list = list(cash_ids)
+
+    async def _cash_balance_before(cutoff: date, inclusive: bool) -> Decimal:
+        if not cash_id_list:
+            return Decimal("0.00")
+        op_sql = "<=" if inclusive else "<"
+        conds = [
+            f"je.status IN {LEDGER_STATUS_SQL}",
+            "jl.account_id = ANY(:cash_ids)",
+            f"je.entry_date {op_sql} :cutoff",
+        ]
+        params: dict[str, Any] = {"cash_ids": cash_id_list, "cutoff": cutoff}
+        _apply_campus_filter(
+            conds, params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+        )
+        row = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT
+                        COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS dr,
+                        COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS cr
+                    FROM journal_lines jl
+                    JOIN journal_entries je ON je.id = jl.journal_entry_id
+                    WHERE {' AND '.join(conds)}
+                    """
+                ),
+                params,
+            )
+        ).mappings().one()
+        return quantize_money(Decimal(str(row["dr"])) - Decimal(str(row["cr"])))
+
+    opening_cash = await _cash_balance_before(start_date, inclusive=False)
+    closing_cash = await _cash_balance_before(end_date, inclusive=True)
+
+    sections_acc: dict[str, dict[tuple[str, str], dict[str, Any]]] = {
+        "operating": {},
+        "investing": {},
+        "financing": {},
+    }
+    internal_transfers_count = 0
+
+    if cash_id_list:
+        je_conds = [
+            f"je.status IN {LEDGER_STATUS_SQL}",
+            "je.entry_date >= :start_date",
+            "je.entry_date <= :end_date",
+            """EXISTS (
+                SELECT 1 FROM journal_lines jl_c
+                WHERE jl_c.journal_entry_id = je.id
+                  AND jl_c.account_id = ANY(:cash_ids)
+            )""",
+        ]
+        je_params: dict[str, Any] = {
+            "start_date": start_date,
+            "end_date": end_date,
+            "cash_ids": cash_id_list,
+        }
+        _apply_campus_filter(
+            je_conds, je_params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+        )
+        line_rows = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT
+                        je.id AS je_id,
+                        je.reference_type,
+                        jl.account_id,
+                        ga.code AS account_code,
+                        ga.name_en,
+                        ga.name_ar,
+                        ga.account_type,
+                        jl.debit,
+                        jl.credit,
+                        jl.base_currency_amount
+                    FROM journal_entries je
+                    JOIN journal_lines jl ON jl.journal_entry_id = je.id
+                    JOIN gl_accounts ga ON ga.id = jl.account_id
+                    WHERE {' AND '.join(je_conds)}
+                    ORDER BY je.entry_date ASC, je.id ASC
+                    """
+                ),
+                je_params,
+            )
+        ).mappings().all()
+
+        by_je: dict[UUID, list[dict[str, Any]]] = {}
+        for r in line_rows:
+            by_je.setdefault(r["je_id"], []).append(dict(r))
+
+        ref_labels: dict[str, tuple[str, str]] = {
+            "PAYMENT": ("Tuition & Fee Collections", "تحصيلات الرسوم الدراسية"),
+            "REFUND": ("Student Tuition Refunds", "استردادات رسوم الطلاب"),
+            "AP_PAYMENT": ("Payments to Vendors & Suppliers", "مدفوعات الموردين والذمم الدائنة"),
+            "PAYROLL": ("Salaries & Staff Payroll Payouts", "صرف الرواتب والأجور"),
+            "FIXED_ASSET": ("Fixed Asset Acquisitions & Disposals", "شراء واستبعاد الأصول الثابتة"),
+            "EQUITY": ("Partner Capital Contributions & Equity", "مساهمات الشركاء ورأس المال"),
+            "GRANT": ("Government & Institutional Grants", "المنح والدعم الحكومي"),
+            "PETTY_CASH": ("Petty Cash Expenses & Disbursements", "مصروفات الصندوق النثري"),
+            "CANTEEN": ("Canteen & Wallet Cash Receipts", "مقبوضات المقصف ومحافظ الطلاب"),
+            "LIBRARY_FINE": ("Library Fines Collections", "تحصيل غرامات المكتبة"),
+            "INVENTORY": ("Store & Inventory Cash Movements", "حركات النقد للمخزون والمتجر"),
+            "CUSTODIAN": ("Custodian Clearing Settlements", "تسويات عُهد المحصلين"),
+            "CHEQUE": ("Cheque Clearings & Settlements", "تحصيل وصرف الشيكات"),
+            "MANUAL": ("Other Operating Cash Entries", "قيود نقدية تشغيلية أخرى"),
+            "REVERSAL": ("Reversals of Cash Entries", "قيود عكسية لحركات نقدية"),
+            "OPENING": ("Opening Balance Cash Adjustments", "أرصدة افتتاحية نقدية"),
+        }
+
+        for je_id, jlines in by_je.items():
+            ref_type = str(jlines[0]["reference_type"] or "MANUAL").upper()
+            cash_delta = Decimal("0.00")
+            counterparts: list[dict[str, Any]] = []
+            for ln in jlines:
+                bamt = quantize_money(ln["base_currency_amount"])
+                is_dr = quantize_money(ln["debit"]) > Decimal("0.00")
+                if ln["account_id"] in cash_ids:
+                    cash_delta += bamt if is_dr else -bamt
+                else:
+                    counterparts.append(ln)
+
+            if cash_delta == Decimal("0.00"):
+                internal_transfers_count += 1
+                continue
+
+            cp_codes = [str(c["account_code"]) for c in counterparts]
+            cp_types = {str(c["account_type"]) for c in counterparts}
+            if ref_type == "FIXED_ASSET" or any(code.startswith("15") for code in cp_codes):
+                activity = "investing"
+            elif ref_type == "EQUITY" or "EQUITY" in cp_types:
+                activity = "financing"
+            else:
+                activity = "operating"
+
+            primary_cp = counterparts[0] if counterparts else None
+            if ref_type in ref_labels:
+                label_en, label_ar = ref_labels[ref_type]
+                group_key = (ref_type, label_en)
+            elif primary_cp is not None:
+                label_en = f"{primary_cp['account_code']} — {primary_cp['name_en']}"
+                label_ar = f"{primary_cp['account_code']} — {primary_cp['name_ar']}"
+                group_key = (str(primary_cp["account_code"]), label_en)
+            else:
+                label_en = "Cash Movement"
+                label_ar = "حركة نقدية"
+                group_key = ("OTHER", label_en)
+
+            bucket = sections_acc[activity].setdefault(
+                group_key,
+                {
+                    "category": group_key[0],
+                    "label_en": label_en,
+                    "label_ar": label_ar,
+                    "inflows": Decimal("0.00"),
+                    "outflows": Decimal("0.00"),
+                    "net": Decimal("0.00"),
+                    "tx_count": 0,
+                },
+            )
+            if cash_delta > Decimal("0.00"):
+                bucket["inflows"] += cash_delta
+            else:
+                bucket["outflows"] += -cash_delta
+            bucket["net"] += cash_delta
+            bucket["tx_count"] += 1
+
+    def _finalize_section(raw: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
+        items = []
+        tot_in = Decimal("0.00")
+        tot_out = Decimal("0.00")
+        tot_net = Decimal("0.00")
+        for _, v in sorted(raw.items(), key=lambda kv: kv[0][0]):
+            tot_in += v["inflows"]
+            tot_out += v["outflows"]
+            tot_net += v["net"]
+            items.append(
+                {
+                    "category": v["category"],
+                    "label_en": v["label_en"],
+                    "label_ar": v["label_ar"],
+                    "inflows": float(v["inflows"]),
+                    "outflows": float(v["outflows"]),
+                    "net": float(v["net"]),
+                    "tx_count": v["tx_count"],
+                }
+            )
+        return {
+            "items": items,
+            "total_inflows": float(tot_in),
+            "total_outflows": float(tot_out),
+            "net": float(tot_net),
+            "_net_dec": tot_net,
+        }
+
+    op_sec = _finalize_section(sections_acc["operating"])
+    inv_sec = _finalize_section(sections_acc["investing"])
+    fin_sec = _finalize_section(sections_acc["financing"])
+
+    computed_net_change = op_sec.pop("_net_dec") + inv_sec.pop("_net_dec") + fin_sec.pop("_net_dec")
+    actual_net_change = quantize_money(closing_cash - opening_cash)
+    computed_closing = quantize_money(opening_cash + computed_net_change)
+
+    return {
+        "start_date": str(start_date),
+        "end_date": str(end_date),
+        "campus_id": str(campus_id) if campus_id else None,
+        "base_currency": norm_base,
+        "cash_accounts": [
+            {"code": r["code"], "name_en": r["name_en"], "name_ar": r["name_ar"]}
+            for r in cash_rows
+        ],
+        "opening_cash": float(opening_cash),
+        "operating": op_sec,
+        "investing": inv_sec,
+        "financing": fin_sec,
+        "net_change_in_cash": float(computed_net_change),
+        "closing_cash": float(closing_cash),
+        "internal_transfers_excluded": internal_transfers_count,
+        "is_reconciled": computed_closing == closing_cash and computed_net_change == actual_net_change,
+    }
+
+
+async def compute_equity_changes_statement(
+    db: AsyncSession,
+    *,
+    start_date: date,
+    end_date: date,
+    campus_id: UUID | None = None,
+    allowed_campus_ids: list[UUID] | None = None,
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+) -> dict[str, Any]:
+    """Computes Statement of Changes in Equity derived from 3xxx Equity accounts + Net Income.
+
+    Reconciles Opening Equity + Capital Contributions - Dividends/Withdrawals + Net Income
+    + Other Equity Adjustments == Closing Equity (matching Balance Sheet Equity as of ``end_date``).
+    """
+    norm_base = base_currency.upper()
+    eq_accounts = (
+        await db.execute(
+            text(
+                """
+                SELECT id, code, name_en, name_ar
+                FROM gl_accounts
+                WHERE account_type = 'EQUITY'
+                  AND COALESCE(allow_posting, TRUE) = TRUE
+                ORDER BY code ASC
+                """
+            )
+        )
+    ).mappings().all()
+
+    open_conds = [
+        f"je.status IN {LEDGER_STATUS_SQL}",
+        "je.entry_date < :start_date",
+        "ga.account_type = 'EQUITY'",
+    ]
+    open_params: dict[str, Any] = {"start_date": start_date}
+    _apply_campus_filter(
+        open_conds, open_params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+    )
+    open_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT ga.code,
+                       COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00)
+                       - COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS bal
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.journal_entry_id
+                JOIN gl_accounts ga ON ga.id = jl.account_id
+                WHERE {' AND '.join(open_conds)}
+                GROUP BY ga.code
+                """
+            ),
+            open_params,
+        )
+    ).mappings().all()
+    open_by_code = {str(r["code"]): quantize_money(r["bal"]) for r in open_rows}
+
+    mov_conds = [
+        f"je.status IN {LEDGER_STATUS_SQL}",
+        "je.entry_date >= :start_date",
+        "je.entry_date <= :end_date",
+        "ga.account_type = 'EQUITY'",
+    ]
+    mov_params: dict[str, Any] = {"start_date": start_date, "end_date": end_date}
+    _apply_campus_filter(
+        mov_conds, mov_params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+    )
+    mov_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT ga.code, je.reference_type,
+                       COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS dr,
+                       COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS cr
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.journal_entry_id
+                JOIN gl_accounts ga ON ga.id = jl.account_id
+                WHERE {' AND '.join(mov_conds)}
+                GROUP BY ga.code, je.reference_type
+                """
+            ),
+            mov_params,
+        )
+    ).mappings().all()
+
+    mov_by_code: dict[str, dict[str, Decimal]] = {}
+    for r in mov_rows:
+        code = str(r["code"])
+        ref = str(r["reference_type"] or "MANUAL").upper()
+        dr = quantize_money(r["dr"])
+        cr = quantize_money(r["cr"])
+        b = mov_by_code.setdefault(
+            code,
+            {
+                "contributions": Decimal("0.00"),
+                "dividends_withdrawals": Decimal("0.00"),
+                "closing_transfers": Decimal("0.00"),
+                "other_adjustments": Decimal("0.00"),
+            },
+        )
+        if ref == "CLOSING":
+            b["closing_transfers"] += cr - dr
+        elif ref == "EQUITY" or code in (ACCOUNT_PARTNER_CAPITAL, ACCOUNT_SHAREHOLDER_CONTRIBUTIONS):
+            b["contributions"] += cr
+            b["dividends_withdrawals"] += dr
+        else:
+            b["other_adjustments"] += cr - dr
+
+    # Unclosed retained earnings (P&L not yet transferred by CLOSING entries)
+    async def _unclosed_pnl_before(cutoff: date, inclusive: bool) -> Decimal:
+        op_sql = "<=" if inclusive else "<"
+        c_list = [
+            f"je.status IN {LEDGER_STATUS_SQL}",
+            f"je.entry_date {op_sql} :cutoff",
+            "ga.account_type IN ('REVENUE', 'EXPENSE')",
+        ]
+        p_map: dict[str, Any] = {"cutoff": cutoff}
+        _apply_campus_filter(
+            c_list, p_map, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids
+        )
+        row = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT
+                        COALESCE(SUM(CASE WHEN ga.account_type = 'REVENUE' AND jl.credit > 0 THEN jl.base_currency_amount
+                                          WHEN ga.account_type = 'REVENUE' AND jl.debit > 0 THEN -jl.base_currency_amount
+                                          ELSE 0.00 END), 0.00) AS net_rev,
+                        COALESCE(SUM(CASE WHEN ga.account_type = 'EXPENSE' AND jl.debit > 0 THEN jl.base_currency_amount
+                                          WHEN ga.account_type = 'EXPENSE' AND jl.credit > 0 THEN -jl.base_currency_amount
+                                          ELSE 0.00 END), 0.00) AS net_exp
+                    FROM journal_lines jl
+                    JOIN journal_entries je ON je.id = jl.journal_entry_id
+                    JOIN gl_accounts ga ON ga.id = jl.account_id
+                    WHERE {' AND '.join(c_list)}
+                    """
+                ),
+                p_map,
+            )
+        ).mappings().one()
+        return quantize_money(Decimal(str(row["net_rev"])) - Decimal(str(row["net_exp"])))
+
+    opening_unclosed = await _unclosed_pnl_before(start_date, inclusive=False)
+    closing_unclosed = await _unclosed_pnl_before(end_date, inclusive=True)
+
+    pnl = await compute_income_statement(
+        db,
+        start_date=start_date,
+        end_date=end_date,
+        campus_id=campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        base_currency=norm_base,
+    )
+    period_net_income = quantize_money(pnl["net_surplus"])
+
+    account_rows: list[dict[str, Any]] = []
+    tot_open_3xxx = Decimal("0.00")
+    tot_contrib = Decimal("0.00")
+    tot_dividends = Decimal("0.00")
+    tot_closing_trf = Decimal("0.00")
+    tot_other = Decimal("0.00")
+    tot_close_3xxx = Decimal("0.00")
+
+    for acc in eq_accounts:
+        code = str(acc["code"])
+        op_bal = open_by_code.get(code, Decimal("0.00"))
+        mv = mov_by_code.get(
+            code,
+            {
+                "contributions": Decimal("0.00"),
+                "dividends_withdrawals": Decimal("0.00"),
+                "closing_transfers": Decimal("0.00"),
+                "other_adjustments": Decimal("0.00"),
+            },
+        )
+        cl_bal = quantize_money(
+            op_bal
+            + mv["contributions"]
+            - mv["dividends_withdrawals"]
+            + mv["closing_transfers"]
+            + mv["other_adjustments"]
+        )
+        tot_open_3xxx += op_bal
+        tot_contrib += mv["contributions"]
+        tot_dividends += mv["dividends_withdrawals"]
+        tot_closing_trf += mv["closing_transfers"]
+        tot_other += mv["other_adjustments"]
+        tot_close_3xxx += cl_bal
+        account_rows.append(
+            {
+                "code": code,
+                "name_en": acc["name_en"],
+                "name_ar": acc["name_ar"],
+                "opening_balance": float(op_bal),
+                "contributions": float(mv["contributions"]),
+                "dividends_withdrawals": float(mv["dividends_withdrawals"]),
+                "closing_transfers": float(mv["closing_transfers"]),
+                "other_adjustments": float(mv["other_adjustments"]),
+                "closing_balance": float(cl_bal),
+            }
+        )
+
+    total_opening_equity = quantize_money(tot_open_3xxx + opening_unclosed)
+    total_closing_equity = quantize_money(tot_close_3xxx + closing_unclosed)
+    expected_closing = quantize_money(
+        total_opening_equity + tot_contrib - tot_dividends + period_net_income + tot_other
+    )
+
+    return {
+        "start_date": str(start_date),
+        "end_date": str(end_date),
+        "campus_id": str(campus_id) if campus_id else None,
+        "base_currency": norm_base,
+        "accounts": account_rows,
+        "opening_unclosed_earnings": float(opening_unclosed),
+        "period_net_income": float(period_net_income),
+        "closing_transfers_to_retained_earnings": float(tot_closing_trf),
+        "closing_unclosed_earnings": float(closing_unclosed),
+        "total_opening_equity": float(total_opening_equity),
+        "total_contributions": float(tot_contrib),
+        "total_dividends_withdrawals": float(tot_dividends),
+        "total_other_adjustments": float(tot_other),
+        "total_closing_equity": float(total_closing_equity),
+        "is_reconciled": expected_closing == total_closing_equity,
     }

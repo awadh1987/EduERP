@@ -60,7 +60,7 @@ from app.modules.billing.service import (
 # Constants & Canonical Lists
 # ------------------------------------------------------------------
 DEFAULT_PLATFORM_BASE_DOMAIN: Final[str] = "edu-ye.online"
-LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0019_phase2_cash_bank_closing_reconciliation"
+LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0020_phase3_cost_centers_and_core_accounting"
 
 REGISTRATION_OTP_TTL_MINUTES: Final[int] = 15
 REGISTRATION_OTP_MAX_ATTEMPTS: Final[int] = 5

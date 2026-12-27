@@ -30,6 +30,8 @@ from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 from app.modules.finance.gl_service import (
     ACCOUNT_ACCOUNTS_PAYABLE,
     ACCOUNT_ACCUMULATED_DEPRECIATION,
+    ACCOUNT_ASSET_DISPOSAL_GAIN,
+    ACCOUNT_ASSET_DISPOSAL_LOSS,
     ACCOUNT_BANK_CURRENT,
     ACCOUNT_CUSTODIAN_CLEARING,
     ACCOUNT_DEPRECIATION_EXPENSE,
@@ -155,6 +157,7 @@ class ManualJournalLineSpec(BaseModel):
     account_code: str = Field(..., min_length=3, max_length=30)
     debit: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     credit: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    cost_center_id: UUID | None = None
 
 
 class ManualJournalCreate(BaseModel):
@@ -274,6 +277,8 @@ class APInvoiceCreate(BaseModel):
     fx_rate_used: Decimal | None = Field(default=None, gt=Decimal("0"))
     subtotal_amount: Decimal = Field(..., gt=Decimal("0"))
     tax_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    cost_center_id: UUID | None = None
+    initial_status: Literal["DRAFT", "POSTED"] = "POSTED"
 
 
 class APPaymentCreate(BaseModel):
@@ -294,7 +299,12 @@ class FixedAssetCreate(BaseModel):
     fx_rate_used: Decimal | None = Field(default=None, gt=Decimal("0"))
     acquisition_cost: Decimal = Field(..., gt=Decimal("0"))
     residual_value: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    salvage_value: Decimal | None = Field(default=None, ge=Decimal("0.00"))
     useful_life_months: int = Field(..., gt=0, le=600)
+    asset_gl_code: str = Field(default="1500", min_length=3, max_length=30)
+    accum_depr_gl_code: str = Field(default="1590", min_length=3, max_length=30)
+    depr_expense_gl_code: str = Field(default="5500", min_length=3, max_length=30)
+    cost_center_id: UUID | None = None
     funding_account_code: Literal["2010", "1102", "1101"] = "2010"
 
 
@@ -391,7 +401,12 @@ async def create_manual_journal_entry(
         reference_id=None,
         description=payload.description,
         lines=[
-            JournalLineInput(account_code=ln.account_code, debit=ln.debit, credit=ln.credit)
+            JournalLineInput(
+                account_code=ln.account_code,
+                debit=ln.debit,
+                credit=ln.credit,
+                cost_center_id=ln.cost_center_id,
+            )
             for ln in payload.lines
         ],
         created_by=UUID(current_user.user_id),
@@ -1030,19 +1045,37 @@ async def create_vendor(
 
 @subledgers_router.get("/ap/vendors")
 async def list_vendors(
+    campus_id: UUID | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(require_permission("finance.ap.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
+    bill_conds = ["ai.status IN ('POSTED', 'PARTIAL', 'PAID')"]
+    params: dict[str, Any] = {}
+    if eff_campus_id is not None:
+        bill_conds.append("ai.campus_id = :campus_id")
+        params["campus_id"] = eff_campus_id
+    elif allowed_campus_ids is not None:
+        bill_conds.append("ai.campus_id = ANY(:allowed_campuses)")
+        params["allowed_campuses"] = allowed_campus_ids
+    bill_filter = " AND ".join(bill_conds)
     rows = (
         await db.execute(
             text(
+                f"""
+                SELECT v.id, v.vendor_code, v.name_en, v.name_ar, v.tax_id, v.phone, v.email,
+                       v.currency_code, v.payment_terms_days, v.is_active,
+                       COUNT(ai.id)::int AS bill_count,
+                       COALESCE(SUM(ai.base_currency_amount), 0.00)::float AS total_billed,
+                       COALESCE(SUM(ai.paid_amount * ai.fx_rate_used), 0.00)::float AS total_paid,
+                       COALESCE(SUM(GREATEST(0.00, ai.total_amount - ai.paid_amount) * ai.fx_rate_used), 0.00)::float AS open_balance
+                FROM vendors v
+                LEFT JOIN ap_invoices ai ON ai.vendor_id = v.id AND {bill_filter}
+                GROUP BY v.id
+                ORDER BY v.vendor_code ASC
                 """
-                SELECT id, vendor_code, name_en, name_ar, tax_id, phone, email,
-                       currency_code, payment_terms_days, is_active
-                FROM vendors
-                ORDER BY vendor_code ASC
-                """
-            )
+            ),
+            params,
         )
     ).mappings().all()
     return [{**dict(r), "id": str(r["id"])} for r in rows]
@@ -1275,6 +1308,7 @@ async def create_ap_vendor_bill(
 
     bill_no = f"AP-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
     bill_date = payload.bill_date or date.today()
+    bill_status = payload.initial_status
     bill = (
         await db.execute(
             text(
@@ -1283,13 +1317,13 @@ async def create_ap_vendor_bill(
                     bill_no, vendor_id, campus_id, po_id, grn_id, vendor_invoice_ref,
                     bill_date, due_date, expense_gl_code, currency_code, fx_rate_used,
                     subtotal_amount, tax_amount, total_amount, base_currency_amount,
-                    match_status, status, created_by
+                    match_status, status, cost_center_id, created_by
                 )
                 VALUES (
                     :bill_no, :vendor_id, :campus_id, :po_id, :grn_id, :vref,
                     :bdate, :ddate, :gl_code, :cur, :fx,
                     :subtotal, :tax, :total, :base_total,
-                    :mstatus, 'POSTED', :created_by
+                    :mstatus, :st, :cc_id, :created_by
                 )
                 RETURNING id, bill_no, total_amount, match_status, status
                 """
@@ -1311,32 +1345,40 @@ async def create_ap_vendor_bill(
                 "total": total,
                 "base_total": base_total,
                 "mstatus": match_status,
+                "st": bill_status,
+                "cc_id": payload.cost_center_id,
                 "created_by": current_user.user_id,
             },
         )
     ).mappings().one()
 
-    je = await post_journal_entry(
-        db,
-        campus_id=payload.campus_id,
-        entry_date=bill_date,
-        reference_type="AP_BILL",
-        reference_id=bill["id"],
-        description=f"Vendor Bill {bill['bill_no']} (Ref: {payload.vendor_invoice_ref})",
-        lines=[
-            JournalLineInput(account_code=payload.expense_gl_code.strip(), debit=total),
-            JournalLineInput(account_code=ACCOUNT_ACCOUNTS_PAYABLE, credit=total),
-        ],
-        created_by=UUID(current_user.user_id),
-        entry_prefix="AP-JE",
-        currency_code=tx_currency,
-        fx_rate_used=fx_rate,
-        base_currency=base_currency,
-    )
-    await db.execute(
-        text("UPDATE ap_invoices SET journal_entry_id = :je_id WHERE id = :id"),
-        {"je_id": UUID(je["journal_entry_id"]), "id": bill["id"]},
-    )
+    je = None
+    if bill_status == "POSTED":
+        je = await post_journal_entry(
+            db,
+            campus_id=payload.campus_id,
+            entry_date=bill_date,
+            reference_type="AP_BILL",
+            reference_id=bill["id"],
+            description=f"Vendor Bill {bill['bill_no']} (Ref: {payload.vendor_invoice_ref})",
+            lines=[
+                JournalLineInput(
+                    account_code=payload.expense_gl_code.strip(),
+                    debit=total,
+                    cost_center_id=payload.cost_center_id,
+                ),
+                JournalLineInput(account_code=ACCOUNT_ACCOUNTS_PAYABLE, credit=total),
+            ],
+            created_by=UUID(current_user.user_id),
+            entry_prefix="AP-JE",
+            currency_code=tx_currency,
+            fx_rate_used=fx_rate,
+            base_currency=base_currency,
+        )
+        await db.execute(
+            text("UPDATE ap_invoices SET journal_entry_id = :je_id WHERE id = :id"),
+            {"je_id": UUID(je["journal_entry_id"]), "id": bill["id"]},
+        )
     await db.commit()
     return {
         "id": str(bill["id"]),
@@ -1513,8 +1555,8 @@ async def get_ap_aging_report(
         await db.execute(
             text(
                 f"""
-                SELECT ai.id, ai.bill_no, v.vendor_code, v.name_en, v.name_ar,
-                       ai.due_date, (ai.total_amount - ai.paid_amount) AS open_amount,
+                SELECT ai.id, ai.bill_no, ai.vendor_id, v.vendor_code, v.name_en, v.name_ar,
+                       ai.bill_date, ai.due_date, (ai.total_amount - ai.paid_amount) AS open_amount,
                        ai.currency_code, ai.fx_rate_used
                 FROM ap_invoices ai
                 JOIN vendors v ON v.id = ai.vendor_id
@@ -1527,6 +1569,8 @@ async def get_ap_aging_report(
     ).mappings().all()
 
     buckets = {k: Decimal("0.00") for k in ("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus")}
+    items: list[dict[str, Any]] = []
+    by_vendor: dict[str, dict[str, Any]] = {}
     for r in rows:
         amt = compute_base_currency_amount(
             r["open_amount"],
@@ -1543,11 +1587,63 @@ async def get_ap_aging_report(
             "days_90_plus"
         )
         buckets[key] += amt
+        vid = str(r["vendor_id"])
+        items.append(
+            {
+                "bill_id": str(r["id"]),
+                "bill_no": r["bill_no"],
+                "vendor_id": vid,
+                "vendor_code": r["vendor_code"],
+                "vendor_name_en": r["name_en"],
+                "vendor_name_ar": r["name_ar"],
+                "bill_date": str(r["bill_date"]),
+                "due_date": str(r["due_date"]),
+                "days_overdue": max(0, days),
+                "bucket": key,
+                "open_base_amount": float(amt),
+            }
+        )
+        vb = by_vendor.setdefault(
+            vid,
+            {
+                "vendor_id": vid,
+                "vendor_code": r["vendor_code"],
+                "vendor_name_en": r["name_en"],
+                "vendor_name_ar": r["name_ar"],
+                "current": Decimal("0.00"),
+                "days_1_30": Decimal("0.00"),
+                "days_31_60": Decimal("0.00"),
+                "days_61_90": Decimal("0.00"),
+                "days_90_plus": Decimal("0.00"),
+                "total": Decimal("0.00"),
+            },
+        )
+        vb[key] += amt
+        vb["total"] += amt
+
     return {
         "as_of_date": str(effective),
+        "base_currency": base_currency,
         "total_payable": float(sum(buckets.values(), Decimal("0.00"))),
-        "buckets": {k: float(v) for k, v in buckets.items()},
+        "buckets": {
+            **{k: float(v) for k, v in buckets.items()},
+            "days_0_30": float(buckets["current"] + buckets["days_1_30"]),
+        },
         "bill_count": len(rows),
+        "items": items,
+        "by_vendor": [
+            {
+                **{k: v for k, v in vb.items() if not isinstance(v, Decimal)},
+                "current": float(vb["current"]),
+                "days_1_30": float(vb["days_1_30"]),
+                "days_0_30": float(vb["current"] + vb["days_1_30"]),
+                "days_31_60": float(vb["days_31_60"]),
+                "days_61_90": float(vb["days_61_90"]),
+                "days_90_plus": float(vb["days_90_plus"]),
+                "total": float(vb["total"]),
+            }
+            for vb in sorted(by_vendor.values(), key=lambda x: x["vendor_code"])
+        ],
     }
 
 
@@ -1564,7 +1660,9 @@ async def capitalize_fixed_asset(
     """Capitalizes a CAPEX asset on the register and posts DR 1500 Fixed Assets / CR 2010 AP or 1102 Bank."""
     assert_campus_access(current_user, payload.campus_id)
     cost = quantize_money(payload.acquisition_cost)
-    residual = quantize_money(payload.residual_value)
+    residual = quantize_money(
+        payload.salvage_value if payload.salvage_value is not None else payload.residual_value
+    )
     if residual > cost:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1581,6 +1679,9 @@ async def capitalize_fixed_asset(
     base_cost = compute_base_currency_amount(
         cost, currency_code=tx_currency, fx_rate_used=fx_rate, base_currency=base_currency
     )
+    asset_gl = (payload.asset_gl_code or ACCOUNT_FIXED_ASSETS_IT).strip()
+    accum_gl = (payload.accum_depr_gl_code or ACCOUNT_ACCUMULATED_DEPRECIATION).strip()
+    depr_gl = (payload.depr_expense_gl_code or ACCOUNT_DEPRECIATION_EXPENSE).strip()
 
     asset = (
         await db.execute(
@@ -1589,12 +1690,14 @@ async def capitalize_fixed_asset(
                 INSERT INTO fixed_assets (
                     asset_tag, campus_id, name_en, name_ar, category, acquisition_date,
                     currency_code, fx_rate_used, acquisition_cost, base_acquisition_cost,
-                    residual_value, useful_life_months, created_by
+                    residual_value, useful_life_months,
+                    asset_gl_code, accum_depr_gl_code, depr_expense_gl_code, cost_center_id, created_by
                 )
                 VALUES (
                     :tag, :cid, :name_en, :name_ar, :cat, :adate,
                     :cur, :fx, :cost, :base_cost,
-                    :residual, :life, :uid
+                    :residual, :life,
+                    :asset_gl, :accum_gl, :depr_gl, :cc_id, :uid
                 )
                 RETURNING id, asset_tag, acquisition_cost, useful_life_months, status
                 """
@@ -1612,6 +1715,10 @@ async def capitalize_fixed_asset(
                 "base_cost": base_cost,
                 "residual": residual,
                 "life": payload.useful_life_months,
+                "asset_gl": asset_gl,
+                "accum_gl": accum_gl,
+                "depr_gl": depr_gl,
+                "cc_id": payload.cost_center_id,
                 "uid": current_user.user_id,
             },
         )
@@ -1625,7 +1732,7 @@ async def capitalize_fixed_asset(
         reference_id=asset["id"],
         description=f"Capitalize Fixed Asset {asset['asset_tag']} ({payload.name_en})",
         lines=[
-            JournalLineInput(account_code=ACCOUNT_FIXED_ASSETS_IT, debit=cost),
+            JournalLineInput(account_code=asset_gl, debit=cost, cost_center_id=payload.cost_center_id),
             JournalLineInput(account_code=payload.funding_account_code, credit=cost),
         ],
         created_by=UUID(current_user.user_id),
@@ -1663,7 +1770,7 @@ async def run_monthly_depreciation(
             text(
                 """
                 SELECT id, asset_tag, base_acquisition_cost, residual_value, useful_life_months,
-                       accumulated_depreciation, accum_depr_gl_code, depr_expense_gl_code
+                       accumulated_depreciation, accum_depr_gl_code, depr_expense_gl_code, cost_center_id
                 FROM fixed_assets
                 WHERE campus_id = :cid AND status = 'ACTIVE'
                 FOR UPDATE
@@ -1707,8 +1814,15 @@ async def run_monthly_depreciation(
             reference_id=a["id"],
             description=f"Monthly Depreciation {payload.period_month} ({a['asset_tag']})",
             lines=[
-                JournalLineInput(account_code=str(a["depr_expense_gl_code"] or ACCOUNT_DEPRECIATION_EXPENSE), debit=dep_amt),
-                JournalLineInput(account_code=str(a["accum_depr_gl_code"] or ACCOUNT_ACCUMULATED_DEPRECIATION), credit=dep_amt),
+                JournalLineInput(
+                    account_code=str(a["depr_expense_gl_code"] or ACCOUNT_DEPRECIATION_EXPENSE),
+                    debit=dep_amt,
+                    cost_center_id=a["cost_center_id"],
+                ),
+                JournalLineInput(
+                    account_code=str(a["accum_depr_gl_code"] or ACCOUNT_ACCUMULATED_DEPRECIATION),
+                    credit=dep_amt,
+                ),
             ],
             created_by=UUID(current_user.user_id),
             entry_prefix="DEP-JE",
@@ -1768,7 +1882,7 @@ async def dispose_fixed_asset(
             text(
                 """
                 SELECT id, asset_tag, campus_id, base_acquisition_cost, accumulated_depreciation,
-                       asset_gl_code, accum_depr_gl_code, status
+                       asset_gl_code, accum_depr_gl_code, cost_center_id, status
                 FROM fixed_assets
                 WHERE id = :id
                 FOR UPDATE
@@ -1790,16 +1904,31 @@ async def dispose_fixed_asset(
         acquisition_cost=cost, accumulated_depreciation=accum, disposal_proceeds=proceeds
     )
 
+    has_disp_gain = (
+        await db.execute(
+            text("SELECT 1 FROM gl_accounts WHERE code = :c AND is_active = TRUE LIMIT 1"),
+            {"c": ACCOUNT_ASSET_DISPOSAL_GAIN},
+        )
+    ).scalar_one_or_none() is not None
+    has_disp_loss = (
+        await db.execute(
+            text("SELECT 1 FROM gl_accounts WHERE code = :c AND is_active = TRUE LIMIT 1"),
+            {"c": ACCOUNT_ASSET_DISPOSAL_LOSS},
+        )
+    ).scalar_one_or_none() is not None
+    gain_gl = ACCOUNT_ASSET_DISPOSAL_GAIN if has_disp_gain else ACCOUNT_FX_GAIN
+    loss_gl = ACCOUNT_ASSET_DISPOSAL_LOSS if has_disp_loss else ACCOUNT_FX_LOSS
+
     lines: list[JournalLineInput] = []
     if proceeds > Decimal("0.00"):
         lines.append(JournalLineInput(account_code=payload.proceeds_account_code, debit=proceeds))
     if accum > Decimal("0.00"):
         lines.append(JournalLineInput(account_code=str(asset["accum_depr_gl_code"] or ACCOUNT_ACCUMULATED_DEPRECIATION), debit=accum))
     if calc["loss"] > Decimal("0.00"):
-        lines.append(JournalLineInput(account_code=ACCOUNT_FX_LOSS, debit=calc["loss"]))
+        lines.append(JournalLineInput(account_code=loss_gl, debit=calc["loss"], cost_center_id=asset["cost_center_id"]))
     lines.append(JournalLineInput(account_code=str(asset["asset_gl_code"] or ACCOUNT_FIXED_ASSETS_IT), credit=cost))
     if calc["gain"] > Decimal("0.00"):
-        lines.append(JournalLineInput(account_code=ACCOUNT_FX_GAIN, credit=calc["gain"]))
+        lines.append(JournalLineInput(account_code=gain_gl, credit=calc["gain"], cost_center_id=asset["cost_center_id"]))
 
     base_currency = (tenant.currency_code or "YER").upper()
     je = await post_journal_entry(

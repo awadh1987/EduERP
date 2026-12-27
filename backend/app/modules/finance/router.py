@@ -2505,18 +2505,29 @@ async def export_bilingual_fee_receipt_pdf(
 # ------------------------------------------------------------------
 @finance_router.get("/reports/trial-balance")
 async def get_trial_balance_report(
-    campus_id: UUID | None = Query(default=None),
-    as_of_date: date | None = Query(default=None),
+    campus_id: UUID | None = None,
+    as_of_date: date | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    include_zero_balances: bool = False,
     tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
+    if start_date and end_date and end_date < start_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="end_date must be on or after start_date.",
+        )
     eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
     return await compute_trial_balance(
         db,
         campus_id=eff_campus_id,
         allowed_campus_ids=allowed_campus_ids,
         as_of_date=as_of_date,
+        start_date=start_date,
+        end_date=end_date,
+        include_zero_balances=include_zero_balances,
         base_currency=(tenant.currency_code or "YER").upper(),
     )
 
@@ -2525,7 +2536,11 @@ async def get_trial_balance_report(
 async def get_income_statement_report(
     start_date: date = Query(...),
     end_date: date = Query(...),
-    campus_id: UUID | None = Query(default=None),
+    campus_id: UUID | None = None,
+    cost_center_id: UUID | None = None,
+    compare_prior_period: bool = False,
+    prior_start_date: date | None = None,
+    prior_end_date: date | None = None,
     tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
@@ -2542,6 +2557,10 @@ async def get_income_statement_report(
         end_date=end_date,
         campus_id=eff_campus_id,
         allowed_campus_ids=allowed_campus_ids,
+        cost_center_id=cost_center_id,
+        compare_prior_period=compare_prior_period,
+        prior_start_date=prior_start_date,
+        prior_end_date=prior_end_date,
         base_currency=(tenant.currency_code or "YER").upper(),
     )
 
@@ -2715,7 +2734,12 @@ async def list_all_receipts(
 @finance_router.get("/journals")
 async def list_recent_journals(
     campus_id: UUID | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
+    status_filter: str | None = Query(default=None, alias="status"),
+    entry_type: str | None = Query(default=None),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    search: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
@@ -2723,20 +2747,57 @@ async def list_recent_journals(
     conds = ["1=1"]
     params: dict[str, Any] = {"lim": limit}
     if eff_campus_id is not None:
-        conds.append("campus_id = :campus_id")
+        conds.append("je.campus_id = :campus_id")
         params["campus_id"] = eff_campus_id
     elif allowed_campus_ids is not None:
-        conds.append("campus_id = ANY(:allowed_campuses)")
+        conds.append("je.campus_id = ANY(:allowed_campuses)")
         params["allowed_campuses"] = allowed_campus_ids
+    if status_filter and status_filter.strip():
+        conds.append("je.status = :st")
+        params["st"] = status_filter.strip().upper()
+    if entry_type and entry_type.strip():
+        conds.append("je.reference_type = :etype")
+        params["etype"] = entry_type.strip().upper()
+    if date_from is not None:
+        conds.append("je.entry_date >= :dfrom")
+        params["dfrom"] = date_from
+    if date_to is not None:
+        conds.append("je.entry_date <= :dto")
+        params["dto"] = date_to
+    if search and search.strip():
+        conds.append("(je.entry_no ILIKE :q OR je.description ILIKE :q)")
+        params["q"] = f"%{search.strip()}%"
+
     rows = (
         await db.execute(
             text(
                 f"""
-                SELECT id::text AS id, entry_no, entry_date::text AS entry_date,
-                       reference_type, description, status, adjustment_type, created_at
-                FROM journal_entries
+                SELECT je.id::text AS id,
+                       je.entry_no,
+                       je.campus_id::text AS campus_id,
+                       je.entry_date::text AS entry_date,
+                       je.reference_type,
+                       je.reference_id::text AS reference_id,
+                       je.description,
+                       je.status,
+                       je.adjustment_type,
+                       je.reversed_entry_id::text AS reversed_entry_id,
+                       je.created_by::text AS created_by,
+                       COALESCE(uc.full_name_en, '') AS created_by_name_en,
+                       COALESCE(uc.full_name_ar, '') AS created_by_name_ar,
+                       je.approved_by::text AS approved_by,
+                       je.rejection_reason,
+                       je.created_at,
+                       COUNT(jl.id)::int AS line_count,
+                       COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00)::float AS total_debit,
+                       COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00)::float AS total_credit,
+                       COALESCE(MIN(jl.currency_code), 'YER') AS currency_code
+                FROM journal_entries je
+                LEFT JOIN journal_lines jl ON jl.journal_entry_id = je.id
+                LEFT JOIN users uc ON uc.id = je.created_by
                 WHERE {' AND '.join(conds)}
-                ORDER BY created_at DESC
+                GROUP BY je.id, uc.full_name_en, uc.full_name_ar
+                ORDER BY je.entry_date DESC, je.created_at DESC
                 LIMIT :lim
                 """
             ),
