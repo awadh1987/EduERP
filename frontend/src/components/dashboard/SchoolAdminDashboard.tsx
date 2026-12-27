@@ -35,6 +35,8 @@ import {
   downloadBulkBinary,
   useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
+import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
+import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
 import {
   LiveAcademicGradesPanel,
   LiveApprovalsPanel,
@@ -42,7 +44,6 @@ import {
   LiveCampusLifeModulePanel,
   LiveCurriculaPanel,
   LiveHrPayrollPanel,
-  LiveLibraryInventoryPanel,
   LiveStudentsPanel,
   LiveTimetablePanel,
   LiveTransportPanel,
@@ -76,6 +77,7 @@ type ModuleId =
   | "hr_payroll"
   | "transport"
   | "library_inventory"
+  | "inventory_textbooks"
   | "health_counseling"
   | "canteen_wallet"
   | "campus_life_hub"
@@ -116,7 +118,8 @@ const MODULE_NAV: Array<{
   { id: "shareholders_equity", group: "finance_ops", label_en: "Partners & Equity", label_ar: "الشركاء وحقوق الملكية" },
   { id: "hr_payroll", group: "finance_ops", label_en: "HR & Payroll", label_ar: "الموارد والرواتب" },
   { id: "transport", group: "finance_ops", label_en: "School Transport", label_ar: "النقل المدرسي" },
-  { id: "library_inventory", group: "finance_ops", label_en: "Multi-Scope Libraries", label_ar: "المكتبات متعددة النطاق" },
+  { id: "library_inventory", group: "finance_ops", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية" },
+  { id: "inventory_textbooks", group: "finance_ops", label_en: "Inventory & Textbooks Studio", label_ar: "استوديو المخزون والكتب المدرسية" },
   { id: "health_counseling", group: "finance_ops", label_en: "Clinic & Counseling", label_ar: "العيادة والإرشاد" },
   { id: "canteen_wallet", group: "finance_ops", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف" },
   { id: "campus_life_hub", group: "finance_ops", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
@@ -1315,7 +1318,8 @@ export default function SchoolAdminDashboard({
 
           {activeModule === "hr_payroll" && <LiveHrPayrollPanel campusId={activeCampusId} />}
           {activeModule === "transport" && <LiveTransportPanel campusId={activeCampusId} />}
-          {activeModule === "library_inventory" && <LiveLibraryInventoryPanel campusId={activeCampusId} />}
+          {activeModule === "library_inventory" && <LibraryStudioPanel campusId={activeCampusId} />}
+          {activeModule === "inventory_textbooks" && <InventoryTextbooksPanel campusId={activeCampusId} />}
           {activeModule === "health_counseling" && <LiveCampusLifeModulePanel mode="health_counseling" campusId={activeCampusId} />}
           {activeModule === "canteen_wallet" && <LiveCampusLifeModulePanel mode="canteen_wallet" campusId={activeCampusId} />}
           {activeModule === "campus_life_hub" && <LiveCampusLifeModulePanel mode="campus_life_hub" campusId={activeCampusId} />}

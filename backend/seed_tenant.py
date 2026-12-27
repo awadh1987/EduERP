@@ -328,6 +328,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "finance.approvals.*",
             "approvals.*",
             "reports.*",
+            "operations.library.*",
+            "operations.inventory.*",
+            "library.read",
         ],
     ),
     "REGISTRAR": (
@@ -395,6 +398,10 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "lms.*",
             "attendance.mark",
             "behavior.log.create",
+            "operations.library.read",
+            "library.read",
+            "portal.library.read",
+            "portal.library.reserve",
         ],
     ),
     "TRANSPORT_MANAGER": (
@@ -405,7 +412,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
     "LIBRARIAN_STORE": (
         "Librarian & Storekeeper",
         "أمين المكتبة والمخازن",
-        ["operations.library.*", "operations.inventory.*"],
+        ["operations.library.*", "operations.inventory.*", "library.read"],
     ),
     "PARENT": (
         "Parent / Guardian",
@@ -422,6 +429,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "lms.videos.read",
             "academics.gradebook.portal.read",
             "remote_exams.portal.read",
+            "portal.library.read",
+            "portal.library.reserve",
+            "portal.textbooks.read",
         ],
     ),
     "STUDENT": (
@@ -439,6 +449,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "academics:exams:take",
             "remote_exams.take",
             "academics.gradebook.portal.read",
+            "portal.library.read",
+            "portal.library.reserve",
+            "portal.textbooks.read",
         ],
     ),
 }
@@ -745,6 +758,48 @@ async def seed_tenant_database(
                     )
                 },
             )
+
+        # Seed default Main Library Collection (Education Upgrade Phase 4 — Migration 0026)
+        has_lib_col_tbl = (
+            await conn.execute(
+                text("SELECT to_regclass('public.library_collections') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_lib_col_tbl:
+            has_p4_col = (
+                await conn.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_name = 'library_collections' AND column_name = 'loan_days_default'
+                        )
+                        """
+                    )
+                )
+            ).scalar_one()
+            if has_p4_col:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO library_collections (
+                            code, scope_type, campus_id, name_ar, name_en,
+                            description_ar, description_en,
+                            loan_days_default, daily_fine_amount, max_loans_per_student, is_digital_enabled
+                        )
+                        VALUES (
+                            'MAIN-LIB', 'TENANT', CAST(:cid AS uuid),
+                            'المكتبة المركزية والمكتبة الرقمية',
+                            'Central & Digital Library',
+                            'المجموعة الرئيسية للمكتبة المدرسية والكتب الرقمية.',
+                            'Primary school library & digital eBook collection.',
+                            14, 1.00, 3, TRUE
+                        )
+                        ON CONFLICT (code) DO NOTHING
+                        """
+                    ),
+                    {"cid": str(campus_id)},
+                )
 
         # Seed default multi-part installment plan templates (Annual / 3-Term / 10-Month)
         await conn.execute(

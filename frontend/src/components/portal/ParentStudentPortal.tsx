@@ -10,6 +10,7 @@ import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/li
 import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
 import PortalLmsCoursePlayer from "@/components/portal/PortalLmsCoursePlayer";
 import PortalExamPlayer from "@/components/portal/PortalExamPlayer";
+import PortalLibraryTextbooksTab from "@/components/portal/PortalLibraryTextbooksTab";
 import BookDocumentPreviewModal, {
   type PreviewableDocument,
 } from "@/components/shared/BookDocumentPreviewModal";
@@ -189,7 +190,7 @@ export default function ParentStudentPortal() {
   const [data, setData] = useState<PortalOverviewData | null>(null);
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [portalTab, setPortalTab] = useState<
-    "overview" | "timetable" | "textbooks" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
+    "overview" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
   >("overview");
   const [previewDoc, setPreviewDoc] = useState<PreviewableDocument | null>(null);
   const [activeLiveModal, setActiveLiveModal] = useState<{
@@ -630,6 +631,7 @@ export default function ParentStudentPortal() {
                   ["overview", "Overview & Attendance", "الملخص والحضور"],
                   ["timetable", "Timetable", "الجدول الدراسي"],
                   ["textbooks", "Textbooks & Resources", "الكتب والمصادر"],
+                  ["library", "School Library & Issued Books", "المكتبة والكتب المسلّمة"],
                   ["grades", "Grades & Exams", "الدرجات والاختبارات"],
                   ["fees", "Fees & Receipts", "الرسوم والإيصالات"],
                   ["documents", "My Documents & Downloads", "الوثائق والملفات"],
@@ -929,6 +931,14 @@ export default function ParentStudentPortal() {
                 </div>
               );
             })()}
+
+            {portalTab === "library" && (
+              <PortalLibraryTextbooksTab
+                studentId={activeChild?.id}
+                isAr={isAr}
+                locale={locale}
+              />
+            )}
 
             {portalTab === "grades" && (
               <div className="space-y-5">

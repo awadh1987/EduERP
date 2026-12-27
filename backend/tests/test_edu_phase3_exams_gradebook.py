@@ -371,9 +371,15 @@ class TestEduPhase3ExamsAiProctoringGradebookIntegration(unittest.TestCase):
                 hide_platform_branding=False,
             )
 
-            # 1. Verify Migration 0025 head & all 10 audit triggers
+            # 1. Verify Migration 0025+ head & all 10 audit triggers
             ver = (await db.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-            self.assertEqual(ver, "0025_edu_phase3_exams_ai_proctoring_gradebook")
+            self.assertIn(
+                ver,
+                {
+                    "0025_edu_phase3_exams_ai_proctoring_gradebook",
+                    "0026_edu_phase4_library_and_textbooks_inventory",
+                },
+            )
             trig_count = int(
                 (
                     await db.execute(

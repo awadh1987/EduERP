@@ -226,7 +226,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0025_edu_phase3_exams_ai_proctoring_gradebook"])
+        self.assertEqual(tenant_heads, ["0026_edu_phase4_library_and_textbooks_inventory"])
+        self.assertEqual(
+            tenant_revs["0026_edu_phase4_library_and_textbooks_inventory"],
+            "0025_edu_phase3_exams_ai_proctoring_gradebook",
+        )
         self.assertEqual(
             tenant_revs["0025_edu_phase3_exams_ai_proctoring_gradebook"],
             "0024_edu_phase2_lms_live_video_studio",
