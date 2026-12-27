@@ -8,6 +8,7 @@ import {
   type Locale,
   type SchoolBranding,
 } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 
@@ -358,6 +359,8 @@ export async function generateMetadata(): Promise<Metadata> {
     fetchTenantLandingMeta(host, tenantSlug),
   ]);
   const title = `${brand.brand_name_ar} | ${brand.brand_name_en}`;
+  const termsAr = getInstitutionTerms(brand.institution_type, "ar");
+  const termsEn = getInstitutionTerms(brand.institution_type, "en");
 
   const arDesc = (landingMeta.hero_subtitle_ar || landingMeta.about_ar || "").trim();
   const enDesc = (landingMeta.hero_subtitle_en || landingMeta.about_en || "").trim();
@@ -366,7 +369,7 @@ export async function generateMetadata(): Promise<Metadata> {
       ? `${arDesc} — ${enDesc}`.slice(0, 260)
       : arDesc ||
         enDesc ||
-        `${brand.brand_name_ar} — البوابة التعليمية الرسمية والقبول الإلكتروني | ${brand.brand_name_en} Official School Portal`;
+        `${brand.brand_name_ar} — ${termsAr.portalTitle} | ${brand.brand_name_en} ${termsEn.portalTitle}`;
 
   const slug = brand.slug && brand.slug !== "alnoor-academy" ? brand.slug : tenantSlug;
   let ogImagePath = slug ? `/media/${slug}/branding/og-image.jpg` : "/assets/og-school-default.jpg";

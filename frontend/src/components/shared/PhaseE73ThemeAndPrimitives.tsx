@@ -17,6 +17,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 
 export type NextThemePresetId =
   | "obsidian-glass"
@@ -213,6 +214,7 @@ export function NextThemeAndOverlayProvider({ children }: { children: ReactNode 
     const isDashboard = pathname === "/dashboard" || pathname.startsWith("/dashboard/");
     const isSuperAdmin = pathname.startsWith("/super-admin");
     const isLogin = pathname === "/login";
+    const instTerms = getInstitutionTerms(brand.institution_type, isAr ? "ar" : "en");
     const title = isPlatformScope
       ? isSuperAdmin
         ? isAr
@@ -227,15 +229,15 @@ export function NextThemeAndOverlayProvider({ children }: { children: ReactNode 
             : `${platformBranding.platform_name_en} | ${platformBranding.platform_name_ar}`
       : isDashboard
         ? isAr
-          ? `${brand.brand_name_ar} — لوحة الإدارة المدرسية`
-          : `${brand.brand_name_en} — School Admin Dashboard`
+          ? `${brand.brand_name_ar} — ${instTerms.dashboardSubtitle}`
+          : `${brand.brand_name_en} — ${instTerms.dashboardSubtitle}`
         : isLogin
           ? isAr
             ? `تسجيل الدخول | ${brand.brand_name_ar}`
             : `Sign In | ${brand.brand_name_en}`
           : isAr
-            ? `${brand.brand_name_ar} — البوابة التعليمية`
-            : `${brand.brand_name_en} — School ERP`;
+            ? `${brand.brand_name_ar} — ${instTerms.portalTitle}`
+            : `${brand.brand_name_en} — ${instTerms.portalTitle}`;
     document.title = title;
 
     const iconHref = isPlatformScope

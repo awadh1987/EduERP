@@ -43,6 +43,7 @@ EXTERNAL_PROVIDER_HOST_ALLOWLIST: dict[str, tuple[str, ...]] = {
 
 _SAFE_ROOM_TOKEN_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _DOMAIN_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+DEFAULT_PUBLIC_JITSI_DOMAIN = "meet.jit.si"
 
 
 @dataclass(frozen=True)
@@ -61,26 +62,42 @@ def _host_matches_allowlist(host: str, allowed_domains: tuple[str, ...]) -> bool
     return False
 
 
+def _extract_valid_public_host(raw: str) -> str:
+    cleaned = (raw or "").strip().lower()
+    if "://" in cleaned:
+        cleaned = urlparse(cleaned).hostname or ""
+    cleaned = cleaned.strip("/").lstrip(".")
+    if not cleaned or not _DOMAIN_RE.match(cleaned):
+        raise ValueError(
+            "Jitsi domain must be a valid public hostname (e.g. meet.jit.si or meet.example.edu)."
+        )
+    if cleaned in {"localhost", "localhost.localdomain"} or cleaned.endswith((".local", ".internal")):
+        raise ValueError("Jitsi domain cannot be localhost or an internal domain.")
+    return cleaned
+
+
 class VideoProviderAdapter:
     """Stateless adapter resolving launch URLs & embed configs for live classrooms."""
 
     @staticmethod
     def resolve_jitsi_domain(base_domain: str | None = None) -> str:
-        raw_domain = (
-            base_domain if base_domain is not None else os.getenv("BASE_DOMAIN", "")
-        ).strip().lower()
-        # Strip accidental protocol or trailing slash
-        if "://" in raw_domain:
-            raw_domain = urlparse(raw_domain).hostname or ""
-        raw_domain = raw_domain.strip("/").lstrip(".")
-        if not raw_domain or not _DOMAIN_RE.match(raw_domain):
-            raise ValueError(
-                "BASE_DOMAIN environment variable must be configured with a valid public domain "
-                "to construct self-hosted Jitsi URLs (meet.<BASE_DOMAIN>)."
-            )
-        if raw_domain in {"localhost", "localhost.localdomain"} or raw_domain.endswith((".local", ".internal")):
-            raise ValueError("BASE_DOMAIN cannot be localhost or an internal domain.")
-        return f"meet.{raw_domain}"
+        # 1. Explicit base_domain argument (used by unit tests & explicit caller overrides)
+        if base_domain is not None:
+            raw_domain = _extract_valid_public_host(base_domain)
+            return raw_domain if raw_domain.startswith("meet.") else f"meet.{raw_domain}"
+
+        # 2. Explicit self-hosted Jitsi host configured via JITSI_BASE_URL or JITSI_DOMAIN
+        configured_jitsi = (
+            os.getenv("JITSI_BASE_URL", "").strip()
+            or os.getenv("JITSI_DOMAIN", "").strip()
+        )
+        if configured_jitsi:
+            return _extract_valid_public_host(configured_jitsi)
+
+        # 3. Safe public Jitsi fallback when no dedicated self-hosted Jitsi server is configured
+        #    (prevents routing iframes to wildcard Next.js `meet.<BASE_DOMAIN>` 404 pages).
+        fallback = os.getenv("DEFAULT_PUBLIC_JITSI_DOMAIN", DEFAULT_PUBLIC_JITSI_DOMAIN).strip()
+        return _extract_valid_public_host(fallback or DEFAULT_PUBLIC_JITSI_DOMAIN)
 
     @classmethod
     def build_jitsi_self_hosted_url(
@@ -90,7 +107,7 @@ class VideoProviderAdapter:
         room_key: str,
         base_domain: str | None = None,
     ) -> tuple[str, str, str]:
-        """Returns `(jitsi_domain, room_name, launch_url)` for `https://meet.<BASE_DOMAIN>/<room>`."""
+        """Returns `(jitsi_domain, room_name, launch_url)` for `https://<jitsi_domain>/<room>`."""
         jitsi_domain = cls.resolve_jitsi_domain(base_domain)
         safe_slug = _SAFE_ROOM_TOKEN_RE.sub("-", tenant_slug.strip().lower()).strip("-") or "school"
         safe_room = _SAFE_ROOM_TOKEN_RE.sub("-", room_key.strip().lower()).strip("-")
@@ -159,6 +176,15 @@ class VideoProviderAdapter:
             raise ValueError(f"Unsupported video provider: {provider!r}")
 
         if norm_provider in {"JITSI_SELF_HOSTED", "JITSI_EMBED"}:
+            has_explicit_jitsi_env = bool(
+                os.getenv("JITSI_BASE_URL", "").strip() or os.getenv("JITSI_DOMAIN", "").strip()
+            )
+            if base_domain is None and not has_explicit_jitsi_env and meeting_url and meeting_url.strip().startswith("https://"):
+                validated = cls.validate_external_url("CUSTOM_URL", meeting_url)
+                host = (urlparse(validated).hostname or "").lower()
+                app_base = (os.getenv("BASE_DOMAIN", "").strip().lower().lstrip("."))
+                if not app_base or (host != app_base and not host.endswith(f".{app_base}")):
+                    return validated
             _, _, generated_url = cls.build_jitsi_self_hosted_url(
                 tenant_slug=tenant_slug,
                 room_key=room_key,
@@ -188,17 +214,48 @@ class VideoProviderAdapter:
         """Builds the structured join response returned by `GET/POST /api/v1/lms/live-sessions/{id}/join`."""
         norm_provider = (provider or "").strip().upper()
         controls = host_controls or {}
-        if norm_provider in {"JITSI_SELF_HOSTED", "JITSI_EMBED"}:
-            jitsi_domain = cls.resolve_jitsi_domain(base_domain)
-            parsed = urlparse(meeting_url)
-            room_name = parsed.path.lstrip("/") or f"{tenant_slug}-{session_id[:12]}"
-            # Always re-anchor launch_url to configured meet.<BASE_DOMAIN>
-            launch_url = f"https://{jitsi_domain}/{room_name}"
+        if norm_provider in {"JITSI_SELF_HOSTED", "JITSI_EMBED", "JITSI"}:
+            parsed = urlparse(meeting_url or "")
+            raw_room = (parsed.path or "").lstrip("/").split("#")[0].strip()
+            room_name = raw_room or f"{tenant_slug}-{session_id[:12]}"
+
+            has_explicit_jitsi_env = bool(
+                os.getenv("JITSI_BASE_URL", "").strip() or os.getenv("JITSI_DOMAIN", "").strip()
+            )
+            app_base = os.getenv("BASE_DOMAIN", "").strip().lower().lstrip(".")
+
+            if base_domain is not None:
+                jitsi_domain = cls.resolve_jitsi_domain(base_domain)
+            elif has_explicit_jitsi_env:
+                jitsi_domain = cls.resolve_jitsi_domain(None)
+            elif parsed.scheme == "https" and parsed.hostname:
+                cand_host = parsed.hostname.lower().rstrip(".")
+                is_app_wildcard = bool(app_base) and (
+                    cand_host == app_base or cand_host.endswith(f".{app_base}")
+                )
+                if not is_app_wildcard:
+                    try:
+                        jitsi_domain = _extract_valid_public_host(cand_host)
+                    except ValueError:
+                        jitsi_domain = cls.resolve_jitsi_domain(None)
+                else:
+                    jitsi_domain = cls.resolve_jitsi_domain(None)
+            else:
+                jitsi_domain = cls.resolve_jitsi_domain(None)
+
+            external_open_url = f"https://{jitsi_domain}/{room_name}"
             mute_on_entry = bool(controls.get("mute_on_entry", True))
             allow_chat = bool(controls.get("allow_chat", True))
             allow_screen_share = bool(controls.get("allow_screen_share", True))
             lobby_enabled = bool(controls.get("lobby", False))
             record_session = bool(controls.get("record_session", False))
+            start_audio_muted = (not is_moderator) and mute_on_entry
+            embed_url = (
+                f"{external_open_url}"
+                f"#config.prejoinPageEnabled={'true' if lobby_enabled else 'false'}"
+                f"&config.startWithAudioMuted={'true' if start_audio_muted else 'false'}"
+                f"&config.disableDeepLinking=true"
+            )
             toolbar_buttons = ["microphone", "camera", "raisehand", "tileview", "fullscreen", "hangup"]
             if allow_chat:
                 toolbar_buttons.append("chat")
@@ -211,10 +268,12 @@ class VideoProviderAdapter:
             return LiveSessionJoinPayload(
                 mode="EMBED",
                 provider=norm_provider,
-                launch_url=launch_url,
+                launch_url=embed_url,
                 embed_config={
                     "domain": jitsi_domain,
                     "room_name": room_name,
+                    "embed_url": embed_url,
+                    "external_open_url": external_open_url,
                     "subject_en": title_en,
                     "subject_ar": title_ar,
                     "user_display_name": user_display_name,
@@ -227,13 +286,13 @@ class VideoProviderAdapter:
                         "record_session": record_session,
                     },
                     "config_overwrite": {
-                        "startWithAudioMuted": (not is_moderator) and mute_on_entry,
+                        "startWithAudioMuted": start_audio_muted,
                         "startWithVideoMuted": not is_moderator,
                         "disableDeepLinking": True,
                         "prejoinPageEnabled": lobby_enabled,
                         "toolbarButtons": toolbar_buttons,
                     },
-                    "iframe_allow": "camera; microphone; display-capture; fullscreen; autoplay",
+                    "iframe_allow": "camera; microphone; fullscreen; display-capture; autoplay; clipboard-write",
                 },
             )
 

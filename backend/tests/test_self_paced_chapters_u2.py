@@ -703,6 +703,64 @@ class TestSelfPacedChaptersPhaseU2(unittest.TestCase):
 
         asyncio.run(_run_with_cleanup())
 
+    def test_jitsi_self_hosted_resolves_to_absolute_https_never_nextjs_wildcard(self) -> None:
+        """Regression test: JITSI_SELF_HOSTED without a local Jitsi server must resolve to an absolute https:// room URL."""
+        from app.modules.lms.video_provider import VideoProviderAdapter
+
+        prev_jitsi_base = os.environ.pop("JITSI_BASE_URL", None)
+        prev_jitsi_domain = os.environ.pop("JITSI_DOMAIN", None)
+        try:
+            # 1. Explicit https://meet.jit.si room URL must be preserved (never rewritten to meet.<BASE_DOMAIN>)
+            payload = VideoProviderAdapter.build_join_payload(
+                provider="JITSI_SELF_HOSTED",
+                meeting_url="https://meet.jit.si/msu-exec-strat-101",
+                tenant_slug="msu",
+                session_id="369ad454-37a1-4b68-b1e7-52ef0307cfa4",
+                title_en="Live Executive Coaching",
+                title_ar="جلسة النقاش المباشرة",
+                user_display_name="Prof. Safwan",
+                is_moderator=True,
+            )
+            self.assertEqual(payload.mode, "EMBED")
+            self.assertTrue(payload.launch_url.startswith("https://meet.jit.si/msu-exec-strat-101"))
+            self.assertNotIn("edu-ye.online", payload.launch_url)
+            self.assertIn("config.prejoinPageEnabled=", payload.launch_url)
+            self.assertIsNotNone(payload.embed_config)
+            self.assertEqual(payload.embed_config["external_open_url"], "https://meet.jit.si/msu-exec-strat-101")
+            self.assertIn("clipboard-write", payload.embed_config["iframe_allow"])
+
+            # 2. Even if legacy DB row holds a stale wildcard meet.edu-ye.online or relative path, fallback cleanly
+            stale_payload = VideoProviderAdapter.build_join_payload(
+                provider="JITSI_SELF_HOSTED",
+                meeting_url="https://meet.edu-ye.online/msu-legacy-room",
+                tenant_slug="msu",
+                session_id="11111111-1111-1111-1111-111111111111",
+                title_en="Legacy Room",
+                title_ar="قاعة سابقة",
+                user_display_name="Student",
+                is_moderator=False,
+            )
+            self.assertTrue(stale_payload.launch_url.startswith("https://meet.jit.si/msu-legacy-room"))
+            self.assertNotIn("edu-ye.online", stale_payload.launch_url)
+
+            # 3. Relative path input never produces a relative iframe URL
+            rel_payload = VideoProviderAdapter.build_join_payload(
+                provider="JITSI_EMBED",
+                meeting_url="/msu-relative-room",
+                tenant_slug="msu",
+                session_id="22222222-2222-2222-2222-222222222222",
+                title_en="Relative Guard",
+                title_ar="اختبار المسار",
+                user_display_name="Student",
+                is_moderator=False,
+            )
+            self.assertTrue(rel_payload.launch_url.startswith("https://meet.jit.si/msu-relative-room"))
+        finally:
+            if prev_jitsi_base is not None:
+                os.environ["JITSI_BASE_URL"] = prev_jitsi_base
+            if prev_jitsi_domain is not None:
+                os.environ["JITSI_DOMAIN"] = prev_jitsi_domain
+
 
 if __name__ == "__main__":
     unittest.main()

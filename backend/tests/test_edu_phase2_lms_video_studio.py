@@ -863,7 +863,8 @@ class TestEduPhase2LmsLiveVideoStudioIntegration(unittest.TestCase):
             )
             sess_id = UUID(live_sess["id"])
             self.assertEqual(live_sess["status"], "SCHEDULED")
-            self.assertIn("meet.edu-ye.online/", live_sess["join_url"])
+            self.assertTrue(live_sess["join_url"].startswith("https://"))
+            self.assertIn("meet.jit.si/", live_sess["join_url"])
 
             # Start -> LIVE
             started = await start_live_session(sess_id, current_user=teacher, db=db)

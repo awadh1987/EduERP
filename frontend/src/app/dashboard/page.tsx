@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { fetchTenantBranding } from "@/app/layout";
 import SchoolAdminDashboard from "@/components/dashboard/SchoolAdminDashboard";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import type { SchoolLandingData } from "@/lib/api";
 import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
 
@@ -52,9 +53,10 @@ export async function generateMetadata(): Promise<Metadata> {
     };
   }
   const brand = await fetchTenantBranding();
+  const termsAr = getInstitutionTerms(brand.institution_type, "ar");
   return {
     title: {
-      absolute: `${brand.brand_name_ar} — لوحة الإدارة | ${brand.brand_name_en}`,
+      absolute: `${brand.brand_name_ar} — ${termsAr.dashboardSubtitle} | ${brand.brand_name_en}`,
     },
   };
 }

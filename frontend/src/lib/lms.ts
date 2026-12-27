@@ -102,13 +102,14 @@ export function validateMeetingUrl(provider: LmsLiveProvider, rawUrl: string): {
 }
 
 export function buildJitsiEmbedUrl(tenantSlug: string, roomSlug: string): string {
-  const baseDomain = (process.env.NEXT_PUBLIC_BASE_DOMAIN || "schoolerp.local")
+  const configuredJitsi = (process.env.NEXT_PUBLIC_JITSI_BASE_URL || "")
     .trim()
     .replace(/^https?:\/\//i, "")
     .replace(/\/.*$/, "");
+  const jitsiHost = configuredJitsi || "meet.jit.si";
   const safeTenant = tenantSlug.toLowerCase().replace(/[^a-z0-9-]/g, "") || "school";
   const safeRoom = roomSlug.toLowerCase().replace(/[^a-z0-9-]/g, "") || "room";
-  return `https://meet.${baseDomain}/${safeTenant}-${safeRoom}`;
+  return `https://${jitsiHost}/${safeTenant}-${safeRoom}`;
 }
 
 const ALLOWED_EXTS = new Set([".pdf", ".png", ".jpg", ".jpeg", ".webp", ".docx", ".xlsx", ".pptx", ".txt", ".zip"]);

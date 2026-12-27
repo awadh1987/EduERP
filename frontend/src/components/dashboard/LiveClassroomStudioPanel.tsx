@@ -76,12 +76,31 @@ interface JoinConfig {
   mode: "EMBED" | "EXTERNAL_LINK";
   provider: string;
   launch_url: string;
+  embed_url?: string;
+  external_open_url?: string;
   embed_config?: {
     domain: string;
     room_name: string;
+    embed_url?: string;
+    external_open_url?: string;
     iframe_allow?: string;
   } | null;
   host_controls?: Record<string, boolean>;
+}
+
+function resolveSafeHttpsEmbedUrl(url: string | undefined | null): string | null {
+  const raw = (url || "").trim();
+  if (!raw.startsWith("https://")) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" || !parsed.hostname) return null;
+    if (typeof window !== "undefined" && parsed.hostname.toLowerCase() === window.location.hostname.toLowerCase()) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 const CONTROL_ITEMS: Array<{
@@ -93,7 +112,7 @@ const CONTROL_ITEMS: Array<{
   { key: "mute_on_entry", en: "Mute on Entry", ar: "كتم عند الدخول" },
   { key: "allow_screen_share", en: "Screen Share", ar: "مشاركة الشاشة" },
   { key: "allow_chat", en: "Class Chat", ar: "المحادثة النصية" },
-  { key: "record_session", en: "Record Session", ar: "تسجيل الحصة" },
+  { key: "record_session", en: "Record Session", ar: "تسجيل الجلسة" },
 ];
 
 export default function LiveClassroomStudioPanel({ campusId }: { campusId?: string }) {
@@ -399,7 +418,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
       source_type: "HLS_STREAM",
       external_url: "",
       title_en: `${session.title_en} (Recording)`,
-      title_ar: `${session.title_ar} (تسجيل الحصة)`,
+      title_ar: `${session.title_ar} (${terms.recordLiveSession})`,
       duration_seconds: 2400,
       attach_to_course_id: session.course_id || "",
     });
@@ -569,9 +588,26 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
                   onClick={() => handleEndSession(activeSession)}
                   className="rounded-lg bg-rose-600 px-3 py-1.5 font-bold text-white hover:bg-rose-500"
                 >
-                  {isAr ? "⏹ إنهاء الحصة" : "⏹ End Class"}
+                  ⏹ {terms.endLiveSession}
                 </button>
               )}
+              {(() => {
+                const popoutUrl = resolveSafeHttpsEmbedUrl(
+                  activeJoinConfig.external_open_url ||
+                    activeJoinConfig.embed_config?.external_open_url ||
+                    activeJoinConfig.launch_url,
+                );
+                return popoutUrl ? (
+                  <a
+                    href={popoutUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 font-bold text-sky-200 hover:bg-sky-500/30"
+                  >
+                    {isAr ? "فتح القاعة في نافذة مستقلة ↗" : "Open Room in New Tab ↗"}
+                  </a>
+                ) : null;
+              })()}
               <button
                 type="button"
                 onClick={() => openAttachRecording(activeSession)}
@@ -609,7 +645,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
                   }`}
                 >
                   {active ? "✓ " : "○ "}
-                  {isAr ? c.ar : c.en}
+                  {c.key === "record_session" ? terms.recordLiveSession : isAr ? c.ar : c.en}
                 </button>
               );
             })}
@@ -618,42 +654,57 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
           {/* Embedded Player + Live Attendee Roster */}
           <div className="grid gap-4 p-4 lg:grid-cols-3">
             <div className="lg:col-span-2">
-              {activeJoinConfig.mode === "EMBED" ? (
-                <div className="aspect-video overflow-hidden rounded-xl border border-slate-800 bg-black">
-                  <iframe
-                    src={activeJoinConfig.launch_url}
-                    title={activeSession.title_en}
-                    allow={
-                      activeJoinConfig.embed_config?.iframe_allow ||
-                      "camera; microphone; display-capture; fullscreen; autoplay"
-                    }
-                    allowFullScreen
-                    className="h-full w-full border-0"
-                  />
-                </div>
-              ) : (
-                <div className="flex aspect-video flex-col items-center justify-center gap-4 rounded-xl border border-slate-800 bg-slate-900 p-8 text-center">
-                  <div className="text-5xl">🌐</div>
-                  <div className="text-sm font-bold">
-                    {isAr
-                      ? `مزود خارجي معتمد: ${activeJoinConfig.provider}`
-                      : `External Provider: ${activeJoinConfig.provider}`}
+              {(() => {
+                const safeEmbedSrc = resolveSafeHttpsEmbedUrl(
+                  activeJoinConfig.embed_url || activeJoinConfig.embed_config?.embed_url || activeJoinConfig.launch_url,
+                );
+                const safeExternalUrl = resolveSafeHttpsEmbedUrl(
+                  activeJoinConfig.external_open_url ||
+                    activeJoinConfig.embed_config?.external_open_url ||
+                    activeJoinConfig.launch_url,
+                );
+                if (activeJoinConfig.mode === "EMBED" && safeEmbedSrc) {
+                  return (
+                    <div className="aspect-video overflow-hidden rounded-xl border border-slate-800 bg-black">
+                      <iframe
+                        src={safeEmbedSrc}
+                        title={activeSession.title_en}
+                        allow={
+                          activeJoinConfig.embed_config?.iframe_allow ||
+                          "camera; microphone; fullscreen; display-capture; autoplay; clipboard-write"
+                        }
+                        allowFullScreen
+                        className="h-full w-full border-0"
+                      />
+                    </div>
+                  );
+                }
+                return (
+                  <div className="flex aspect-video flex-col items-center justify-center gap-4 rounded-xl border border-slate-800 bg-slate-900 p-8 text-center">
+                    <div className="text-5xl">🌐</div>
+                    <div className="text-sm font-bold">
+                      {isAr
+                        ? `مزود خارجي معتمد: ${activeJoinConfig.provider}`
+                        : `External Provider: ${activeJoinConfig.provider}`}
+                    </div>
+                    <p className="max-w-md text-xs text-slate-400">
+                      {isAr
+                        ? "اضغط لفتح القاعة المباشرة في نافذة آمنة بينما يتم تتبع الحضور من لوحة التحكم."
+                        : "Launch the verified HTTPS classroom link in a secure window while monitoring live attendance here."}
+                    </p>
+                    {safeExternalUrl && (
+                      <a
+                        href={safeExternalUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-500"
+                      >
+                        {isAr ? "فتح القاعة في نافذة مستقلة ↗" : "Open Room in New Tab ↗"}
+                      </a>
+                    )}
                   </div>
-                  <p className="max-w-md text-xs text-slate-400">
-                    {isAr
-                      ? "اضغط لفتح قاعة الاجتماعات الخارجية في نافذة آمنة بينما يتم تتبع الحضور من لوحة التحكم."
-                      : "Launch the verified HTTPS classroom link in a secure window while monitoring live attendance here."}
-                  </p>
-                  <a
-                    href={activeJoinConfig.launch_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-500"
-                  >
-                    {isAr ? "فتح قاعة الدرس المباشر ↗" : "Launch Live Classroom ↗"}
-                  </a>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Live Attendee Roster */}
@@ -1105,7 +1156,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
       <CrudModal
         open={Boolean(recModalSession)}
         isAr={isAr}
-        title={isAr ? "حفظ تسجيل الحصة في استوديو الفيديو والمقرر" : "Save Recording to Media Studio & Course"}
+        title={terms.saveRecordingTitle}
         onClose={() => setRecModalSession(null)}
         onSubmit={handleAttachRecording}
         busy={busy}

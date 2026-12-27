@@ -1820,20 +1820,35 @@ export default function ParentStudentPortal() {
                   {activeLiveModal.provider}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={handleLeaveLiveModal}
-                className="rounded-xl bg-rose-600 px-3.5 py-1.5 font-bold text-white hover:bg-rose-500"
-              >
-                {isAr ? "مغادرة الفصل وتسجيل الخروج" : "Leave Classroom"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeLiveModal.launch_url.startsWith("https://") && (
+                  <a
+                    href={activeLiveModal.launch_url.split("#")[0]}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-xl border border-sky-400/40 bg-sky-500/20 px-3.5 py-1.5 font-bold text-sky-200 hover:bg-sky-500/30"
+                  >
+                    {isAr ? "فتح القاعة في نافذة مستقلة ↗" : "Open Room in New Tab ↗"}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={handleLeaveLiveModal}
+                  className="rounded-xl bg-rose-600 px-3.5 py-1.5 font-bold text-white hover:bg-rose-500"
+                >
+                  {isAr ? "مغادرة القاعة وتسجيل الخروج" : "Leave Classroom"}
+                </button>
+              </div>
             </div>
             <div className="flex-1 bg-black">
-              {activeLiveModal.mode === "EMBED" ? (
+              {activeLiveModal.mode === "EMBED" && activeLiveModal.launch_url.startsWith("https://") ? (
                 <iframe
                   src={activeLiveModal.launch_url}
                   title={activeLiveModal.title_en}
-                  allow={activeLiveModal.iframe_allow || "camera; microphone; display-capture; fullscreen; autoplay"}
+                  allow={
+                    activeLiveModal.iframe_allow ||
+                    "camera; microphone; fullscreen; display-capture; autoplay; clipboard-write"
+                  }
                   allowFullScreen
                   className="h-full w-full border-0"
                 />
