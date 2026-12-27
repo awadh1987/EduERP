@@ -322,7 +322,24 @@ export default function SuperAdminDashboard({
                     </div>
                   </td>
                   <td className="px-5 py-3.5 font-mono text-xs">
-                    <div>{school.slug}.erpdomain.com</div>
+                    <a
+                      href={`https://${school.slug}.${process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online"}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-indigo-700 hover:underline"
+                    >
+                      {school.slug}.{process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online"}
+                    </a>
+                    <div className="mt-0.5 font-sans">
+                      <a
+                        href={`https://${school.slug}.${process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online"}/dashboard`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                      >
+                        {isAr ? "فتح لوحة المدرسة ↗" : "Open School Dashboard ↗"}
+                      </a>
+                    </div>
                     {school.custom_domain && (
                       <div className="font-semibold text-blue-800">{school.custom_domain}</div>
                     )}

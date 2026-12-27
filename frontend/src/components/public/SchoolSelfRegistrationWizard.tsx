@@ -597,12 +597,14 @@ export default function SchoolSelfRegistrationWizard() {
                         >
                           {isAr ? "فتح بوابة المدرسة" : "Launch School Portal"}
                         </a>
-                        <Link
-                          href="/dashboard"
+                        <a
+                          href={`${liveUrl}/dashboard`}
+                          target="_blank"
+                          rel="noreferrer"
                           className="rounded-full border border-slate-300 px-4 py-2 text-xs font-bold"
                         >
                           {isAr ? "لوحة الإدارة" : "Admin Dashboard"}
-                        </Link>
+                        </a>
                       </div>
                     </div>
                   )}

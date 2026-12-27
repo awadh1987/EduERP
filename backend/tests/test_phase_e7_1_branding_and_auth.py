@@ -521,6 +521,29 @@ class TestPasswordPolicyResetAndRateLimiting(unittest.TestCase):
         allowed_after, _ = limiter.check_and_record(key, now_ts=1950.0)
         self.assertTrue(allowed_after)
 
+    def test_subdomain_auth_tokens_and_handoff_exemptions(self) -> None:
+        from app.core.billing_gate import is_billing_gate_exempt_path
+        from app.core.security import create_access_token, create_refresh_token, decode_jwt_token
+
+        access_tok, _, _ = create_access_token(
+            tenant_id="tenant-alwaha-id",
+            user_id="user-1",
+            campus_ids=[],
+            roles=["SUPER_ADMIN"],
+            extra_claims={"tenant_slug": "alwaha"},
+        )
+        refresh_tok, _, _ = create_refresh_token(
+            tenant_id="tenant-alwaha-id",
+            user_id="user-1",
+            campus_ids=[],
+            roles=["SUPER_ADMIN"],
+            extra_claims={"tenant_slug": "alwaha"},
+        )
+        self.assertEqual(decode_jwt_token(access_tok, expected_type="access").get("tenant_slug"), "alwaha")
+        self.assertEqual(decode_jwt_token(refresh_tok, expected_type="refresh").get("tenant_slug"), "alwaha")
+        self.assertTrue(is_billing_gate_exempt_path("/api/v1/auth/discover-login", "POST"))
+        self.assertTrue(is_billing_gate_exempt_path("/api/v1/auth/handoff/exchange", "POST"))
+
 
 if __name__ == "__main__":
     unittest.main()

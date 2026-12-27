@@ -36,10 +36,14 @@ from app.core.security import (
     verify_password,
 )
 from app.core.tenancy import (
+    ControlSessionLocal,
     TenantContext,
+    decrypt_secret,
     get_tenant_db,
+    get_tenant_sessionmaker,
     redis_client,
     resolve_tenant,
+    settings,
 )
 from app.modules.auth.password_policy import (
     DEFAULT_THEME_PREFERENCE,
@@ -113,6 +117,19 @@ class ResetPasswordPayload(BaseModel):
     otp_code: str | None = Field(default=None, min_length=6, max_length=12)
     identifier: str | None = Field(default=None, min_length=3, max_length=255)
     new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class HandoffExchangeRequest(BaseModel):
+    handoff_token: str = Field(..., min_length=20, max_length=256)
+
+
+def _tenant_public_base_url(slug: str, custom_domain: str | None = None) -> str:
+    if custom_domain and custom_domain.strip():
+        return f"https://{custom_domain.strip().lower()}"
+    base = (settings.BASE_DOMAIN or "edu-ye.online").strip().lower().lstrip(".")
+    if base == "erpdomain.com":
+        base = "edu-ye.online"
+    return f"https://{slug.strip().lower()}.{base}"
 
 
 def _hash_reset_token(raw_token: str) -> str:
@@ -250,6 +267,7 @@ async def login(
         campus_ids=user.campus_ids,
         roles=user.roles,
         locale=user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug},
     )
     refresh_token, _refresh_jti, refresh_ttl = create_refresh_token(
         tenant_id=tenant.tenant_id,
@@ -257,6 +275,7 @@ async def login(
         campus_ids=user.campus_ids,
         roles=user.roles,
         locale=user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug},
     )
 
     _set_auth_cookies(
@@ -268,12 +287,314 @@ async def login(
         refresh_ttl=refresh_ttl,
     )
 
+    tenant_base = _tenant_public_base_url(tenant.slug, tenant.custom_domain)
     return {
         "token_type": "bearer",
         "access_token": access_token,
         "expires_in": access_ttl,
         "refresh_token": refresh_token,
         "refresh_expires_in": refresh_ttl,
+        "tenant_slug": tenant.slug,
+        "tenant_url": tenant_base,
+        "dashboard_url": f"{tenant_base}/dashboard",
+        "portal_url": f"{tenant_base}/portal",
+        "user": _serialize_user_summary(user),
+    }
+
+
+@auth_router.post("/discover-login")
+async def discover_and_login_from_root(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Root-domain tenant discovery login via global_user_directory with cross-subdomain handoff."""
+    identifier = payload.identifier.strip()
+    ident_lower = identifier.lower()
+    base_domain = (settings.BASE_DOMAIN or "edu-ye.online").strip().lower().lstrip(".")
+    if base_domain == "erpdomain.com":
+        base_domain = "edu-ye.online"
+
+    async with ControlSessionLocal() as ctrl_db:
+        # 1. Check Control Plane Platform Super Admins first
+        plat_user = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, email, password_hash, full_name, is_active
+                    FROM platform_users
+                    WHERE LOWER(email) = :ident
+                    LIMIT 1
+                    """
+                ),
+                {"ident": ident_lower},
+            )
+        ).mappings().first()
+
+        if plat_user and plat_user["is_active"] and verify_password(payload.password, plat_user["password_hash"]):
+            access_token, _jti, access_ttl = create_access_token(
+                tenant_id="platform",
+                user_id=plat_user["id"],
+                campus_ids=[],
+                roles=["PLATFORM_SUPER_ADMIN"],
+                locale="ar",
+                extra_claims={"scope": "platform", "is_platform_admin": True},
+            )
+            refresh_token, _rjti, refresh_ttl = create_refresh_token(
+                tenant_id="platform",
+                user_id=plat_user["id"],
+                campus_ids=[],
+                roles=["PLATFORM_SUPER_ADMIN"],
+                locale="ar",
+                extra_claims={"scope": "platform", "is_platform_admin": True},
+            )
+            _set_auth_cookies(
+                response,
+                request,
+                access_token=access_token,
+                access_ttl=access_ttl,
+                refresh_token=refresh_token,
+                refresh_ttl=refresh_ttl,
+            )
+            return {
+                "scope": "platform",
+                "redirect_url": f"https://{base_domain}/super-admin",
+                "user": {
+                    "user_id": plat_user["id"],
+                    "email": plat_user["email"],
+                    "full_name_en": plat_user["full_name"],
+                    "full_name_ar": plat_user["full_name"],
+                    "roles": ["PLATFORM_SUPER_ADMIN"],
+                },
+            }
+
+        # 2. Lookup tenant via global_user_directory
+        candidate_tenants = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT t.id::text AS id, t.slug, t.custom_domain, t.institution_type,
+                           t.institution_sector, t.status, t.db_host, t.db_port, t.db_name,
+                           t.db_user, t.db_password_encrypted,
+                           COALESCE(t.db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           t.default_locale, t.currency_code, t.enabled_modules,
+                           COALESCE(t.branding_config, '{}'::jsonb) AS branding_config,
+                           COALESCE(t.hide_platform_branding, FALSE) AS hide_platform_branding
+                    FROM global_user_directory g
+                    JOIN tenants t ON t.id = g.tenant_id
+                    WHERE LOWER(g.identifier) = :ident
+                      AND t.status = 'ACTIVE'
+                    LIMIT 5
+                    """
+                ),
+                {"ident": ident_lower},
+            )
+        ).mappings().all()
+
+        # 3. Fallback: extract candidate slug from email domain (e.g. user@alwaha.edu-ye.online)
+        if not candidate_tenants and "@" in ident_lower:
+            email_domain = ident_lower.rsplit("@", 1)[-1].strip()
+            inferred_slug: str | None = None
+            if email_domain.endswith(f".{base_domain}"):
+                sub = email_domain[: -(len(base_domain) + 1)]
+                if sub and "." not in sub:
+                    inferred_slug = sub
+            if inferred_slug:
+                row = (
+                    await ctrl_db.execute(
+                        text(
+                            """
+                            SELECT id::text AS id, slug, custom_domain, institution_type,
+                                   institution_sector, status, db_host, db_port, db_name,
+                                   db_user, db_password_encrypted,
+                                   COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                                   default_locale, currency_code, enabled_modules,
+                                   COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                                   COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                            FROM tenants
+                            WHERE LOWER(slug) = :slug AND status = 'ACTIVE'
+                            LIMIT 1
+                            """
+                        ),
+                        {"slug": inferred_slug},
+                    )
+                ).mappings().first()
+                if row:
+                    candidate_tenants = [row]
+
+    if not candidate_tenants:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials or school workspace not found.",
+        )
+
+    matched_tenant: TenantContext | None = None
+    matched_user: AuthenticatedUser | None = None
+
+    for row in candidate_tenants:
+        plain_pwd = decrypt_secret(row["db_password_encrypted"])
+        db_uri = (
+            f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
+            f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
+        )
+        t_ctx = TenantContext(
+            tenant_id=row["id"],
+            slug=row["slug"],
+            custom_domain=row["custom_domain"],
+            institution_type=row["institution_type"],
+            institution_sector=row["institution_sector"],
+            status=row["status"],
+            db_uri=db_uri,
+            db_ssl_mode=row["db_ssl_mode"],
+            default_locale=row["default_locale"],
+            currency_code=row["currency_code"],
+            enabled_modules=row["enabled_modules"] or {},
+            branding_config=row["branding_config"] or {},
+            hide_platform_branding=bool(row["hide_platform_branding"]),
+        )
+        maker = get_tenant_sessionmaker(t_ctx)
+        async with maker() as t_db:
+            u_row = (
+                await t_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, password_hash, is_active
+                        FROM users
+                        WHERE LOWER(username) = LOWER(:ident)
+                           OR LOWER(email) = LOWER(:ident)
+                           OR phone = :ident
+                        LIMIT 1
+                        """
+                    ),
+                    {"ident": identifier},
+                )
+            ).mappings().first()
+            if not u_row or not verify_password(payload.password, u_row["password_hash"]):
+                continue
+            if not u_row["is_active"]:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="User account is disabled. Contact school administration.",
+                )
+            user_ctx = await load_user_rbac_context(t_db, user_id=u_row["id"], tenant_id=t_ctx.tenant_id)
+            if user_ctx:
+                matched_tenant = t_ctx
+                matched_user = user_ctx
+                break
+
+    if not matched_tenant or not matched_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials.",
+        )
+
+    is_family = bool(matched_user.roles) and all(
+        r in {"PARENT", "STUDENT"} for r in matched_user.roles
+    )
+    target_path = "/portal" if is_family else "/dashboard"
+    tenant_base = _tenant_public_base_url(matched_tenant.slug)
+    handoff_token = secrets.token_urlsafe(32)
+
+    await redis_client.setex(
+        f"auth:handoff:{handoff_token}",
+        60,
+        json.dumps(
+            {
+                "tenant_id": matched_tenant.tenant_id,
+                "tenant_slug": matched_tenant.slug,
+                "user_id": matched_user.user_id,
+                "redirect_path": target_path,
+            }
+        ),
+    )
+
+    return {
+        "scope": "tenant",
+        "tenant_slug": matched_tenant.slug,
+        "tenant_url": tenant_base,
+        "dashboard_url": f"{tenant_base}/dashboard",
+        "portal_url": f"{tenant_base}/portal",
+        "handoff_token": handoff_token,
+        "handoff_url": f"{tenant_base}/login?handoff={handoff_token}&next={target_path}",
+        "user": _serialize_user_summary(matched_user),
+    }
+
+
+@auth_router.post("/handoff/exchange")
+async def exchange_subdomain_handoff(
+    payload: HandoffExchangeRequest,
+    request: Request,
+    response: Response,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Exchanges a single-use 60s handoff token on the target tenant subdomain for HttpOnly cookies."""
+    redis_key = f"auth:handoff:{payload.handoff_token.strip()}"
+    raw = await redis_client.get(redis_key)
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session handoff token is invalid or expired. Please sign in again.",
+        )
+    await redis_client.delete(redis_key)
+
+    try:
+        record = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid handoff payload.") from exc
+
+    if record.get("tenant_id") != tenant.tenant_id or record.get("tenant_slug") != tenant.slug:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Handoff token does not match this school subdomain.",
+        )
+
+    user = await load_user_rbac_context(db, user_id=str(record["user_id"]), tenant_id=tenant.tenant_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account unavailable.")
+
+    await db.execute(
+        text("UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
+        {"uid": user.user_id},
+    )
+
+    access_token, _access_jti, access_ttl = create_access_token(
+        tenant_id=tenant.tenant_id,
+        user_id=user.user_id,
+        campus_ids=user.campus_ids,
+        roles=user.roles,
+        locale=user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug},
+    )
+    refresh_token, _refresh_jti, refresh_ttl = create_refresh_token(
+        tenant_id=tenant.tenant_id,
+        user_id=user.user_id,
+        campus_ids=user.campus_ids,
+        roles=user.roles,
+        locale=user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug},
+    )
+    _set_auth_cookies(
+        response,
+        request,
+        access_token=access_token,
+        access_ttl=access_ttl,
+        refresh_token=refresh_token,
+        refresh_ttl=refresh_ttl,
+    )
+
+    redirect_path = str(record.get("redirect_path") or "/dashboard")
+    if not redirect_path.startswith("/") or redirect_path.startswith("//"):
+        redirect_path = "/dashboard"
+
+    return {
+        "token_type": "bearer",
+        "access_token": access_token,
+        "expires_in": access_ttl,
+        "refresh_token": refresh_token,
+        "refresh_expires_in": refresh_ttl,
+        "tenant_slug": tenant.slug,
+        "redirect_path": redirect_path,
         "user": _serialize_user_summary(user),
     }
 
@@ -337,6 +658,7 @@ async def refresh_access_token(
         campus_ids=user.campus_ids,
         roles=user.roles,
         locale=user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug},
     )
     new_refresh_token, _new_refresh_jti, refresh_ttl = create_refresh_token(
         tenant_id=tenant.tenant_id,
@@ -344,6 +666,7 @@ async def refresh_access_token(
         campus_ids=user.campus_ids,
         roles=user.roles,
         locale=user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug},
     )
 
     _set_auth_cookies(

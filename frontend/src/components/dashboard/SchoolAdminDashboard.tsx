@@ -2,8 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { clientApiFetch } from "@/lib/api";
+import { clientApiFetch, type SchoolLandingData } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
 import CommsWebhooksPanel from "./CommsWebhooksPanel";
 import MediaPipelinePanel from "./MediaPipelinePanel";
 import OnlineLearningDashboardPanel from "./OnlineLearningDashboardPanel";
@@ -123,7 +124,7 @@ const SHAREHOLDERS_SEED = [
   { partnerCode: "PRT-04", nameEn: "Ms. Huda Al-Sharif", nameAr: "أ. هدى الشريف", roleType: "CUSTODIAN_PARTNER", shares: 5, capitalYer: 4942250, pct: 12.5, glCode: "3100", status: "ACTIVE" },
   { partnerCode: "PRT-05", nameEn: "Dr. Nadia Al-Ghamdi", nameAr: "د. نادية الغامدي", roleType: "INVESTOR", shares: 4, capitalYer: 3953800, pct: 10.0, glCode: "3100", status: "ACTIVE" },
   { partnerCode: "PRT-06", nameEn: "Mr. Faisal Al-Harbi", nameAr: "أ. فيصل الحربي", roleType: "INVESTOR", shares: 4, capitalYer: 3953800, pct: 10.0, glCode: "3100", status: "ACTIVE" },
-  { partnerCode: "PRT-07", nameEn: "Al-Noor Endowment Fund", nameAr: "صندوق النور الوقفي", roleType: "INSTITUTIONAL", shares: 3, capitalYer: 2965350, pct: 7.5, glCode: "3100", status: "ACTIVE" },
+  { partnerCode: "PRT-07", nameEn: "Institutional Endowment Fund", nameAr: "صندوق الوقف التعليمي", roleType: "INSTITUTIONAL", shares: 3, capitalYer: 2965350, pct: 7.5, glCode: "3100", status: "ACTIVE" },
 ];
 
 const SEPARATED_GRADE_SECTIONS: Array<{
@@ -165,8 +166,40 @@ const SEPARATED_GRADE_SECTIONS: Array<{
   { seq: 23, stageCode: "POSTGRAD", gradeCode: "PG-PHD", nameEn: "Doctoral Program (PhD)", nameAr: "برنامج الدكتوراه", sectionCode: "PHD-A", genderScope: "MIXED" },
 ];
 
-export default function SchoolAdminDashboard() {
+interface SchoolAdminDashboardProps {
+  tenantSlug?: string;
+  initialLandingPage?: SchoolLandingData | null;
+  initialLandingMotion?: NextLandingMotionConfig | null;
+}
+
+function resolveDashboardSubdomainSlug(): string {
+  if (typeof window === "undefined") return "";
+  const host = window.location.hostname.toLowerCase();
+  const base = (process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online").toLowerCase();
+  if (host.endsWith(`.${base}`)) {
+    const sub = host.slice(0, -(base.length + 1));
+    if (sub && !sub.includes(".") && sub !== "www") {
+      return sub;
+    }
+  }
+  return "";
+}
+
+export default function SchoolAdminDashboard({
+  tenantSlug,
+  initialLandingPage,
+  initialLandingMotion,
+}: SchoolAdminDashboardProps = {}) {
   const { locale, dir, isAr, brand, toggleLocale, updateBrandTheme, updateBrandMeta } = useLocale();
+  const activeSlug = (
+    tenantSlug ||
+    (brand.slug && brand.slug !== "alnoor-academy" ? brand.slug : "") ||
+    resolveDashboardSubdomainSlug() ||
+    brand.slug ||
+    "school"
+  )
+    .trim()
+    .toLowerCase();
   const [activeModule, setActiveModule] = useState<AdminModuleKey>("finance");
   const [notice, setNotice] = useState<string | null>(null);
   const [billingStatus, setBillingStatus] = useState<NextSubscriptionStatus>("ACTIVE");
@@ -183,7 +216,7 @@ export default function SchoolAdminDashboard() {
     createSeedNextWorkflows(),
   );
   const [approvalInstances, setApprovalInstances] = useState<NextApprovalInstance[]>(() =>
-    createSeedNextInstances(brand.slug || "alnoor-academy"),
+    createSeedNextInstances(activeSlug),
   );
   const [approvalDelegations, setApprovalDelegations] = useState<NextApprovalDelegation[]>(() =>
     createSeedNextDelegations(),
@@ -214,13 +247,35 @@ export default function SchoolAdminDashboard() {
     hide_platform_branding: brand.hide_platform_branding,
   });
 
-  // CMS state
+  // CMS state hydrated from live tenant landing page
   const [cmsForm, setCmsForm] = useState({
-    hero_title_en: "Empowering Bilingual Excellence from K-12 to University",
-    hero_title_ar: "نصنع التميز التعليمي ثنائي اللغة من التمهيدي حتى الجامعة",
-    admissions_open: true,
-    contact_phone: "+967 1 445 890",
+    hero_title_en: initialLandingPage?.hero_title_en || brand.brand_name_en,
+    hero_title_ar: initialLandingPage?.hero_title_ar || brand.brand_name_ar,
+    admissions_open: initialLandingPage?.admissions_open ?? true,
+    contact_phone: initialLandingPage?.contact_json?.phone || "",
   });
+
+  useEffect(() => {
+    if (initialLandingPage) return;
+    let cancelled = false;
+    fetch("/api/v1/cms/landing-page", { cache: "no-store", credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: SchoolLandingData | null) => {
+        if (cancelled || !data) return;
+        setCmsForm({
+          hero_title_en: data.hero_title_en || brand.brand_name_en,
+          hero_title_ar: data.hero_title_ar || brand.brand_name_ar,
+          admissions_open: data.admissions_open ?? true,
+          contact_phone: data.contact_json?.phone || "",
+        });
+      })
+      .catch(() => {
+        // ignore network error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialLandingPage, brand.brand_name_en, brand.brand_name_ar]);
 
   // Media assets
   const [mediaAssets, setMediaAssets] = useState([
@@ -240,9 +295,9 @@ export default function SchoolAdminDashboard() {
   );
 
   // Per-school backups
-  const [backups, setBackups] = useState([
-    { id: "b-1", fileName: "alnoor-academy_2026-12-24_0200.dump.enc", sizeMb: 48.2, createdAt: "2026-12-24 02:00 UTC" },
-    { id: "b-2", fileName: "alnoor-academy_2026-12-23_0200.dump.enc", sizeMb: 47.9, createdAt: "2026-12-23 02:00 UTC" },
+  const [backups, setBackups] = useState(() => [
+    { id: "b-1", fileName: `${activeSlug}_2026-12-24_0200.dump.enc`, sizeMb: 48.2, createdAt: "2026-12-24 02:00 UTC" },
+    { id: "b-2", fileName: `${activeSlug}_2026-12-23_0200.dump.enc`, sizeMb: 47.9, createdAt: "2026-12-23 02:00 UTC" },
   ]);
 
   // Phase 8: Budget vs. Actual & Equity live state (with seed fallback)
@@ -953,7 +1008,11 @@ export default function SchoolAdminDashboard() {
                 </form>
               </section>
 
-              <PhaseE91LandingMotionStudio scope="tenant" tenantSlug={brand.slug} />
+              <PhaseE91LandingMotionStudio
+                scope="tenant"
+                tenantSlug={activeSlug}
+                initialConfig={initialLandingMotion ?? undefined}
+              />
             </div>
           )}
 
@@ -1459,7 +1518,7 @@ export default function SchoolAdminDashboard() {
 
           {activeModule === "approvals" && (
             <NextApprovalsInboxPanel
-              tenantSlug={brand.slug || "alnoor-academy"}
+              tenantSlug={activeSlug}
               instances={approvalInstances}
               onInstancesChange={setApprovalInstances}
               workflows={approvalWorkflows}

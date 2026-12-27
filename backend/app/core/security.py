@@ -262,6 +262,7 @@ def create_refresh_token(
     campus_ids: list[str],
     roles: list[str],
     locale: str = "ar",
+    extra_claims: dict[str, Any] | None = None,
 ) -> tuple[str, str, int]:
     """Issues a long-lived JWT refresh token bound to tenant_id and user_id."""
     now = datetime.now(timezone.utc)
@@ -281,6 +282,8 @@ def create_refresh_token(
         "iat": int(now.timestamp()),
         "exp": int((now + expires_delta).timestamp()),
     }
+    if extra_claims:
+        payload.update(extra_claims)
     encoded = jwt.encode(payload, _RUNTIME_JWT_SECRET, algorithm=JWT_ALGORITHM)
     return encoded, jti, int(expires_delta.total_seconds())
 

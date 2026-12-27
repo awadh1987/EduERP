@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
@@ -10,22 +10,96 @@ import {
   NextThemeSwitcher,
 } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 
+function isRootPlatformHostname(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  const base = (process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online").toLowerCase();
+  return host === base || host === `www.${base}`;
+}
+
 export default function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { locale, dir, isAr, brand, toggleLocale } = useLocale();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [handoffPending, setHandoffPending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [resetRequested, setResetRequested] = useState(false);
+
+  // Handle cross-subdomain session handoff (?handoff=<token>&next=/dashboard)
+  useEffect(() => {
+    const handoffToken = searchParams.get("handoff");
+    if (!handoffToken || isRootPlatformHostname()) return;
+    let cancelled = false;
+    setHandoffPending(true);
+    setErrorMsg(null);
+    clientApiFetch<{ redirect_path?: string }>("/api/v1/auth/handoff/exchange", {
+      method: "POST",
+      locale,
+      body: JSON.stringify({ handoff_token: handoffToken }),
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const nextParam = searchParams.get("next");
+        const safeNext =
+          nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
+            ? nextParam
+            : res.redirect_path || "/dashboard";
+        router.replace(safeNext);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setHandoffPending(false);
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? "انتهت صلاحية رمز التحويل. يرجى تسجيل الدخول مرة أخرى."
+              : "Session handoff expired. Please sign in again.",
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, locale, router, isAr]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
     setSubmitting(true);
     try {
+      if (isRootPlatformHostname()) {
+        const discovery = await clientApiFetch<{
+          scope: "platform" | "tenant";
+          redirect_url?: string;
+          handoff_url?: string;
+          dashboard_url?: string;
+        }>("/api/v1/auth/discover-login", {
+          method: "POST",
+          locale,
+          body: JSON.stringify({ identifier: identifier.trim(), password }),
+        });
+
+        if (discovery.scope === "platform" && discovery.redirect_url) {
+          window.location.assign(discovery.redirect_url);
+          return;
+        }
+        if (discovery.handoff_url) {
+          window.location.assign(discovery.handoff_url);
+          return;
+        }
+        if (discovery.dashboard_url) {
+          window.location.assign(discovery.dashboard_url);
+          return;
+        }
+      }
+
       const data = await clientApiFetch<{
         access_token: string;
+        dashboard_url?: string;
+        portal_url?: string;
         user: { roles: string[] };
       }>("/api/v1/auth/login", {
         method: "POST",
@@ -34,8 +108,9 @@ export default function LoginForm() {
       });
 
       const roles = data.user?.roles ?? [];
-      const isFamily = roles.every((r) => r === "PARENT" || r === "STUDENT");
-      router.push(isFamily ? "/portal" : "/dashboard");
+      const isFamily = roles.length > 0 && roles.every((r) => r === "PARENT" || r === "STUDENT");
+      const targetPath = isFamily ? "/portal" : "/dashboard";
+      router.push(targetPath);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Invalid credentials.");
     } finally {
@@ -126,7 +201,7 @@ export default function LoginForm() {
                 dir="ltr"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="principal@alnoor.edu.ye"
+                placeholder="principal@school.edu-ye.online"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -148,16 +223,20 @@ export default function LoginForm() {
               type="submit"
               variant="primary"
               pill
-              disabled={submitting}
+              disabled={submitting || handoffPending}
               className="w-full py-2.5 text-sm"
             >
-              {submitting
+              {handoffPending
                 ? isAr
-                  ? "جارٍ التحقق..."
-                  : "Signing in..."
-                : isAr
-                  ? "دخول"
-                  : "Sign In"}
+                  ? "جارٍ نقلك إلى لوحة مدرستك..."
+                  : "Opening your school workspace..."
+                : submitting
+                  ? isAr
+                    ? "جارٍ التحقق..."
+                    : "Signing in..."
+                  : isAr
+                    ? "دخول"
+                    : "Sign In"}
             </NextActionButton>
 
             <div className="flex items-center justify-between pt-2 text-xs">

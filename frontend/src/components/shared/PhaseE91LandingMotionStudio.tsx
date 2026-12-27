@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useLocale } from "@/lib/i18n";
 import {
   buildDefaultNextPlatformDeck,
@@ -29,13 +29,39 @@ interface PhaseE91StudioProps {
   initialConfig?: NextLandingMotionConfig;
 }
 
+function resolveClientSubdomainSlug(): string {
+  if (typeof window === "undefined") return "";
+  const host = window.location.hostname.toLowerCase();
+  const base = (process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online").toLowerCase();
+  if (host.endsWith(`.${base}`)) {
+    const sub = host.slice(0, -(base.length + 1));
+    if (sub && !sub.includes(".") && sub !== "www") {
+      return sub;
+    }
+  }
+  return "";
+}
+
 export default function PhaseE91LandingMotionStudio({
   scope,
-  tenantSlug = "future-academy-ye",
+  tenantSlug,
   initialConfig,
 }: PhaseE91StudioProps) {
   const { isAr, locale, brand } = useLocale();
   const { runWithOverlay } = useNextThemeEngine();
+
+  const effectiveSlug =
+    scope === "platform"
+      ? "platform"
+      : (
+          tenantSlug ||
+          (brand.slug && brand.slug !== "alnoor-academy" ? brand.slug : "") ||
+          resolveClientSubdomainSlug() ||
+          brand.slug ||
+          ""
+        )
+          .trim()
+          .toLowerCase();
 
   const [draft, setDraft] = useState<NextLandingMotionConfig>(
     () =>
@@ -43,7 +69,7 @@ export default function PhaseE91LandingMotionStudio({
       (scope === "platform"
         ? buildDefaultNextPlatformDeck()
         : buildDefaultNextTenantDeck(
-            tenantSlug,
+            effectiveSlug || "school",
             brand.brand_name_en,
             brand.brand_name_ar,
           )),
@@ -53,12 +79,40 @@ export default function PhaseE91LandingMotionStudio({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Hydrate live landing motion deck from the active tenant/platform backend API
+  useEffect(() => {
+    if (initialConfig) {
+      setDraft(initialConfig);
+      return;
+    }
+    let cancelled = false;
+    const endpoint =
+      scope === "platform"
+        ? "/api/v1/platform/landing-motion"
+        : "/api/v1/public/cms/landing-motion";
+    fetch(endpoint, { cache: "no-store", credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const liveCfg = data?.landing_motion_config as NextLandingMotionConfig | undefined;
+        if (liveCfg?.slides?.length) {
+          setDraft(liveCfg);
+        }
+      })
+      .catch(() => {
+        // Keep current draft on transient network error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, effectiveSlug, initialConfig]);
+
   const safeIdx = Math.max(0, Math.min(selectedIdx, draft.slides.length - 1));
   const activeSlide = draft.slides[safeIdx];
   const mediaPrefix =
     scope === "platform"
       ? "/media/platform/landing/"
-      : `/media/${tenantSlug.toLowerCase()}/landing/`;
+      : `/media/${effectiveSlug}/landing/`;
 
   function updateSlide(idx: number, patch: Partial<NextLandingSlideItem>) {
     setErrorMsg(null);
@@ -84,6 +138,7 @@ export default function PhaseE91LandingMotionStudio({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || !activeSlide) return;
+    setErrorMsg(null);
     try {
       const res =
         scope === "platform"
@@ -91,18 +146,14 @@ export default function PhaseE91LandingMotionStudio({
           : await uploadTenantLandingMediaApi(file);
       updateSlide(safeIdx, { media_url: res.public_url, media_type: res.media_type });
       setNotice(`Uploaded confined asset: ${res.public_url}`);
-    } catch {
-      const ext = file.name.toLowerCase().endsWith(".mp4")
-        ? ".mp4"
-        : file.name.toLowerCase().endsWith(".webm")
-          ? ".webm"
-          : ".jpg";
-      const staged = `${mediaPrefix}slide-${Date.now().toString(36)}${ext}`;
-      updateSlide(safeIdx, {
-        media_url: staged,
-        media_type: ext === ".mp4" || ext === ".webm" ? "VIDEO_LOOP" : "PANORAMA_IMAGE",
-      });
-      setNotice(`Staged confined path: ${staged}`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? "فشل رفع الوسائط إلى المسار المعزول. تأكد من تسجيل الدخول بصلاحية CMS."
+            : "Failed to upload media asset. Ensure you are signed in with CMS permissions.",
+      );
     }
   }
 
@@ -113,7 +164,7 @@ export default function PhaseE91LandingMotionStudio({
         setErrorMsg(`Unsafe cta_href blocked on slide "${slide.title_en}".`);
         return;
       }
-      if (!isConfinedNextLandingMediaUrl(slide.media_url, scope, tenantSlug)) {
+      if (!isConfinedNextLandingMediaUrl(slide.media_url, scope, effectiveSlug)) {
         setErrorMsg(`Media URL must stay strictly inside ${mediaPrefix}.`);
         return;
       }
@@ -128,14 +179,20 @@ export default function PhaseE91LandingMotionStudio({
           } else {
             await patchTenantLandingMotionApi(draft, idempotencyKey);
           }
-        } catch {
-          // Local preview fallback when backend container is offline
+          setNotice(
+            isAr
+              ? "تم حفظ ونشر إعدادات الشرائح والحركة البانورامية بنجاح."
+              : "Saved and published landing slide deck & panoramic motion config.",
+          );
+        } catch (err) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : isAr
+                ? "فشل حفظ إعدادات الشرائح. تأكد من تسجيل الدخول بصلاحية admin.cms.write."
+                : "Failed to publish slide deck. Ensure you are signed in with admin.cms.write permission.",
+          );
         }
-        setNotice(
-          isAr
-            ? "تم حفظ ونشر إعدادات الشرائح والحركة البانورامية بنجاح."
-            : "Saved and published landing slide deck & panoramic motion config.",
-        );
       },
       {
         messageEn: "Publishing panoramic landing deck...",

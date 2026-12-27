@@ -132,7 +132,14 @@ export default function TenantBillingInfraHub({
   onSubscriptionStatusChange: (next: NextSubscriptionStatus) => void;
 }) {
   const { locale, isAr, brand } = useLocale();
-  const slug = brand.slug || "alnoor-academy";
+  const slug =
+    (brand.slug && brand.slug !== "alnoor-academy" ? brand.slug : "") ||
+    (typeof window !== "undefined" &&
+    window.location.hostname.toLowerCase().endsWith(`.${NEXT_PLATFORM_BASE_DOMAIN}`)
+      ? window.location.hostname.toLowerCase().slice(0, -(NEXT_PLATFORM_BASE_DOMAIN.length + 1))
+      : "") ||
+    brand.slug ||
+    "school";
   const fallbackUrl = `https://${slug}.${NEXT_PLATFORM_BASE_DOMAIN}`;
   const [tab, setTab] = useState<"subscription" | "custom_domain" | "gateways" | "external_db">("subscription");
   const [notice, setNotice] = useState<string | null>(null);
