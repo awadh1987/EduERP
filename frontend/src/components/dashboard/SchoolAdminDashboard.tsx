@@ -17,6 +17,9 @@ import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedger
 import FinanceTreasuryClosingHub from "@/components/dashboard/FinanceTreasuryClosingHub";
 import FinancePayablesHub from "@/components/dashboard/FinancePayablesHub";
 import FinanceAssetsCostCentersHub from "@/components/dashboard/FinanceAssetsCostCentersHub";
+import DocumentVaultPanel, {
+  TenantTemplatePacksCard,
+} from "@/components/dashboard/DocumentVaultPanel";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -111,7 +114,7 @@ const MODULE_NAV: Array<{
   { id: "billing_infra", group: "platform", label_en: "Billing & Infrastructure", label_ar: "الفوترة والبنية التحتية" },
   { id: "branding", group: "platform", label_en: "Branding & Colors", label_ar: "الهوية والألوان" },
   { id: "cms", group: "platform", label_en: "Website CMS & Motion Studio", label_ar: "إدارة الموقع" },
-  { id: "media", group: "platform", label_en: "Media Manager", label_ar: "مدير الوسائط" },
+  { id: "media", group: "platform", label_en: "Media & Document Vault", label_ar: "مدير الوسائط والوثائق" },
   { id: "templates", group: "platform", label_en: "Notification Templates", label_ar: "قوالب الإشعارات" },
   { id: "backups", group: "platform", label_en: "School Backups", label_ar: "النسخ الاحتياطي" },
 ];
@@ -239,9 +242,7 @@ export default function SchoolAdminDashboard({
     contact_email: effectiveLanding?.contact_json?.email || "",
   });
 
-  // 7. Media manager state
-  const [mediaAssets, setMediaAssets] = useState<Array<Record<string, unknown>>>([]);
-  const [mediaSearch, setMediaSearch] = useState("");
+  // 7. Media & Document Vault state is encapsulated in DocumentVaultPanel
 
   // 8. Notification Templates & Outbox CRUD state
   const [templates, setTemplates] = useState<Array<Record<string, unknown>>>([]);
@@ -353,10 +354,6 @@ export default function SchoolAdminDashboard({
           });
         })
         .catch(() => {});
-    } else if (activeModule === "media") {
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/cms/media", { locale })
-        .then((rows) => setMediaAssets(Array.isArray(rows) ? rows : []))
-        .catch((err: unknown) => setErrorMsg(err instanceof Error ? err.message : "Failed to load media assets."));
     } else if (activeModule === "templates") {
       Promise.all([
         clientApiFetch<Array<Record<string, unknown>>>("/api/v1/communications/templates", { locale }).catch(() => []),
@@ -767,21 +764,6 @@ export default function SchoolAdminDashboard({
     }
   }
 
-  async function handleUploadMedia(file: File | null) {
-    if (!file) return;
-    setNotice(null);
-    setErrorMsg(null);
-    const fd = new FormData();
-    fd.append("file", file);
-    try {
-      await clientApiFetch("/api/v1/cms/media/upload?folder=cms", { method: "POST", locale, body: fd });
-      setNotice(isAr ? "تم رفع الملف إلى مكتبة الوسائط." : "Media asset uploaded.");
-      await loadActiveModuleData();
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Media upload failed.");
-    }
-  }
-
   async function handleSaveTemplate() {
     setModalBusy(true);
     setModalErr(null);
@@ -830,11 +812,6 @@ export default function SchoolAdminDashboard({
     const q = shSearch.trim().toLowerCase();
     return shareholders.filter((s) => !q || JSON.stringify(s).toLowerCase().includes(q));
   }, [shareholders, shSearch]);
-
-  const filteredMedia = useMemo(() => {
-    const q = mediaSearch.trim().toLowerCase();
-    return mediaAssets.filter((m) => !q || String(m.original_filename || "").toLowerCase().includes(q));
-  }, [mediaAssets, mediaSearch]);
 
   const filteredTemplates = useMemo(() => {
     const q = tplSearch.trim().toLowerCase();
@@ -1543,6 +1520,9 @@ export default function SchoolAdminDashboard({
                   {isAr ? "حفظ إعدادات الطباعة والوثائق" : "Save Document & Print Branding"}
                 </button>
               </form>
+
+              {/* Global Platform Template Packs — One-Click Apply inside Tenant Settings */}
+              <TenantTemplatePacksCard />
             </div>
           )}
 
@@ -1571,38 +1551,9 @@ export default function SchoolAdminDashboard({
             </div>
           )}
 
-          {/* 25. Media Manager CRUD */}
+          {/* 25. Media & Document Vault (Phase C DMS) */}
           {activeModule === "media" && (
-            <div className="space-y-4 text-xs">
-              <CrudToolbar isAr={isAr} title={isAr ? "مكتبة وسائط المدرسة" : "Tenant Media Library"} totalCount={filteredMedia.length} search={mediaSearch} onSearchChange={setMediaSearch} onRefresh={loadActiveModuleData} />
-              <label className="block cursor-pointer rounded-xl border-2 border-dashed border-slate-300 bg-white p-6 text-center dark:border-white/15 dark:bg-slate-900">
-                <div className="font-bold">{isAr ? "اضغط لرفع ملف جديد (PNG/JPG/WebP/SVG/PDF ≤ 10MB)" : "Click to upload media file (PNG/JPG/WebP/SVG/PDF ≤ 10MB)"}</div>
-                <input type="file" onChange={(e) => void handleUploadMedia(e.target.files?.[0] || null)} className="hidden" />
-              </label>
-              {filteredMedia.length === 0 ? (
-                <CrudEmptyState isAr={isAr} titleAr="مكتبة الوسائط فارغة" titleEn="Media library is empty" />
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredMedia.map((m) => (
-                    <div key={String(m.id)} className="flex items-center justify-between rounded-xl border bg-white p-3 dark:border-white/10 dark:bg-slate-900">
-                      <div className="min-w-0">
-                        <div className="truncate font-bold">{String(m.original_filename)}</div>
-                        <a href={String(m.public_url)} target="_blank" rel="noreferrer" className="block truncate font-mono text-[11px] text-indigo-600 hover:underline">
-                          {String(m.public_url)}
-                        </a>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setDeletingItem({ url: `/api/v1/cms/media/${String(m.id)}`, label: String(m.original_filename) })}
-                        className="ms-2 shrink-0 rounded border border-rose-200 px-2 py-1 font-semibold text-rose-700 hover:bg-rose-50"
-                      >
-                        {isAr ? "حذف" : "Delete"}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <DocumentVaultPanel activeCampusId={activeCampusId} activeYearId={activeYearId} />
           )}
 
           {/* 26. Notification Templates & Outbox CRUD */}

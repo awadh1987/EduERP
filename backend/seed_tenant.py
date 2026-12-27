@@ -318,6 +318,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "academics.*",
             "attendance.*",
             "behavior.*",
+            "documents.*",
             "hr.attendance.read",
             "finance.approvals.*",
             "approvals.*",
@@ -327,7 +328,15 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
     "REGISTRAR": (
         "Admissions & Registrar",
         "مسؤول القبول والتسجيل",
-        ["sis.admissions.*", "sis.students.*", "sis.enrollments.*", "sis.transfers.*", "approvals.read", "approvals.decide"],
+        [
+            "sis.admissions.*",
+            "sis.students.*",
+            "sis.enrollments.*",
+            "sis.transfers.*",
+            "documents.*",
+            "approvals.read",
+            "approvals.decide",
+        ],
     ),
     "FINANCE_MANAGER": (
         "Finance Manager",
@@ -360,7 +369,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
     "HR_MANAGER": (
         "HR & Payroll Manager",
         "مدير الموارد البشرية والرواتب",
-        ["hr.staff.*", "hr.leaves.*", "hr.attendance.*", "hr.payroll.*", "approvals.read", "approvals.decide"],
+        ["hr.staff.*", "hr.leaves.*", "hr.attendance.*", "hr.payroll.*", "documents.*", "approvals.read", "approvals.decide"],
     ),
     "TEACHER": (
         "Teacher / Lecturer",
@@ -380,14 +389,39 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
     "PARENT": (
         "Parent / Guardian",
         "ولي الأمر",
-        ["portal.children.read", "portal.invoices.read", "portal.receipts.upload", "portal.messages.*"],
+        [
+            "portal.children.read",
+            "portal.invoices.read",
+            "portal.receipts.upload",
+            "portal.documents.read",
+            "portal.documents.upload",
+            "portal.messages.*",
+        ],
     ),
     "STUDENT": (
         "Student",
         "طالب",
-        ["portal.self.read", "lms.assignments.submit", "lms.quizzes.attempt"],
+        [
+            "portal.self.read",
+            "portal.documents.read",
+            "portal.documents.upload",
+            "lms.assignments.submit",
+            "lms.quizzes.attempt",
+        ],
     ),
 }
+
+DEFAULT_DOCUMENT_CHECKLISTS: list[tuple[str, str, str, str, bool]] = [
+    ("STUDENT", "BIRTH_CERT", "Birth Certificate", "شهادة الميلاد", True),
+    ("STUDENT", "ID_PASSPORT", "Student National ID / Passport", "الهوية الوطنية أو جواز السفر للطالب", True),
+    ("STUDENT", "OTHER", "Personal Passport Photo", "صورة شخصية حديثة", True),
+    ("STUDENT", "MEDICAL", "Medical Fitness & Vaccination Record", "البطاقة الصحية وسجل التطعيم", False),
+    ("ADMISSION", "BIRTH_CERT", "Applicant Birth Certificate", "شهادة ميلاد المتقدم", True),
+    ("ADMISSION", "TRANSCRIPT", "Previous School Transcript / Transfer", "الشهادة المدرسية السابقة / وثيقة الانتقال", True),
+    ("STAFF", "ID_PASSPORT", "National ID / Passport Copy", "صورة البطاقة الشخصية / جواز السفر", True),
+    ("STAFF", "CERTIFICATE", "Academic Degree & Qualification", "المؤهل العلمي والشهادات الأكاديمية", True),
+    ("STAFF", "CONTRACT", "Signed Employment Contract", "عقد العمل الموقع", True),
+]
 
 
 async def seed_tenant_database(
@@ -830,6 +864,40 @@ async def seed_tenant_database(
             institution_sector=institution_sector,
             campus_id=str(campus_id),
         )
+
+        # Seed default required-document checklists (Phase C: Migration 0022)
+        has_checklists_tbl = (
+            await conn.execute(
+                text("SELECT to_regclass('public.document_requirement_checklists')")
+            )
+        ).scalar_one_or_none()
+        if has_checklists_tbl:
+            for target_role, cat, t_en, t_ar, is_mandatory in DEFAULT_DOCUMENT_CHECKLISTS:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO document_requirement_checklists (
+                            target_role, stage_or_grade_id, category, title_en, title_ar, is_mandatory, is_active
+                        )
+                        SELECT CAST(:role AS varchar(20)), NULL, CAST(:cat AS varchar(30)),
+                               CAST(:ten AS varchar(200)), CAST(:tar AS varchar(200)), :mand, TRUE
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM document_requirement_checklists existing
+                            WHERE existing.target_role = CAST(:role AS varchar(20))
+                              AND existing.stage_or_grade_id IS NULL
+                              AND existing.category = CAST(:cat AS varchar(30))
+                              AND existing.title_en = CAST(:ten AS varchar(200))
+                        )
+                        """
+                    ),
+                    {
+                        "role": target_role,
+                        "cat": cat,
+                        "ten": t_en,
+                        "tar": t_ar,
+                        "mand": is_mandatory,
+                    },
+                )
 
         # Seed default bilingual Panoramic Motion & PowerPoint Slide Deck (Phase E9.1)
         if tenant_slug:

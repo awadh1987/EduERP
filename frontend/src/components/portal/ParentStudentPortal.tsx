@@ -7,6 +7,7 @@ import { useLocale } from "@/lib/i18n";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
+import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
 
 interface PortalChild {
   id: string;
@@ -141,7 +142,7 @@ export default function ParentStudentPortal() {
   const [data, setData] = useState<PortalOverviewData | null>(null);
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [portalTab, setPortalTab] = useState<
-    "overview" | "timetable" | "grades" | "fees" | "lms" | "teacher" | "messages"
+    "overview" | "timetable" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
   >("overview");
 
   // Bank transfer receipt form
@@ -472,6 +473,7 @@ export default function ParentStudentPortal() {
                   ["timetable", "Timetable", "الجدول الدراسي"],
                   ["grades", "Grades & Exams", "الدرجات والاختبارات"],
                   ["fees", "Fees & Receipts", "الرسوم والإيصالات"],
+                  ["documents", "My Documents & Downloads", "الوثائق والملفات"],
                   ["lms", "LMS & Live Classes", "الدروس والفصول المباشرة"],
                   ...(data?.teacher_profile ? ([["teacher", "Teacher Payslips & Payout", "رواتب المعلم"]] as const) : []),
                   ["messages", "Messages", "المحادثات والتنبيهات"],
@@ -939,6 +941,10 @@ export default function ParentStudentPortal() {
                   </NextActionButton>
                 </div>
               </div>
+            )}
+
+            {portalTab === "documents" && (
+              <PortalDocumentsTab activeChildId={activeChild?.id} />
             )}
 
             {portalTab === "messages" && (

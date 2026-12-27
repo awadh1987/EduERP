@@ -12,6 +12,7 @@ import {
   downloadBulkBinary,
   useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
+import { ContextualMiniVault } from "@/components/dashboard/DocumentVaultPanel";
 
 export {
   LiveCampusLifeModulePanel,
@@ -84,6 +85,7 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
   const [busy, setBusy] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState<Record<string, unknown> | null>(null);
+  const [vaultStudent, setVaultStudent] = useState<Record<string, unknown> | null>(null);
 
   const [form, setForm] = useState({
     full_name_en: "",
@@ -542,6 +544,9 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
                       <button type="button" onClick={() => openEdit(s)} className="rounded border px-2.5 py-1 font-semibold hover:bg-slate-50">
                         {isAr ? "تعديل" : "Edit"}
                       </button>
+                      <button type="button" onClick={() => setVaultStudent(s)} className="rounded border border-emerald-200 px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-50">
+                        {isAr ? "ملفات الطالب" : "Docs Vault"}
+                      </button>
                       <a href={`/api/v1/sis/students/${String(s.id)}/id-card-pdf?locale=${locale}`} target="_blank" rel="noreferrer" className="rounded border border-indigo-200 px-2.5 py-1 font-semibold text-indigo-700 hover:bg-indigo-50">
                         {isAr ? "بطاقة الطالب" : "ID Card"}
                       </a>
@@ -653,6 +658,37 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
           </select>
         </div>
       </CrudModal>
+
+      {vaultStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900">
+            <div className="mb-3 flex items-center justify-between border-b pb-3 dark:border-white/10">
+              <div>
+                <h3 className="text-sm font-extrabold">
+                  {isAr ? "خزنة وثائق ملف الطالب:" : "Student Dossier Document Vault:"}{" "}
+                  {String(isAr ? vaultStudent.full_name_ar : vaultStudent.full_name_en)}
+                </h3>
+                <div className="font-mono text-[11px] text-slate-500">
+                  {String(vaultStudent.admission_no || "")}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVaultStudent(null)}
+                className="rounded-lg border px-3 py-1.5 text-xs font-semibold"
+              >
+                {isAr ? "إغلاق" : "Close"}
+              </button>
+            </div>
+            <ContextualMiniVault
+              ownerType="STUDENT"
+              ownerId={String(vaultStudent.id)}
+              ownerName={String(isAr ? vaultStudent.full_name_ar : vaultStudent.full_name_en)}
+              campusId={campusId}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2305,6 +2341,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
   const [payrollMonth, setPayrollMonth] = useState(`${new Date().toISOString().slice(0, 7)}-01`);
 
   const [deleting, setDeleting] = useState<{ url: string; label: string; actionType?: "delete" | "deactivate" } | null>(null);
+  const [vaultStaff, setVaultStaff] = useState<Record<string, unknown> | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -2766,6 +2803,9 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                           <button type="button" onClick={() => openEditStaff(st)} className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
                             {isAr ? "تعديل العقد والراتب" : "Edit / Amend"}
                           </button>
+                          <button type="button" onClick={() => setVaultStaff(st)} className="rounded-lg border border-emerald-200 px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-50">
+                            {isAr ? "ملفات الموظف" : "Docs Vault"}
+                          </button>
                           {st.is_active !== false && (
                             <button
                               type="button"
@@ -3011,6 +3051,37 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       </CrudModal>
 
       <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} actionType={deleting?.actionType || "delete"} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
+
+      {vaultStaff && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900">
+            <div className="mb-3 flex items-center justify-between border-b pb-3 dark:border-white/10">
+              <div>
+                <h3 className="text-sm font-extrabold">
+                  {isAr ? "خزنة وثائق ملف الموظف:" : "Staff Dossier Document Vault:"}{" "}
+                  {String(isAr ? vaultStaff.full_name_ar : vaultStaff.full_name_en)}
+                </h3>
+                <div className="font-mono text-[11px] text-slate-500">
+                  {String(vaultStaff.employee_code || "")}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVaultStaff(null)}
+                className="rounded-lg border px-3 py-1.5 text-xs font-semibold"
+              >
+                {isAr ? "إغلاق" : "Close"}
+              </button>
+            </div>
+            <ContextualMiniVault
+              ownerType="STAFF"
+              ownerId={String(vaultStaff.id)}
+              ownerName={String(isAr ? vaultStaff.full_name_ar : vaultStaff.full_name_en)}
+              campusId={campusId}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
