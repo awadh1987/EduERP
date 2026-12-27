@@ -98,6 +98,8 @@ const FALLBACK_MODULES: BulkModuleMeta[] = [
   { module_key: "fee_structures", title_en: "Fee Structures", title_ar: "هياكل الرسوم والتسعير", category_en: "Tuition", category_ar: "الرسوم الدراسية", supports_zip_media: false, columns: [] },
   { module_key: "student_tuition_assignments", title_en: "Student Tuition Assignments", title_ar: "تخصيص الرسوم والأقساط للطلاب", category_en: "Tuition", category_ar: "الرسوم الدراسية", supports_zip_media: false, columns: [] },
   { module_key: "vendors", title_en: "Vendors & Suppliers", title_ar: "الموردون والذمم الدائنة", category_en: "Procurement", category_ar: "المشتريات", supports_zip_media: false, columns: [] },
+  { module_key: "budget_lines", title_en: "Annual Budget Lines (12-Month)", title_ar: "بنود الموازنة السنوية (12 شهراً)", category_en: "Finance", category_ar: "المالية والموازنة", supports_zip_media: false, columns: [] },
+  { module_key: "fixed_assets", title_en: "Fixed Assets Register", title_ar: "سجل الأصول الثابتة", category_en: "Finance", category_ar: "المالية والأصول", supports_zip_media: false, columns: [] },
   { module_key: "library_books", title_en: "Library Books", title_ar: "كتب وفهرس المكتبة", category_en: "Library", category_ar: "المكتبة", supports_zip_media: false, columns: [] },
   { module_key: "inventory_items", title_en: "Inventory Items", title_ar: "المخزون والمستودعات", category_en: "Operations", category_ar: "المستودعات", supports_zip_media: false, columns: [] },
 ];

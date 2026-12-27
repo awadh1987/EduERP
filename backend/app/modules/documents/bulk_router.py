@@ -1254,6 +1254,8 @@ async def scoped_bulk_export(
             "fee_structures",
             "student_tuition_assignments",
             "vendors",
+            "budget_lines",
+            "fixed_assets",
         },
         record_verification=True,
         created_by=user.user_id,

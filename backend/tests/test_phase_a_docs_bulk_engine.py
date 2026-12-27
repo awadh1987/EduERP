@@ -316,6 +316,8 @@ class TestPhaseADocsAndBulkIntegration(unittest.IsolatedAsyncioTestCase):
             "vendors",
             "library_books",
             "inventory_items",
+            "budget_lines",
+            "fixed_assets",
         }
         self.assertEqual(keys, expected_13)
 

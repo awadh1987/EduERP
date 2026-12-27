@@ -9,6 +9,7 @@ import {
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
   useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 
@@ -521,7 +522,7 @@ export default function FinanceAssetsCostCentersHub({
 
           <CrudToolbar
             isAr={isAr}
-            title={isAr ? "سجل الأصول الثابتة (حافلات، مختبرات، أجهزة، مبانٍ)" : "Fixed Assets Register"}
+            title={isAr ? "سجل الأصول الثابتة وتجهيزات المنشأة (IAS 16)" : "Fixed Assets Register (IAS 16)"}
             totalCount={assets.length}
             search={aSearch}
             onSearchChange={setASearch}
@@ -542,7 +543,7 @@ export default function FinanceAssetsCostCentersHub({
                 asset_tag: "",
                 name_en: "",
                 name_ar: "",
-                category: "SCHOOL_BUSES",
+                category: "IT_EQUIPMENT",
                 acquisition_date: todayStr,
                 currency_code: "YER",
                 acquisition_cost: "",
@@ -555,7 +556,7 @@ export default function FinanceAssetsCostCentersHub({
             }}
             onRefresh={loadData}
             refreshing={loading}
-            bulkModuleKey="coa_accounts"
+            bulkModuleKey="fixed_assets"
             bulkCampusId={effectiveCampusId}
             onBulkComplete={loadData}
           />
@@ -565,13 +566,33 @@ export default function FinanceAssetsCostCentersHub({
             totalMatchingCount={assets.length}
             onSelectAllMatching={() => assetSel.selectAllMatching(assets.map((a) => a.id))}
             onClear={assetSel.clearSelection}
-            onExportCsv={() =>
-              exportRowsCsv(
-                "fixed_assets_selected.csv",
-                ["Tag", "Name (EN)", "Name (AR)", "Category", "Acquired", "Cost", "Accum Depr", "NBV", "Status"],
-                assetSel.selectedItems.map((a) => [a.asset_tag, a.name_en, a.name_ar, a.category, a.acquisition_date, a.base_acquisition_cost, a.accumulated_depreciation, a.net_book_value, a.status]),
-              )
-            }
+            onExportXlsx={() => {
+              void downloadBulkBinary("/api/v1/documents/bulk/export/fixed_assets", {
+                locale,
+                body: { format: "XLSX", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "fixed_assets.xlsx",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم التصدير: ${filename}` : `Exported: ${filename}`))
+                .catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"));
+            }}
+            onExportCsv={() => {
+              void downloadBulkBinary("/api/v1/documents/bulk/export/fixed_assets", {
+                locale,
+                body: { format: "CSV", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "fixed_assets.csv",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم التصدير: ${filename}` : `Exported: ${filename}`))
+                .catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"));
+            }}
+            onPrintPdfPack={() => {
+              void downloadBulkBinary("/api/v1/documents/bulk/export/fixed_assets", {
+                locale,
+                body: { format: "PDF", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "fixed_assets_register.pdf",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم توليد PDF: ${filename}` : `Generated: ${filename}`))
+                .catch((err) => setErrorMsg(err instanceof Error ? err.message : "PDF export failed"));
+            }}
           />
 
           <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">

@@ -319,14 +319,86 @@ MODULE_SPECS: dict[str, ModuleAdapterSpec] = {
             ColumnSpec("isbn", "ISBN (Optional)", "ISBN (اختياري)", False, example_1="", example_2=""),
         ),
     ),
+    "budget_lines": ModuleAdapterSpec(
+        module_key="budget_lines",
+        title_en="Annual Budget Lines (12-Month Jan-Dec)",
+        title_ar="بنود الموازنة السنوية (12 شهراً)",
+        category_en="Finance & Budgeting",
+        category_ar="المالية والموازنة التقديرية",
+        supports_zip_media=False,
+        columns=(
+            ColumnSpec("fiscal_year_label", "Fiscal Year", "السنة المالية", True, aliases=("fiscal_year", "academic_year_code"), example_1="2026-2027", example_2="2026-2027"),
+            ColumnSpec("budget_category", "Budget Category", "فئة الموازنة", True, enum_values=("REVENUE_TUITION", "PROCUREMENT_CAPEX", "PAYROLL_WAGES", "OPERATING_EXPENSES"), aliases=("category",), example_1="REVENUE_TUITION", example_2="OPERATING_EXPENSES"),
+            ColumnSpec("gl_code", "GL Account Code", "رقم الحساب", True, lookup_key="coa_accounts", aliases=("account_code",), example_1="4100", example_2="5300"),
+            ColumnSpec("line_name_ar", "Line Name (AR)", "اسم البند (عربي)", True, aliases=("line_description_ar", "name_ar"), example_1="الرسوم الدراسية — الصف الأول", example_2="الكهرباء والمياه والديزل"),
+            ColumnSpec("line_name_en", "Line Name (EN)", "اسم البند (إنجليزي)", True, aliases=("line_description_en", "name_en"), example_1="Grade 1 Tuition Forecast", example_2="Electricity, Water & Diesel"),
+            ColumnSpec("campus_code", "Campus Code", "رمز الفرع", False, lookup_key="campuses", aliases=("campus",), example_1="MAIN", example_2="MAIN"),
+            ColumnSpec("grade_code", "Grade Code", "رمز الصف", False, lookup_key="grades", aliases=("program_grade_code", "program_code"), example_1="G1", example_2=""),
+            ColumnSpec("gender_segment", "Gender Segment", "نطاق الجنس", False, enum_values=("ALL", "MALE", "FEMALE"), example_1="ALL", example_2="ALL"),
+            ColumnSpec("planned_headcount", "Planned Headcount", "عدد الطلاب / المستفيدين", False, aliases=("headcount",), example_1="60", example_2=""),
+            ColumnSpec("rate_mode", "Rate Mode", "نمط الاحتساب", False, enum_values=("DIRECT_AMOUNT", "PER_STUDENT_MONTHLY"), example_1="PER_STUDENT_MONTHLY", example_2="DIRECT_AMOUNT"),
+            ColumnSpec("m1", "Jan (M1)", "يناير", False, aliases=("يناير", "jan"), example_1="25000", example_2="500000"),
+            ColumnSpec("m2", "Feb (M2)", "فبراير", False, aliases=("فبراير", "feb"), example_1="25000", example_2="500000"),
+            ColumnSpec("m3", "Mar (M3)", "مارس", False, aliases=("مارس", "mar"), example_1="25000", example_2="500000"),
+            ColumnSpec("m4", "Apr (M4)", "أبريل", False, aliases=("أبريل", "apr"), example_1="25000", example_2="500000"),
+            ColumnSpec("m5", "May (M5)", "مايو", False, aliases=("مايو", "may"), example_1="25000", example_2="500000"),
+            ColumnSpec("m6", "Jun (M6)", "يونيو", False, aliases=("يونيو", "jun"), example_1="0", example_2="500000"),
+            ColumnSpec("m7", "Jul (M7)", "يوليو", False, aliases=("يوليو", "jul"), example_1="0", example_2="500000"),
+            ColumnSpec("m8", "Aug (M8)", "أغسطس", False, aliases=("أغسطس", "aug"), example_1="0", example_2="500000"),
+            ColumnSpec("m9", "Sep (M9)", "سبتمبر", False, aliases=("سبتمبر", "sep"), example_1="25000", example_2="500000"),
+            ColumnSpec("m10", "Oct (M10)", "أكتوبر", False, aliases=("أكتوبر", "oct"), example_1="25000", example_2="500000"),
+            ColumnSpec("m11", "Nov (M11)", "نوفمبر", False, aliases=("نوفمبر", "nov"), example_1="25000", example_2="500000"),
+            ColumnSpec("m12", "Dec (M12)", "ديسمبر", False, aliases=("ديسمبر", "dec"), example_1="25000", example_2="500000"),
+            ColumnSpec("currency_code", "Currency", "العملة", False, enum_values=("YER", "USD", "SAR", "AED", "EUR"), example_1="YER", example_2="YER"),
+            ColumnSpec("fx_rate_to_usd", "FX Rate to USD", "سعر الصرف للدولار", False, example_1="530.0000", example_2="530.0000"),
+            ColumnSpec("notes", "Notes", "ملاحظات", False, example_1="", example_2=""),
+        ),
+    ),
+    "fixed_assets": ModuleAdapterSpec(
+        module_key="fixed_assets",
+        title_en="Fixed Assets Register (IAS 16)",
+        title_ar="سجل الأصول الثابتة والإهلاك",
+        category_en="Finance & Assets",
+        category_ar="المالية والأصول الثابتة",
+        supports_zip_media=False,
+        columns=(
+            ColumnSpec("asset_tag", "Asset Tag", "رمز الأصل", True, aliases=("code", "asset_code"), example_1="FA-2026-001", example_2="FA-2026-002"),
+            ColumnSpec("campus_code", "Campus Code", "رمز الفرع", True, lookup_key="campuses", aliases=("campus",), example_1="MAIN", example_2="MAIN"),
+            ColumnSpec("name_en", "Asset Name (EN)", "اسم الأصل (إنجليزي)", True, example_1="Smart Classroom Interactive Board", example_2="Computer Lab Workstation Set"),
+            ColumnSpec("name_ar", "Asset Name (AR)", "اسم الأصل (عربي)", True, example_1="سبورة ذكية تفاعلية", example_2="أجهزة معمل الحاسوب"),
+            ColumnSpec("category", "Asset Category", "فئة الأصل", True, example_1="IT_EQUIPMENT", example_2="FURNITURE"),
+            ColumnSpec("acquisition_date", "Acquisition Date", "تاريخ الاستحواذ", True, aliases=("purchase_date",), example_1="2026-09-01", example_2="2026-09-15"),
+            ColumnSpec("acquisition_cost", "Acquisition Cost", "تكلفة الاستحواذ", True, aliases=("cost",), example_1="4500.00", example_2="8200.00"),
+            ColumnSpec("residual_value", "Residual Value", "القيمة التخريدية", False, example_1="250.00", example_2="500.00"),
+            ColumnSpec("useful_life_months", "Useful Life (Months)", "العمر الإنتاجي (أشهر)", True, aliases=("life_months",), example_1="60", example_2="60"),
+            ColumnSpec("currency_code", "Currency", "العملة", False, enum_values=("YER", "USD", "SAR", "AED", "EUR"), example_1="USD", example_2="USD"),
+            ColumnSpec("asset_gl_code", "Asset GL Code", "حساب الأصل", False, lookup_key="coa_accounts", example_1="1500", example_2="1500"),
+            ColumnSpec("accum_depr_gl_code", "Accum. Depr GL", "حساب مجمع الإهلاك", False, lookup_key="coa_accounts", example_1="1590", example_2="1590"),
+            ColumnSpec("depr_expense_gl_code", "Depr. Expense GL", "حساب مصروف الإهلاك", False, lookup_key="coa_accounts", example_1="5500", example_2="5500"),
+            ColumnSpec("status", "Status", "الحالة", False, enum_values=("ACTIVE", "FULLY_DEPRECIATED", "DISPOSED"), example_1="ACTIVE", example_2="ACTIVE"),
+        ),
+    ),
 }
+
+MODULE_KEY_ALIASES: dict[str, str] = {
+    "gl_accounts": "coa_accounts",
+    "vendors_ap": "vendors",
+    "employees": "hr_staff",
+    "hr_employees": "hr_staff",
+    "budgets": "budget_lines",
+}
+
+
+def resolve_canonical_module_key(module_key: str) -> str:
+    key = (module_key or "").strip().lower()
+    return MODULE_KEY_ALIASES.get(key, key)
 
 
 def get_module_spec(
     module_key: str,
     institution_type: str | None = None,
 ) -> ModuleAdapterSpec:
-    key = (module_key or "").strip().lower()
+    key = resolve_canonical_module_key(module_key)
     if key not in MODULE_SPECS:
         raise ValueError(f"Unsupported module_key '{module_key}'. Allowed: {sorted(MODULE_SPECS.keys())}")
     base_spec = MODULE_SPECS[key]
@@ -358,6 +430,8 @@ def adapt_module_spec_for_institution(
             "student_tuition_assignments": ("Student Tuition & Credit-Hour Billing", "تخصيص الرسوم الجامعية للطلاب"),
             "library_books": ("University Library & Academic References", "المكتبة الجامعية والمراجع العلمية"),
             "inventory_items": ("University Labs & Inventory Items", "مختبرات ومستودعات الجامعة"),
+            "budget_lines": ("University Annual Master Budget Lines", "بنود الموازنة التقديرية السنوية للجامعة"),
+            "fixed_assets": ("University Fixed Assets & Labs Register", "الأصول الثابتة وتجهيزات المختبرات الجامعية"),
         }
         col_overrides: dict[str, dict[str, Any]] = {
             "grade_code": {
@@ -427,6 +501,10 @@ def adapt_module_spec_for_institution(
             ("fee_structures", "name_ar"): {"example_1": "الرسوم الفصلية لعلوم الحاسوب", "example_2": "رسوم المختبر والمراجع الجامعية"},
             ("inventory_items", "name_en"): {"example_1": "University Lab Coat (M)", "example_2": "Microcontroller Lab Kit"},
             ("inventory_items", "name_ar"): {"example_1": "معطف مختبر جامعي (متوسط)", "example_2": "حقيبة مختبر المتحكمات الدقيقة"},
+            ("budget_lines", "line_name_ar"): {"example_1": "إيرادات الساعات المعتمدة — علوم الحاسوب", "example_2": "إيجار الحرم الجامعي والكهرباء"},
+            ("budget_lines", "line_name_en"): {"example_1": "Credit-Hour Tuition — Computer Science", "example_2": "Campus Rent & Utilities"},
+            ("fixed_assets", "name_en"): {"example_1": "University Chemistry Lab Analyzer", "example_2": "Campus Core Rack Server"},
+            ("fixed_assets", "name_ar"): {"example_1": "جهاز تحليل للمختبر العلمي الجامعي", "example_2": "سيرفر الشبكة الجامعية الرئيسي"},
         }
     elif inst == "TRAINING_INSTITUTE":
         title_overrides = {
@@ -828,6 +906,17 @@ async def validate_preview_rows(
     if mk == "inventory_items":
         rows_db = (await db.execute(text("SELECT sku FROM inventory_items"))).scalars().all()
         existing_keys["inventory_items"] = {str(x).upper() for x in rows_db}
+    if mk == "fixed_assets":
+        rows_db = (await db.execute(text("SELECT asset_tag FROM fixed_assets"))).scalars().all()
+        existing_keys["fixed_assets"] = {str(x).upper() for x in rows_db}
+    if mk == "budget_lines":
+        rows_db = (
+            await db.execute(text("SELECT fiscal_year_label, budget_category, line_name_ar FROM budget_lines"))
+        ).mappings().all()
+        existing_keys["budget_lines"] = {
+            f"{str(r['fiscal_year_label']).strip()}|{str(r['budget_category']).strip().upper()}|{str(r['line_name_ar'] or '').strip()}"
+            for r in rows_db
+        }
     if mk == "library_books":
         rows_db = (await db.execute(text("SELECT ddc_code, isbn FROM library_items"))).mappings().all()
         existing_keys["library_isbn"] = {str(r["isbn"]).upper() for r in rows_db if r.get("isbn")}
@@ -1213,6 +1302,59 @@ async def validate_preview_rows(
             uc = _parse_decimal(norm.get("unit_cost"))
             if norm.get("unit_cost") and (uc is None or uc < 0):
                 row_errs.append(("unit_cost", "unit_cost must be >= 0.", "سعر التكلفة يجب أن يكون >= 0."))
+
+        elif mk == "budget_lines":
+            norm["_campus_id"] = resolve_campus(norm, row_errs)
+            fy_lbl = str(norm.get("fiscal_year_label") or "").strip() or "2026-2027"
+            bcat = str(norm.get("budget_category") or "OPERATING_EXPENSES").strip().upper()
+            nar = str(norm.get("line_name_ar") or "").strip()
+            bkey = f"{fy_lbl}|{bcat}|{nar}"
+            if nar:
+                if bkey in seen_file_keys:
+                    row_errs.append(("line_name_ar", f"Duplicate budget line '{nar}' in file.", f"بند الموازنة '{nar}' مكرر في الملف."))
+                seen_file_keys.add(bkey)
+                if bkey in existing_keys.get("budget_lines", set()):
+                    action = "UPDATE"
+            glc = str(norm.get("gl_code") or "").strip().upper()
+            if glc and glc in coa_by_code:
+                norm["_gl_account_id"] = coa_by_code[glc]["id"]
+            gcode = str(norm.get("grade_code") or "").strip().upper()
+            if gcode and gcode in grade_by_code_global:
+                norm["_program_grade_id"] = grade_by_code_global[gcode]["id"]
+            if norm.get("planned_headcount"):
+                hc = _parse_decimal(norm.get("planned_headcount"))
+                if hc is None or hc < 0 or hc != int(hc):
+                    row_errs.append(("planned_headcount", "planned_headcount must be a non-negative integer.", "عدد الطلاب يجب أن يكون عدداً صحيحاً موجباً."))
+            for m_num in range(1, 13):
+                mk_col = f"m{m_num}"
+                if norm.get(mk_col):
+                    mv = _parse_decimal(norm.get(mk_col))
+                    if mv is None or mv < 0:
+                        row_errs.append((mk_col, f"{mk_col} must be >= 0.", f"قيمة الشهر {m_num} يجب أن تكون >= 0."))
+
+        elif mk == "fixed_assets":
+            atag = str(norm.get("asset_tag") or "").strip().upper()
+            if atag:
+                if atag in seen_file_keys:
+                    row_errs.append(("asset_tag", f"Duplicate asset_tag '{atag}' in file.", f"رمز الأصل '{atag}' مكرر."))
+                seen_file_keys.add(atag)
+                if atag in existing_keys.get("fixed_assets", set()):
+                    action = "UPDATE"
+            norm["_campus_id"] = resolve_campus(norm, row_errs)
+            acq_d = _parse_date(norm.get("acquisition_date"))
+            if norm.get("acquisition_date") and acq_d is None:
+                row_errs.append(("acquisition_date", "Invalid acquisition_date (YYYY-MM-DD).", "تاريخ الاستحواذ غير صالح (YYYY-MM-DD)."))
+            acost = _parse_decimal(norm.get("acquisition_cost"))
+            if norm.get("acquisition_cost") and (acost is None or acost <= 0):
+                row_errs.append(("acquisition_cost", "acquisition_cost must be > 0.", "تكلفة الاستحواذ يجب أن تكون أكبر من 0."))
+            rval = _parse_decimal(norm.get("residual_value")) if norm.get("residual_value") else Decimal("0")
+            if rval is None or rval < 0:
+                row_errs.append(("residual_value", "residual_value must be >= 0.", "القيمة التخريدية يجب أن تكون >= 0."))
+            elif acost is not None and rval > acost:
+                row_errs.append(("residual_value", "residual_value cannot exceed acquisition_cost.", "القيمة التخريدية لا يمكن أن تتجاوز تكلفة الاستحواذ."))
+            ulife = _parse_decimal(norm.get("useful_life_months"))
+            if norm.get("useful_life_months") and (ulife is None or ulife <= 0 or ulife != int(ulife)):
+                row_errs.append(("useful_life_months", "useful_life_months must be a positive integer.", "العمر الإنتاجي بالأشهر يجب أن يكون عدداً صحيحاً موجباً."))
 
         row_status = "ERROR" if row_errs else action
         for f, men, mar in row_errs:
@@ -2197,6 +2339,237 @@ async def _commit_single_row(
         )
         return False
 
+    if mk == "budget_lines":
+        from app.modules.finance.budget_workbench_router import (
+            CATEGORY_META,
+            compute_budget_line_math,
+        )
+
+        fy_lbl = (d.get("fiscal_year_label") or "2026-2027").strip()
+        bcat = (d.get("budget_category") or "OPERATING_EXPENSES").strip().upper()
+        if bcat not in CATEGORY_META:
+            bcat = "OPERATING_EXPENSES"
+        gl_code = (d.get("gl_code") or CATEGORY_META[bcat]["default_gl"]).strip()
+        gl_id = res.get("_gl_account_id")
+        if not gl_id:
+            gl_id = (
+                await db.execute(text("SELECT id::text FROM gl_accounts WHERE code = :c LIMIT 1"), {"c": gl_code})
+            ).scalar_one_or_none()
+        ay_id = (
+            await db.execute(text("SELECT id::text FROM academic_years WHERE code = :c LIMIT 1"), {"c": fy_lbl})
+        ).scalar_one_or_none() or (
+            await db.execute(text("SELECT id::text FROM academic_years ORDER BY is_current DESC, start_date DESC LIMIT 1"))
+        ).scalar_one_or_none()
+        cid = res.get("_campus_id") or (
+            await db.execute(text("SELECT id::text FROM campuses ORDER BY created_at ASC LIMIT 1"))
+        ).scalar_one_or_none()
+        nar = d["line_name_ar"].strip()
+        nen = (d.get("line_name_en") or nar).strip()
+        gseg = (d.get("gender_segment") or "ALL").strip().upper()
+        if gseg not in ("ALL", "MALE", "FEMALE"):
+            gseg = "ALL"
+        hc = int(_parse_decimal(d.get("planned_headcount")) or 0) if d.get("planned_headcount") else None
+        rmode = (d.get("rate_mode") or "DIRECT_AMOUNT").strip().upper()
+        if rmode not in ("DIRECT_AMOUNT", "PER_STUDENT_MONTHLY"):
+            rmode = "DIRECT_AMOUNT"
+        cur = (d.get("currency_code") or "YER").strip().upper()
+        fx = _parse_decimal(d.get("fx_rate_to_usd")) or Decimal("530.0000")
+        monthly = {str(m): float(_parse_decimal(d.get(f"m{m}")) or Decimal("0")) for m in range(1, 13)}
+        calc = compute_budget_line_math(
+            monthly_raw=monthly,
+            budget_category=bcat,
+            rate_mode=rmode,
+            planned_headcount=hc,
+            currency_code=cur,
+            fx_rate_to_usd=fx,
+        )
+        cost_class = CATEGORY_META[bcat]["cost_class"]
+        existing_id = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text FROM budget_lines
+                    WHERE fiscal_year_label = :fy AND budget_category = :bcat AND line_name_ar = :nar
+                    LIMIT 1
+                    """
+                ),
+                {"fy": fy_lbl, "bcat": bcat, "nar": nar},
+            )
+        ).scalar_one_or_none()
+        if existing_id:
+            await db.execute(
+                text(
+                    """
+                    UPDATE budget_lines
+                    SET gl_account_id = CAST(:gl_id AS uuid), gl_code = :gl_code,
+                        line_name_en = :nen, line_description_ar = :dar, line_description_en = :den,
+                        program_grade_id = COALESCE(CAST(:pg_id AS uuid), program_grade_id),
+                        gender_segment = :gseg, gender_scope = :gseg,
+                        planned_headcount = :hc, monthly_amounts_json = CAST(:mjson AS jsonb),
+                        rate_mode = :rmode, h1_total = :h1, h2_total = :h2,
+                        annual_total = :ann, planned_amount = :ann, base_currency_amount = :ann,
+                        currency_code = :cur, fx_rate_used = :fx, fx_rate_to_usd = :fx,
+                        annual_total_usd = :ann_usd, notes = :notes, updated_at = NOW()
+                    WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {
+                    "id": existing_id,
+                    "gl_id": gl_id,
+                    "gl_code": gl_code,
+                    "nen": nen,
+                    "dar": nar[:200],
+                    "den": nen[:200],
+                    "pg_id": res.get("_program_grade_id"),
+                    "gseg": gseg,
+                    "hc": hc,
+                    "mjson": json.dumps(calc["input_monthly_float"]),
+                    "rmode": rmode,
+                    "h1": calc["h1_total"],
+                    "h2": calc["h2_total"],
+                    "ann": calc["annual_total"],
+                    "cur": cur,
+                    "fx": calc["fx_rate_to_usd"],
+                    "ann_usd": calc["annual_total_usd"],
+                    "notes": d.get("notes") or None,
+                },
+            )
+            return True
+        await db.execute(
+            text(
+                """
+                INSERT INTO budget_lines (
+                    academic_year_id, campus_id, gl_account_id, gl_code,
+                    category, budget_category, cost_class, period_half, month_num,
+                    fiscal_year_label, line_name_ar, line_name_en,
+                    line_description_ar, line_description_en,
+                    program_grade_id, gender_segment, gender_scope,
+                    planned_headcount, monthly_amounts_json, rate_mode,
+                    h1_total, h2_total, annual_total, planned_amount, base_currency_amount,
+                    encumbered_amount, currency_code, fx_rate_used, fx_rate_to_usd, annual_total_usd, notes
+                )
+                VALUES (
+                    CAST(:ay_id AS uuid), CAST(:cid AS uuid), CAST(:gl_id AS uuid), :gl_code,
+                    :legacy_cat, :bcat, :cc, 'ANNUAL', 1,
+                    :fy, :nar, :nen,
+                    :dar, :den,
+                    CAST(:pg_id AS uuid), :gseg, :gseg,
+                    :hc, CAST(:mjson AS jsonb), :rmode,
+                    :h1, :h2, :ann, :ann, :ann,
+                    0.00, :cur, :fx, :fx, :ann_usd, :notes
+                )
+                """
+            ),
+            {
+                "ay_id": ay_id,
+                "cid": cid,
+                "gl_id": gl_id,
+                "gl_code": gl_code,
+                "legacy_cat": "TUITION_REVENUE" if bcat == "REVENUE_TUITION" else bcat,
+                "bcat": bcat,
+                "cc": cost_class,
+                "fy": fy_lbl,
+                "nar": nar,
+                "nen": nen,
+                "dar": nar[:200],
+                "den": nen[:200],
+                "pg_id": res.get("_program_grade_id"),
+                "gseg": gseg,
+                "hc": hc,
+                "mjson": json.dumps(calc["input_monthly_float"]),
+                "rmode": rmode,
+                "h1": calc["h1_total"],
+                "h2": calc["h2_total"],
+                "ann": calc["annual_total"],
+                "cur": cur,
+                "fx": calc["fx_rate_to_usd"],
+                "ann_usd": calc["annual_total_usd"],
+                "notes": d.get("notes") or None,
+            },
+        )
+        return False
+
+    if mk == "fixed_assets":
+        atag = d["asset_tag"].strip().upper()
+        acq_date = _parse_date(d["acquisition_date"]) or date.today()
+        acost = _parse_decimal(d["acquisition_cost"]) or Decimal("0.01")
+        rval = _parse_decimal(d.get("residual_value")) or Decimal("0.00")
+        ulife = int(_parse_decimal(d["useful_life_months"]) or 60)
+        cur = (d.get("currency_code") or "USD").strip().upper()
+        agl = (d.get("asset_gl_code") or "1500").strip()
+        adgl = (d.get("accum_depr_gl_code") or "1590").strip()
+        degl = (d.get("depr_expense_gl_code") or "5500").strip()
+        st = (d.get("status") or "ACTIVE").strip().upper()
+        if st not in ("ACTIVE", "FULLY_DEPRECIATED", "DISPOSED"):
+            st = "ACTIVE"
+        existing_id = (
+            await db.execute(text("SELECT id::text FROM fixed_assets WHERE UPPER(asset_tag) = :tag LIMIT 1"), {"tag": atag})
+        ).scalar_one_or_none()
+        if existing_id:
+            await db.execute(
+                text(
+                    """
+                    UPDATE fixed_assets
+                    SET name_en = :en, name_ar = :ar, category = :cat,
+                        residual_value = :rv, useful_life_months = :ul,
+                        asset_gl_code = :agl, accum_depr_gl_code = :adgl,
+                        depr_expense_gl_code = :degl, status = :st
+                    WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {
+                    "id": existing_id,
+                    "en": d["name_en"].strip(),
+                    "ar": d["name_ar"].strip(),
+                    "cat": d["category"].strip().upper(),
+                    "rv": rval,
+                    "ul": ulife,
+                    "agl": agl,
+                    "adgl": adgl,
+                    "degl": degl,
+                    "st": st,
+                },
+            )
+            return True
+        await db.execute(
+            text(
+                """
+                INSERT INTO fixed_assets (
+                    asset_tag, campus_id, name_en, name_ar, category,
+                    acquisition_date, currency_code, fx_rate_used,
+                    acquisition_cost, base_acquisition_cost, residual_value,
+                    useful_life_months, asset_gl_code, accum_depr_gl_code,
+                    depr_expense_gl_code, status, created_by
+                )
+                VALUES (
+                    :tag, CAST(:cid AS uuid), :en, :ar, :cat,
+                    :adate, :cur, 1.000000,
+                    :acost, :acost, :rv,
+                    :ul, :agl, :adgl,
+                    :degl, :st, CAST(:uid AS uuid)
+                )
+                """
+            ),
+            {
+                "tag": atag,
+                "cid": res["_campus_id"],
+                "en": d["name_en"].strip(),
+                "ar": d["name_ar"].strip(),
+                "cat": d["category"].strip().upper(),
+                "adate": acq_date,
+                "cur": cur,
+                "acost": acost,
+                "rv": rval,
+                "ul": ulife,
+                "agl": agl,
+                "adgl": adgl,
+                "degl": degl,
+                "st": st,
+                "uid": actor_user_id,
+            },
+        )
+        return False
+
     raise ValueError(f"Commit adapter not implemented for '{mk}'.")
 
 
@@ -2480,6 +2853,60 @@ async def fetch_scoped_export_rows(
             JOIN campuses c ON c.id = ii.campus_id
             WHERE {' AND '.join(clauses)}
             ORDER BY ii.sku
+            LIMIT :lim
+        """
+    elif mk == "budget_lines":
+        add_ids_filter("bl.id")
+        add_campus_filter("bl.campus_id")
+        if academic_year_id:
+            clauses.append("bl.academic_year_id = CAST(:ay_id AS uuid)")
+            params["ay_id"] = academic_year_id
+        sql = f"""
+            SELECT bl.fiscal_year_label, bl.budget_category, bl.gl_code,
+                   COALESCE(NULLIF(bl.line_name_ar, ''), bl.line_description_ar, bl.category) AS line_name_ar,
+                   COALESCE(NULLIF(bl.line_name_en, ''), bl.line_description_en, bl.category) AS line_name_en,
+                   COALESCE(c.code, '') AS campus_code,
+                   COALESCE(pg.code, '') AS grade_code,
+                   COALESCE(bl.gender_segment, 'ALL') AS gender_segment,
+                   COALESCE(bl.planned_headcount::text, '') AS planned_headcount,
+                   COALESCE(bl.rate_mode, 'DIRECT_AMOUNT') AS rate_mode,
+                   COALESCE(bl.monthly_amounts_json->>'1', '0') AS m1,
+                   COALESCE(bl.monthly_amounts_json->>'2', '0') AS m2,
+                   COALESCE(bl.monthly_amounts_json->>'3', '0') AS m3,
+                   COALESCE(bl.monthly_amounts_json->>'4', '0') AS m4,
+                   COALESCE(bl.monthly_amounts_json->>'5', '0') AS m5,
+                   COALESCE(bl.monthly_amounts_json->>'6', '0') AS m6,
+                   COALESCE(bl.monthly_amounts_json->>'7', '0') AS m7,
+                   COALESCE(bl.monthly_amounts_json->>'8', '0') AS m8,
+                   COALESCE(bl.monthly_amounts_json->>'9', '0') AS m9,
+                   COALESCE(bl.monthly_amounts_json->>'10', '0') AS m10,
+                   COALESCE(bl.monthly_amounts_json->>'11', '0') AS m11,
+                   COALESCE(bl.monthly_amounts_json->>'12', '0') AS m12,
+                   bl.currency_code,
+                   bl.fx_rate_to_usd::text AS fx_rate_to_usd,
+                   COALESCE(bl.notes, '') AS notes
+            FROM budget_lines bl
+            LEFT JOIN campuses c ON c.id = bl.campus_id
+            LEFT JOIN programs_or_grades pg ON pg.id = bl.program_grade_id
+            WHERE {' AND '.join(clauses)}
+            ORDER BY bl.fiscal_year_label DESC, bl.budget_category, bl.gl_code
+            LIMIT :lim
+        """
+    elif mk == "fixed_assets":
+        add_ids_filter("fa.id")
+        add_campus_filter("fa.campus_id")
+        sql = f"""
+            SELECT fa.asset_tag, c.code AS campus_code, fa.name_en, fa.name_ar,
+                   fa.category, fa.acquisition_date::text AS acquisition_date,
+                   fa.acquisition_cost::text AS acquisition_cost,
+                   fa.residual_value::text AS residual_value,
+                   fa.useful_life_months::text AS useful_life_months,
+                   fa.currency_code, fa.asset_gl_code, fa.accum_depr_gl_code,
+                   fa.depr_expense_gl_code, fa.status
+            FROM fixed_assets fa
+            JOIN campuses c ON c.id = fa.campus_id
+            WHERE {' AND '.join(clauses)}
+            ORDER BY fa.asset_tag
             LIMIT :lim
         """
     else:

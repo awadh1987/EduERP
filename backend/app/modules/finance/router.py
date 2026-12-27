@@ -2816,129 +2816,22 @@ async def list_recent_journals(
     return out
 
 
-class BudgetLineCreatePayload(BaseModel):
-    campus_id: UUID | None = None
-    gl_code: str = Field(..., min_length=2, max_length=20)
-    category: str = Field(default="OPERATING", max_length=50)
-    cost_class: Literal["OPEX", "CAPEX"] = "OPEX"
-    period_half: Literal["H1", "H2", "ANNUAL"] = "H1"
-    month_num: int = Field(default=1, ge=1, le=12)
-    currency_code: str = Field(default="USD", min_length=3, max_length=3)
-    planned_amount: float = Field(..., gt=0)
-    line_description_en: str = Field(..., min_length=2, max_length=255)
-    line_description_ar: str = Field(..., min_length=2, max_length=255)
+# Budget Lines CRUD (`GET/POST/PATCH/DELETE /api/v1/finance/budgets*`) & Founding CapEx Recovery
+# are served by `budget_workbench_router.py` (Platform Refinement Phase P2).
+# Backward-compatible re-exports for direct Python callers:
+from app.modules.finance.budget_workbench_router import (
+    BudgetLineCreateSchema as BudgetLineCreatePayload,
+    BudgetLinePatchSchema as BudgetLinePatchPayload,
+    create_budget_line_v2 as _create_budget_line_v2,
+)
 
 
-@finance_router.post("/budgets", status_code=status.HTTP_201_CREATED)
 async def create_budget_line(
     payload: BudgetLineCreatePayload,
     _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    yr = (await db.execute(text("SELECT id::text FROM academic_years WHERE is_current = TRUE LIMIT 1"))).scalar_one_or_none()
-    if not yr:
-        yr = (await db.execute(text("SELECT id::text FROM academic_years LIMIT 1"))).scalar_one_or_none()
-    cid = str(payload.campus_id) if payload.campus_id else (await db.execute(text("SELECT id::text FROM campuses LIMIT 1"))).scalar_one_or_none()
-    gl = (await db.execute(text("SELECT id::text FROM gl_accounts WHERE code = :c LIMIT 1"), {"c": payload.gl_code.strip()})).scalar_one_or_none()
-    if not gl:
-        gl = (await db.execute(text("SELECT id::text FROM gl_accounts LIMIT 1"))).scalar_one_or_none()
-    row = (
-        await db.execute(
-            text(
-                """
-                INSERT INTO budget_lines (
-                    academic_year_id, campus_id, gl_account_id, gl_code, category,
-                    cost_class, period_half, month_num, currency_code, fx_rate_used,
-                    planned_amount, base_currency_amount, line_description_en, line_description_ar
-                )
-                VALUES (
-                    CAST(:yid AS uuid), CAST(:cid AS uuid), CAST(:glid AS uuid), :gl_code, :cat,
-                    :cc, :ph, :mnum, :cur, 1.0, :amt, :amt, :den, :dar
-                )
-                RETURNING id::text AS id, gl_code, cost_class, period_half, month_num, currency_code,
-                          planned_amount::float AS planned_amount, line_description_en, line_description_ar
-                """
-            ),
-            {
-                "yid": yr,
-                "cid": cid,
-                "glid": gl,
-                "gl_code": payload.gl_code.strip(),
-                "cat": payload.category.strip(),
-                "cc": payload.cost_class,
-                "ph": payload.period_half,
-                "mnum": payload.month_num,
-                "cur": payload.currency_code.upper(),
-                "amt": payload.planned_amount,
-                "den": payload.line_description_en.strip(),
-                "dar": payload.line_description_ar.strip(),
-            },
-        )
-    ).mappings().one()
-    await db.commit()
-    return dict(row)
-
-
-class BudgetLinePatchPayload(BaseModel):
-    gl_code: str | None = Field(default=None, min_length=2, max_length=20)
-    cost_class: Literal["OPEX", "CAPEX"] | None = None
-    period_half: Literal["H1", "H2", "ANNUAL"] | None = None
-    planned_amount: float | None = Field(default=None, gt=0)
-    line_description_en: str | None = Field(default=None, min_length=2, max_length=255)
-    line_description_ar: str | None = Field(default=None, min_length=2, max_length=255)
-
-
-@finance_router.patch("/budgets/{budget_id}")
-async def update_budget_line(
-    budget_id: UUID,
-    payload: BudgetLinePatchPayload,
-    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
-    db: AsyncSession = Depends(get_tenant_db),
-) -> dict[str, Any]:
-    data = payload.model_dump(exclude_none=True)
-    if not data:
-        raise HTTPException(status_code=400, detail="No fields supplied.")
-    sets = []
-    params: dict[str, Any] = {"bid": str(budget_id)}
-    for k, v in data.items():
-        sets.append(f"{k} = :{k}")
-        params[k] = v
-        if k == "planned_amount":
-            sets.append("base_currency_amount = :planned_amount")
-    sets.append("updated_at = NOW()")
-    row = (
-        await db.execute(
-            text(
-                f"""
-                UPDATE budget_lines SET {', '.join(sets)}
-                WHERE id = CAST(:bid AS uuid)
-                RETURNING id::text AS id, gl_code, cost_class, period_half, planned_amount::float AS planned_amount,
-                          line_description_en, line_description_ar
-                """
-            ),
-            params,
-        )
-    ).mappings().first()
-    if not row:
-        raise HTTPException(status_code=404, detail="Budget line not found.")
-    await db.commit()
-    return dict(row)
-
-
-@finance_router.delete("/budgets/{budget_id}")
-async def delete_budget_line(
-    budget_id: UUID,
-    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
-    db: AsyncSession = Depends(get_tenant_db),
-) -> dict[str, str]:
-    res = await db.execute(
-        text("DELETE FROM budget_lines WHERE id = CAST(:bid AS uuid) RETURNING id::text"),
-        {"bid": str(budget_id)},
-    )
-    if not res.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Budget line not found.")
-    await db.commit()
-    return {"status": "deleted", "budget_id": str(budget_id)}
+    return await _create_budget_line_v2(payload=payload, tenant=None, current_user=_user, db=db)  # type: ignore[arg-type]
 
 
 class FeeStructurePatchPayload(BaseModel):

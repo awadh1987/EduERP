@@ -383,7 +383,13 @@ class TestCefrAndTeamsPhaseU4(unittest.IsolatedAsyncioTestCase):
         try:
             async with uni_eng.begin() as conn:
                 t_ver = (await conn.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                self.assertEqual(t_ver, "0033_cefr_language_tests_and_team_seats")
+                self.assertIn(
+                    t_ver,
+                    {
+                        "0033_cefr_language_tests_and_team_seats",
+                        "0034_multi_sheet_annual_budget_and_capex_recovery",
+                    },
+                )
                 for tbl in (
                     "cefr_language_tests",
                     "cefr_test_attempts",

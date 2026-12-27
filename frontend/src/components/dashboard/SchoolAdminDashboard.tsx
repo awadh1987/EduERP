@@ -33,6 +33,7 @@ import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedger
 import FinanceTreasuryClosingHub from "@/components/dashboard/FinanceTreasuryClosingHub";
 import FinancePayablesHub from "@/components/dashboard/FinancePayablesHub";
 import FinanceAssetsCostCentersHub from "@/components/dashboard/FinanceAssetsCostCentersHub";
+import BudgetVarianceWorkbenchPanel from "@/components/dashboard/BudgetVarianceWorkbenchPanel";
 import DocumentVaultPanel, {
   TenantTemplatePacksCard,
 } from "@/components/dashboard/DocumentVaultPanel";
@@ -1433,98 +1434,14 @@ export default function SchoolAdminDashboard({
             <FinanceAssetsCostCentersHub activeCampusId={activeCampusId} />
           )}
 
-          {/* 14. Budget vs Actual CRUD */}
+          {/* 14. 6-Sheet Master Budget & Capital-Recovery Workbench (Phase P2) */}
           {activeModule === "budget_vs_actual" && (
-            <div className="space-y-4 text-xs">
-              <CrudToolbar
-                isAr={isAr}
-                title={isAr ? "بنود الميزانية التقديرية مقابل الفعلي" : "Budget vs. Actual Lines"}
-                totalCount={filteredBudgets.length}
-                search={budgetSearch}
-                onSearchChange={setBudgetSearch}
-                addLabelAr="إضافة بند ميزانية"
-                addLabelEn="Add Budget Line"
-                onAdd={() => {
-                  setEditingBudget(null);
-                  setModalErr(null);
-                  setBudgetForm({ gl_code: "5100", cost_class: "OPEX", period_half: "H1", planned_amount: 5000, line_description_en: "", line_description_ar: "" });
-                  setBudgetModalOpen(true);
-                }}
-                onRefresh={loadActiveModuleData}
-              />
-              {filteredBudgets.length === 0 ? (
-                <CrudEmptyState
-                  isAr={isAr}
-                  titleAr="لا توجد بنود ميزانية بعد"
-                  titleEn="No budget lines defined yet"
-                  workflowSteps={[
-                    { ar: "1. طبّق الدليل المحاسبي (CoA)", en: "1. Apply CoA Starter Pack" },
-                    { ar: "2. أدخل بنود OPEX / CAPEX", en: "2. Add OPEX / CAPEX lines" },
-                    { ar: "3. تابع الفعلي مقابل المخطط لحظياً", en: "3. Track budget vs. actual live" },
-                  ]}
-                  onAdd={() => { setEditingBudget(null); setBudgetModalOpen(true); }}
-                  onBulkImport={() => setImportModalOpen(true)}
-                  onApplyStarterPack={() => setActiveModule("branding")}
-                  starterPackLabelAr="فتح مكتبة حزم الدليل المحاسبي"
-                  starterPackLabelEn="Open CoA Starter Packs"
-                />
-              ) : (
-                <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
-                  <table className="w-full text-start">
-                    <thead className="border-b bg-slate-50 dark:bg-slate-800">
-                      <tr>
-                        <th className="px-4 py-2.5">GL</th>
-                        <th className="px-4 py-2.5">{isAr ? "البند" : "Line"}</th>
-                        <th className="px-4 py-2.5">{isAr ? "المخطط" : "Budget"}</th>
-                        <th className="px-4 py-2.5">{isAr ? "الفعلي" : "Actual"}</th>
-                        <th className="px-4 py-2.5">{isAr ? "إجراءات" : "Actions"}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y dark:divide-white/5">
-                      {filteredBudgets.map((b, i) => (
-                        <tr key={String(b.id || i)}>
-                          <td className="px-4 py-2 font-mono font-bold">{String(b.gl_code)}</td>
-                          <td className="px-4 py-2">{String(isAr ? b.line_description_ar || b.gl_name_ar : b.line_description_en || b.gl_name_en)}</td>
-                          <td className="px-4 py-2 font-mono">{String(b.budget_yer ?? b.planned_amount ?? 0)}</td>
-                          <td className="px-4 py-2 font-mono">{String(b.actual_yer ?? b.actual_amount ?? 0)}</td>
-                          <td className="px-4 py-2 flex gap-2">
-                            {Boolean(b.id) && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingBudget(b);
-                                    setBudgetForm({
-                                      gl_code: String(b.gl_code || "5100"),
-                                      cost_class: String(b.cost_class || "OPEX") === "CAPEX" ? "CAPEX" : "OPEX",
-                                      period_half: "H1",
-                                      planned_amount: Number(b.planned_amount ?? b.budget_yer ?? 0),
-                                      line_description_en: String(b.line_description_en || ""),
-                                      line_description_ar: String(b.line_description_ar || ""),
-                                    });
-                                    setBudgetModalOpen(true);
-                                  }}
-                                  className="rounded border px-2 py-0.5 font-semibold"
-                                >
-                                  {isAr ? "تعديل" : "Edit"}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeletingItem({ url: `/api/v1/finance/budgets/${String(b.id)}`, label: String(b.gl_code) })}
-                                  className="rounded border border-rose-200 px-2 py-0.5 font-semibold text-rose-700"
-                                >
-                                  {isAr ? "حذف" : "Delete"}
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+            <BudgetVarianceWorkbenchPanel
+              activeCampusId={activeCampusId}
+              sectorType={tenantPolicy.sector_type}
+              equityModuleMode={tenantPolicy.equity_module_mode}
+              currencyCode={tenantCurrency}
+            />
           )}
 
           {/* 15. Adaptive Equity / Government Appropriations / Endowments & Donors */}
@@ -1555,6 +1472,27 @@ export default function SchoolAdminDashboard({
                 }}
                 onRefresh={loadActiveModuleData}
               />
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 dark:border-indigo-500/30 dark:bg-indigo-950/30">
+                <div>
+                  <div className="font-extrabold text-indigo-950 dark:text-indigo-100">
+                    {isAr
+                      ? "🏛️ جدول نفقات التأسيس واستعادة رأس المال (6-Sheet Budget Workbench)"
+                      : "🏛️ Founding CapEx & Capital Recovery Schedule"}
+                  </div>
+                  <div className="text-[11px] text-indigo-800/80 dark:text-indigo-200/80">
+                    {isAr
+                      ? "تابع استرداد رأس المال الممول من الشركاء ونسب الاسترداد السنوي المرتبطة بالموازنة التقديرية الشاملة."
+                      : "Track shareholder-funded founding CapEx recovery years, annual recovery targets, and consolidated surplus."}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule("budget_vs_actual")}
+                  className="rounded-xl bg-indigo-600 px-3.5 py-2 font-bold text-white shadow-sm hover:bg-indigo-700"
+                >
+                  {isAr ? "فتح جدول التأسيس والموازنة ←" : "Open Budget & CapEx Recovery →"}
+                </button>
+              </div>
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
                   <div className="font-bold">{isAr ? `الشركاء وحصص الملكية (${filteredShareholders.length})` : `Shareholders (${filteredShareholders.length})`}</div>

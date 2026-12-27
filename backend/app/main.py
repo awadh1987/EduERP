@@ -61,6 +61,7 @@ from app.modules.documents.vault_router import (
 )
 from app.modules.finance.cash_bank_router import cash_bank_router
 from app.modules.finance.core_accounting_router import core_accounting_router
+from app.modules.finance.budget_workbench_router import budget_workbench_router
 from app.modules.finance.router import finance_router
 from app.modules.finance.subledgers_router import subledgers_router
 from app.modules.finance.tuition_router import tuition_router
@@ -276,6 +277,7 @@ app.include_router(vault_router)
 app.include_router(portal_documents_router)
 app.include_router(super_admin_template_packs_router)
 app.include_router(media_pipeline_router)
+app.include_router(budget_workbench_router)
 app.include_router(finance_router)
 app.include_router(finance_payment_gateways_router)
 app.include_router(subledgers_router)

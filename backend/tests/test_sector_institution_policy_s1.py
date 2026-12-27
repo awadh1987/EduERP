@@ -387,6 +387,7 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                         "0031_self_paced_chapters_audio_and_mastery",
                         "0032_stackable_programs_and_verifiable_credentials",
                         "0033_cefr_language_tests_and_team_seats",
+                        "0034_multi_sheet_annual_budget_and_capex_recovery",
                     },
                 )
                 trig_cnt = int(
