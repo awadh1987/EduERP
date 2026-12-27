@@ -48,7 +48,7 @@ from app.core.tenancy import (
 )
 from app.modules.academics.router import (
     MEDIA_ROOT,
-    _compute_student_term_summary,
+    _compute_student_term_report_data,
     _jinja_env,
     _resolve_branding_asset_for_pdf,
     _safe_weasyprint_url_fetcher,
@@ -871,7 +871,7 @@ async def _generate_batch_report_cards_async(
 
         for st in student_rows:
             try:
-                data = await _compute_student_term_summary(db, st["student_id"], term_id)
+                data = await _compute_student_term_report_data(db, student_id=str(st["student_id"]), term_id=str(term_id))
                 branding_row = (
                     await db.execute(
                         text(

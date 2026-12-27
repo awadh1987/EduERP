@@ -14,3 +14,5 @@ frontend/.env.local
 backend/.env
 frontend/tsconfig.tsbuildinfo
 frontend/next-env.d.ts
+media/
+celerybeat-schedule*
