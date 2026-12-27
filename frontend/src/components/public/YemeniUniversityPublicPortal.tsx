@@ -563,6 +563,12 @@ export default function YemeniUniversityPublicPortal({
             >
               ✓ {isAr ? "التحقق من الشهادات" : "Verify Certificate"}
             </Link>
+            <Link
+              href="/for-teams"
+              className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-extrabold text-indigo-800 transition hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
+            >
+              🏢 {isAr ? "تدريب المؤسسات والفرق" : "For Teams"}
+            </Link>
           </nav>
         </div>
       </header>

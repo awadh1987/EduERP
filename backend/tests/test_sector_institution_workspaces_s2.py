@@ -407,6 +407,7 @@ class TestSectorInstitutionWorkspacesPhaseS2(unittest.TestCase):
                                 "0030_higher_ed_admissions_and_student_affairs",
                                 "0031_self_paced_chapters_audio_and_mastery",
                                 "0032_stackable_programs_and_verifiable_credentials",
+                                "0033_cefr_language_tests_and_team_seats",
                             },
                         )
                         uni_admin = await self._seed_admin_user(udb, "SUPER_ADMIN")

@@ -238,7 +238,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0032_stackable_programs_and_verifiable_credentials"])
+        self.assertEqual(tenant_heads, ["0033_cefr_language_tests_and_team_seats"])
+        self.assertEqual(
+            tenant_revs["0033_cefr_language_tests_and_team_seats"],
+            "0032_stackable_programs_and_verifiable_credentials",
+        )
         self.assertEqual(
             tenant_revs["0032_stackable_programs_and_verifiable_credentials"],
             "0031_self_paced_chapters_audio_and_mastery",

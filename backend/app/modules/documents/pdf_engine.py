@@ -2926,6 +2926,628 @@ def _build_confirmation_letter_html(
 </html>"""
 
 
+def _build_cefr_certificate_html(
+    *,
+    branding: dict[str, Any],
+    locale: str,
+    verification_code: str,
+    holder_name_primary: str,
+    holder_name_secondary: str | None,
+    title_ar: str,
+    title_en: str,
+    score_percent: float | None,
+    cefr_level: str,
+    skill_breakdown: list[dict[str, Any]],
+    issued_date_label: str,
+    verify_url: str,
+    qr_data_uri: str,
+    signature_prefix: str,
+) -> str:
+    """Museum-grade A4 Landscape CEFR Language Proficiency Certificate with A1-C2 scale & 4-skill breakdown."""
+    esc = html.escape
+    is_ar = locale.lower().startswith("ar")
+    direction = "rtl" if is_ar else "ltr"
+    primary = branding.get("primary_color") or "#1E3A8A"
+    accent = branding.get("accent_color") or "#0D9488"
+
+    brand_en = str(branding.get("brand_name_en") or "EduCloud")
+    brand_ar = str(branding.get("brand_name_ar") or brand_en)
+    inst_primary = esc(brand_ar if is_ar else brand_en)
+    inst_secondary = esc(brand_en if is_ar else brand_ar)
+    holder_main = esc(holder_name_primary)
+    holder_alt = esc(holder_name_secondary) if (holder_name_secondary and holder_name_secondary.strip() != holder_name_primary.strip()) else ""
+    cert_title_main = esc(title_ar if is_ar else title_en)
+    cert_title_alt = esc(title_en if is_ar else title_ar)
+
+    cefr_clean = (cefr_level or "B1").strip().upper()
+    cefr_scale = ["A1", "A2", "B1", "B2", "C1", "C2"]
+    cefr_descs = {
+        "A1": ("Beginner", "مبتدئ"),
+        "A2": ("Elementary", "ابتدائي متقدم"),
+        "B1": ("Intermediate", "متوسط"),
+        "B2": ("Upper Intermediate", "فوق المتوسط"),
+        "C1": ("Advanced", "متقدم"),
+        "C2": ("Mastery", "إتقان متقدم جداً"),
+    }
+    scale_cells: list[str] = []
+    for lvl in cefr_scale:
+        active = lvl == cefr_clean
+        lbl_en, lbl_ar = cefr_descs[lvl]
+        scale_cells.append(
+            f'<div class="cefr-cell {"cefr-cell-active" if active else ""}">'
+            f'<div class="cefr-lvl">{lvl}</div>'
+            f'<div class="cefr-lbl">{esc(lbl_ar if is_ar else lbl_en)}</div>'
+            f'</div>'
+        )
+
+    skill_labels = {
+        "LISTENING": ("Listening", "الاستماع"),
+        "READING": ("Reading", "القراءة"),
+        "GRAMMAR": ("Grammar", "القواعد"),
+        "VOCABULARY": ("Vocabulary", "المفردات"),
+    }
+    skill_scores_map: dict[str, float] = {}
+    for item in skill_breakdown or []:
+        if isinstance(item, dict) and item.get("skill"):
+            sk = str(item["skill"]).upper()
+            if item.get("score_percent") is not None:
+                skill_scores_map[sk] = float(item["score_percent"])
+
+    skill_cards_html: list[str] = []
+    for sk in ("LISTENING", "READING", "GRAMMAR", "VOCABULARY"):
+        sc = skill_scores_map.get(sk)
+        lbl_en, lbl_ar = skill_labels[sk]
+        pct_val = max(0.0, min(100.0, sc)) if sc is not None else 0.0
+        sc_text = f"{sc:.1f}%" if sc is not None else "—"
+        skill_cards_html.append(
+            f'<div class="skill-card">'
+            f'<div class="skill-head"><span>{esc(lbl_ar if is_ar else lbl_en)}</span><span class="skill-val">{sc_text}</span></div>'
+            f'<div class="skill-bar-bg"><div class="skill-bar-fill" style="width:{pct_val:.1f}%;"></div></div>'
+            f'</div>'
+        )
+
+    logo_uri = branding.get("logo_file_uri")
+    logo_html = (
+        f'<img src="{esc(str(logo_uri))}" alt="Logo" class="inst-logo" />'
+        if logo_uri
+        else f'<div class="inst-monogram">{esc(brand_en[:1].upper())}</div>'
+    )
+    sig_uri = branding.get("principal_sig_file_uri")
+    sig_img_html = (
+        f'<img src="{esc(str(sig_uri))}" alt="Signature" class="sig-img" />'
+        if sig_uri
+        else f'<div class="sig-script">{esc(str(branding.get("principal_title_en") or "Academic Dean & Registrar"))}</div>'
+    )
+    stamp_uri = branding.get("stamp_file_uri")
+    seal_html = (
+        f'<img src="{esc(str(stamp_uri))}" alt="Official Seal" class="seal-img" />'
+        if stamp_uri
+        else (
+            '<div class="cefr-seal">'
+            '<div class="cefr-seal-lvl">' + esc(cefr_clean) + '</div>'
+            '<div class="cefr-seal-sub">CEFR VERIFIED</div>'
+            '</div>'
+        )
+    )
+    principal_title = esc(
+        str(
+            (branding.get("principal_title_ar") or "عميد الشؤون الأكاديمية والمسجل العام")
+            if is_ar
+            else (branding.get("principal_title_en") or "Academic Dean & Registrar")
+        )
+    )
+    overall_str = f"{score_percent:.1f}/100" if score_percent is not None else "—"
+
+    return f"""<!DOCTYPE html>
+<html lang="{'ar' if is_ar else 'en'}" dir="{direction}">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    @page {{
+      size: A4 landscape;
+      margin: 8mm;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      padding: 0;
+      font-family: "DejaVu Sans", "Noto Naskh Arabic", "Amiri", sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+    }}
+    .frame {{
+      width: 281mm;
+      height: 194mm;
+      border: 3px solid {primary};
+      padding: 4mm;
+      background: linear-gradient(135deg, #f8fafc 0%, #ffffff 48%, #f0fdfa 100%);
+      position: relative;
+    }}
+    .inner {{
+      width: 100%;
+      height: 100%;
+      border: 1.4px solid {accent};
+      padding: 6mm 9mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }}
+    .top-bar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1.5px solid #cbd5e1;
+      padding-bottom: 3.5mm;
+    }}
+    .brand-row {{
+      display: flex;
+      align-items: center;
+      gap: 3.5mm;
+    }}
+    .inst-logo {{ height: 14mm; max-width: 40mm; object-fit: contain; }}
+    .inst-monogram {{
+      width: 13mm; height: 13mm; border-radius: 10px;
+      background: {primary}; color: #ffffff;
+      font-size: 14pt; font-weight: 800;
+      display: flex; align-items: center; justify-content: center;
+    }}
+    .inst-name {{ font-size: 13pt; font-weight: 800; color: {primary}; }}
+    .inst-sub {{ font-size: 8.2pt; color: #475569; margin-top: 0.5mm; }}
+    .badge-pill {{
+      background: {primary};
+      color: #ffffff;
+      padding: 2mm 5mm;
+      border-radius: 999px;
+      font-size: 8.8pt;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+    }}
+    .hero {{
+      text-align: center;
+      margin-top: 2mm;
+    }}
+    .hero-eyebrow {{
+      font-size: 9pt;
+      color: #0f766e;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+    }}
+    .holder-name {{
+      font-family: "DejaVu Serif", "DejaVu Sans", serif;
+      font-size: 24pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 1.5mm 0 0.8mm 0;
+      border-bottom: 2px solid {accent};
+      display: inline-block;
+      padding: 0 10mm 1mm 10mm;
+    }}
+    .holder-alt {{ font-size: 9.5pt; color: #64748b; }}
+    .test-title {{
+      font-size: 13.5pt;
+      font-weight: 800;
+      color: {primary};
+      margin: 2mm 0 0.5mm 0;
+    }}
+    .test-alt {{ font-size: 8.6pt; color: #64748b; }}
+    .cefr-scale {{
+      direction: ltr;
+      display: table;
+      width: 100%;
+      table-layout: fixed;
+      border-spacing: 2mm 0;
+      margin: 3mm 0 2mm 0;
+    }}
+    .cefr-cell {{
+      display: table-cell;
+      border: 1.2px solid #cbd5e1;
+      border-radius: 7px;
+      padding: 2mm 1.5mm;
+      text-align: center;
+      background: #f8fafc;
+      color: #64748b;
+      vertical-align: middle;
+    }}
+    .cefr-cell-active {{
+      background: {primary};
+      border-color: {primary};
+      color: #ffffff;
+    }}
+    .cefr-lvl {{ font-size: 13pt; font-weight: 900; }}
+    .cefr-lbl {{ font-size: 6.6pt; font-weight: 600; margin-top: 0.4mm; }}
+    .skills-grid {{
+      display: table;
+      width: 100%;
+      table-layout: fixed;
+      border-spacing: 2.5mm 0;
+      margin: 2mm 0 2.5mm 0;
+    }}
+    .skill-card {{
+      display: table-cell;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      padding: 2.4mm 3mm;
+      vertical-align: top;
+    }}
+    .skill-head {{
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.4pt;
+      font-weight: 700;
+      color: #1e293b;
+      margin-bottom: 1.5mm;
+    }}
+    .skill-val {{
+      font-family: "DejaVu Sans Mono", monospace;
+      color: {primary};
+      font-weight: 800;
+    }}
+    .skill-bar-bg {{
+      width: 100%;
+      height: 2.4mm;
+      background: #e2e8f0;
+      border-radius: 999px;
+    }}
+    .skill-bar-fill {{
+      height: 2.4mm;
+      background: {primary};
+      border-radius: 999px;
+    }}
+    .meta-strip {{
+      display: flex;
+      justify-content: center;
+      gap: 5mm;
+      font-size: 8.5pt;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: 1mm;
+    }}
+    .footer-bar {{
+      direction: ltr;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      border-top: 1.2px solid #cbd5e1;
+      padding-top: 3mm;
+      gap: 5mm;
+    }}
+    .sig-box {{ width: 32%; text-align: center; }}
+    .sig-img {{ max-height: 11mm; max-width: 40mm; object-fit: contain; }}
+    .sig-script {{
+      font-family: "DejaVu Serif", serif;
+      font-style: italic;
+      font-size: 10pt;
+      color: {primary};
+      margin-bottom: 1mm;
+    }}
+    .sig-line {{
+      border-top: 1px solid #334155;
+      padding-top: 1mm;
+      font-size: 8pt;
+      font-weight: 700;
+    }}
+    .seal-box {{ width: 20%; display: flex; justify-content: center; }}
+    .seal-img {{ max-height: 21mm; max-width: 21mm; object-fit: contain; }}
+    .cefr-seal {{
+      width: 21mm; height: 21mm; border-radius: 50%;
+      border: 2.2px solid {primary};
+      background: #f0fdfa;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: {primary};
+    }}
+    .cefr-seal-lvl {{ font-size: 12pt; font-weight: 900; }}
+    .cefr-seal-sub {{ font-size: 5pt; font-weight: 800; letter-spacing: 0.4px; }}
+    .verify-bottom-right {{
+      width: 45%;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 2.8mm;
+      background: #ffffff;
+      border: 1.5px dashed {primary};
+      border-radius: 8px;
+      padding: 2.2mm 2.8mm;
+    }}
+    .verify-text {{ text-align: right; }}
+    .verify-lbl {{
+      font-size: 6.4pt; text-transform: uppercase; color: #64748b; font-weight: 800;
+    }}
+    .verify-code {{
+      font-family: "DejaVu Sans Mono", monospace;
+      font-size: 11pt; font-weight: 800; color: {primary}; margin-top: 0.4mm;
+    }}
+    .verify-url {{ font-size: 6.2pt; color: #475569; margin-top: 0.4mm; word-break: break-all; }}
+    .verify-sig {{ font-family: "DejaVu Sans Mono", monospace; font-size: 5.6pt; color: #94a3b8; }}
+    .qr-img {{
+      width: 18mm; height: 18mm; border: 1px solid #e2e8f0; border-radius: 4px; background: #ffffff; flex-shrink: 0;
+    }}
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <div class="inner">
+      <div class="top-bar">
+        <div class="brand-row">
+          {logo_html}
+          <div>
+            <div class="inst-name">{inst_primary}</div>
+            <div class="inst-sub">{inst_secondary}</div>
+          </div>
+        </div>
+        <div class="badge-pill">CEFR {esc(cefr_clean)} • {'شهادة كفاءة لغوية معتمدة' if is_ar else 'OFFICIAL LANGUAGE PROFICIENCY'}</div>
+      </div>
+
+      <div class="hero">
+        <div class="hero-eyebrow">{'تشهد المؤسسة بأن المتقدم أدناه قد أتم اختبار تحديد الكفاءة اللغوية بنجاح' if is_ar else 'This certifies that the candidate below achieved verified proficiency'}</div>
+        <div class="holder-name">{holder_main}</div>
+        {f'<div class="holder-alt">{holder_alt}</div>' if holder_alt else ''}
+        <div class="test-title">{cert_title_main}</div>
+        <div class="test-alt">{cert_title_alt}</div>
+      </div>
+
+      <div class="cefr-scale">
+        {''.join(scale_cells)}
+      </div>
+
+      <div class="skills-grid">
+        {''.join(skill_cards_html)}
+      </div>
+
+      <div class="meta-strip">
+        <span>{'الدرجة الإجمالية' if is_ar else 'Overall Score'}: {esc(overall_str)}</span>
+        <span>•</span>
+        <span>{'المستوى المحقق (CEFR)' if is_ar else 'Achieved CEFR Band'}: {esc(cefr_clean)}</span>
+        <span>•</span>
+        <span>{'تاريخ الإصدار' if is_ar else 'Issued Date'}: {esc(issued_date_label)}</span>
+      </div>
+
+      <div class="footer-bar">
+        <div class="sig-box">
+          {sig_img_html}
+          <div class="sig-line">{principal_title}</div>
+        </div>
+        <div class="seal-box">
+          {seal_html}
+        </div>
+        <div class="verify-bottom-right">
+          <div class="verify-text">
+            <div class="verify-lbl">CEFR Verification ID</div>
+            <div class="verify-code">{esc(verification_code)}</div>
+            <div class="verify-url">{esc(verify_url)}</div>
+            <div class="verify-sig">HMAC-SHA256: {esc(signature_prefix)}</div>
+          </div>
+          <img src="{qr_data_uri}" alt="QR Verify" class="qr-img" />
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+async def render_corporate_team_invoice_pdf(
+    *,
+    db: AsyncSession,
+    tenant: TenantContext,
+    license_row: dict[str, Any],
+    locale: str = "ar",
+    media_root: Path | None = None,
+) -> RenderedBrandedPDF:
+    """Renders a branded Commercial Tax / VAT Invoice PDF for Corporate 'For Teams' seat licenses."""
+    from weasyprint import HTML
+
+    esc = html.escape
+    is_ar = locale.lower().startswith("ar")
+    direction = "rtl" if is_ar else "ltr"
+
+    branding = await load_tenant_pdf_branding(db, tenant, media_root=media_root)
+    primary = branding.get("primary_color") or "#1E3A8A"
+    accent = branding.get("accent_color") or "#D97706"
+    brand_en = str(branding.get("brand_name_en") or "EduCloud")
+    brand_ar = str(branding.get("brand_name_ar") or brand_en)
+
+    inv_no = str(license_row.get("invoice_number") or "INV-TEAM")
+    lic_code = str(license_row.get("license_code") or "TEAM")
+    org_name = str(license_row.get("organization_name") or "")
+    tax_vat = str(license_row.get("tax_vat_number") or "—")
+    billing_email = str(license_row.get("billing_email") or "")
+    billing_address = str(license_row.get("billing_address") or "—")
+    seats = int(license_row.get("purchased_seats") or 0)
+    unit_price = float(license_row.get("price_per_seat") or 0.0)
+    subtotal = float(license_row.get("subtotal_amount") or 0.0)
+    vat_amount = float(license_row.get("vat_amount") or 0.0)
+    total_amount = float(license_row.get("total_amount") or 0.0)
+    currency = str(license_row.get("currency_code") or "USD").upper()
+    created_at = license_row.get("created_at")
+    issue_date = created_at.strftime("%Y-%m-%d") if hasattr(created_at, "strftime") else str(created_at or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
+    je_id = str(license_row.get("journal_entry_id") or "")
+
+    qr_payload = f"INVOICE:{inv_no}|LICENSE:{lic_code}|ORG:{org_name}|VAT:{tax_vat}|TOTAL:{total_amount:.2f} {currency}|DATE:{issue_date}"
+    qr_uri = generate_qr_data_uri(qr_payload, box_size=4, border=1)
+
+    inst_primary = esc(brand_ar if is_ar else brand_en)
+    inst_secondary = esc(brand_en if is_ar else brand_ar)
+    logo_uri = branding.get("logo_file_uri")
+    logo_html = (
+        f'<img src="{esc(str(logo_uri))}" alt="Logo" class="lh-logo" />'
+        if logo_uri
+        else f'<div class="lh-monogram">{esc(brand_en[:1].upper())}</div>'
+    )
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="{'ar' if is_ar else 'en'}" dir="{direction}">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    @page {{ size: A4 portrait; margin: 14mm; }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0; padding: 0;
+      font-family: "DejaVu Sans", "Noto Naskh Arabic", sans-serif;
+      color: #0f172a; font-size: 9.5pt; line-height: 1.5;
+    }}
+    .header {{
+      display: flex; justify-content: space-between; align-items: center;
+      border-bottom: 2.5px solid {primary}; padding-bottom: 4mm; margin-bottom: 6mm;
+    }}
+    .lh-brand {{ display: flex; align-items: center; gap: 3.5mm; }}
+    .lh-logo {{ height: 15mm; max-width: 40mm; object-fit: contain; }}
+    .lh-monogram {{
+      width: 14mm; height: 14mm; border-radius: 10px;
+      background: {primary}; color: #ffffff; font-size: 14pt; font-weight: 800;
+      display: flex; align-items: center; justify-content: center;
+    }}
+    .inst-name {{ font-size: 13.5pt; font-weight: 800; color: {primary}; }}
+    .inst-sub {{ font-size: 8.5pt; color: #475569; }}
+    .inv-badge {{
+      text-align: {'left' if is_ar else 'right'};
+    }}
+    .inv-title {{ font-size: 14pt; font-weight: 900; color: {primary}; }}
+    .inv-no {{ font-family: "DejaVu Sans Mono", monospace; font-size: 10pt; font-weight: 700; color: {accent}; }}
+    .cards {{ display: flex; gap: 4mm; margin-bottom: 6mm; }}
+    .card {{
+      flex: 1; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 7px; padding: 3.5mm 4mm;
+    }}
+    .card-title {{
+      font-size: 8pt; text-transform: uppercase; font-weight: 800; color: {primary};
+      border-bottom: 1px solid #e2e8f0; padding-bottom: 1.5mm; margin-bottom: 2mm;
+    }}
+    .kv {{ font-size: 8.8pt; margin-bottom: 1mm; }}
+    table.items {{
+      width: 100%; border-collapse: collapse; margin: 4mm 0 6mm 0; font-size: 9pt;
+    }}
+    table.items th {{
+      background: {primary}; color: #ffffff; padding: 2.8mm 3mm;
+      text-align: {'right' if is_ar else 'left'}; font-weight: 700;
+    }}
+    table.items td {{
+      padding: 3mm; border-bottom: 1px solid #e2e8f0; vertical-align: middle;
+    }}
+    .num {{ text-align: center !important; font-family: "DejaVu Sans Mono", monospace; white-space: nowrap; }}
+    .totals-wrap {{ display: flex; justify-content: flex-end; margin-bottom: 8mm; }}
+    .totals {{
+      width: 46%; background: #f8fafc; border: 1.2px solid #cbd5e1; border-radius: 7px; padding: 3mm 4mm;
+    }}
+    .tot-row {{ display: flex; justify-content: space-between; padding: 1.2mm 0; font-size: 9pt; }}
+    .tot-grand {{
+      border-top: 2px solid {primary}; margin-top: 1.5mm; padding-top: 2mm;
+      font-size: 11pt; font-weight: 900; color: {primary};
+    }}
+    .footer {{
+      direction: ltr;
+      display: flex; align-items: center; justify-content: space-between;
+      border-top: 1.2px solid #cbd5e1; padding-top: 4mm; margin-top: 8mm;
+    }}
+    .qr-box {{
+      display: flex; align-items: center; gap: 3mm;
+      background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 7px; padding: 2.5mm 3mm;
+    }}
+    .qr-img {{ width: 20mm; height: 20mm; }}
+    .note {{ font-size: 8pt; color: #475569; max-width: 58%; }}
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="lh-brand">
+      {logo_html}
+      <div>
+        <div class="inst-name">{inst_primary}</div>
+        <div class="inst-sub">{inst_secondary}</div>
+      </div>
+    </div>
+    <div class="inv-badge">
+      <div class="inv-title">{'فاتورة ضريبية تجارية — تدريب الفرق' if is_ar else 'COMMERCIAL TAX / VAT INVOICE'}</div>
+      <div class="inv-no">{esc(inv_no)}</div>
+      <div style="font-size:8pt;color:#475569;">{'تاريخ الإصدار' if is_ar else 'Issue Date'}: {esc(issue_date)}</div>
+    </div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="card-title">{'بيانات الجهة المشترية' if is_ar else 'Bill To (Organization)'}</div>
+      <div class="kv"><strong>{esc(org_name)}</strong></div>
+      <div class="kv">{'الرقم الضريبي (Tax/VAT ID)' if is_ar else 'Tax / VAT ID'}: <span style="font-family:monospace">{esc(tax_vat)}</span></div>
+      <div class="kv">{'البريد الإلكتروني' if is_ar else 'Billing Email'}: {esc(billing_email)}</div>
+      <div class="kv">{'العنوان' if is_ar else 'Address'}: {esc(billing_address)}</div>
+    </div>
+    <div class="card">
+      <div class="card-title">{'تفاصيل ترخيص المقاعد' if is_ar else 'License & Ledger Reference'}</div>
+      <div class="kv">{'رمز الترخيص' if is_ar else 'License Code'}: <strong style="font-family:monospace">{esc(lic_code)}</strong></div>
+      <div class="kv">{'نوع الوصول' if is_ar else 'Access Tier'}: {'وصول دائم مدى الحياة (Lifetime)' if (is_ar and license_row.get('lifetime_access')) else ('Lifetime Access' if license_row.get('lifetime_access') else 'Annual')}</div>
+      <div class="kv">{'الحالة' if is_ar else 'Status'}: {esc(str(license_row.get('status') or 'ACTIVE'))}</div>
+      {f'<div class="kv">GL Entry ID: <span style="font-family:monospace;font-size:7.5pt">{esc(je_id)}</span></div>' if je_id else ''}
+    </div>
+  </div>
+
+  <table class="items">
+    <thead>
+      <tr>
+        <th style="width:46%">{'الوصف' if is_ar else 'Description'}</th>
+        <th style="width:14%;text-align:center">{'عدد المقاعد' if is_ar else 'Seats'}</th>
+        <th style="width:20%;text-align:center">{'سعر المقعد' if is_ar else 'Unit Price'}</th>
+        <th style="width:20%;text-align:center">{'الإجمالي الفرعي' if is_ar else 'Line Total'}</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          <strong>{'ترخيص مقاعد التدريب المؤسسي (For Teams) — وصول كامل للمقررات واختبارات CEFR' if is_ar else 'Corporate "For Teams" Seat License — Self-Paced Courses & CEFR Placement Access'}</strong>
+          <div style="font-size:7.8pt;color:#64748b;">{'حساب مدير الفريق مجاني ولا يستهلك مقعداً، مع إمكانية إعادة تعيين المقاعد.' if is_ar else 'Manager seat included at zero cost; transferable seat reassignment enabled.'}</div>
+        </td>
+        <td class="num">{seats}</td>
+        <td class="num">{unit_price:,.2f} {esc(currency)}</td>
+        <td class="num">{subtotal:,.2f} {esc(currency)}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="totals-wrap">
+    <div class="totals">
+      <div class="tot-row"><span>{'المجموع الفرعي' if is_ar else 'Subtotal'}</span><span class="num">{subtotal:,.2f} {esc(currency)}</span></div>
+      <div class="tot-row"><span>{'ضريبة القيمة المضافة (VAT)' if is_ar else 'Tax / VAT'}</span><span class="num">{vat_amount:,.2f} {esc(currency)}</span></div>
+      <div class="tot-row tot-grand"><span>{'الإجمالي المستحق / المدفوع' if is_ar else 'Total Amount'}</span><span class="num">{total_amount:,.2f} {esc(currency)}</span></div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div class="note">
+      <strong>{'ملاحظة محاسبية' if is_ar else 'Accounting Note'}:</strong>
+      {'تم ترحيل هذه الفاتورة آلياً في دفتر الأستاذ العام وفق نظام القيد المزدوج (حساب 4130 — إيرادات تدريب المؤسسات ومقاعد الفرق).' if is_ar else 'This commercial invoice is automatically posted to the tenant General Ledger (Account 4130 — Corporate Training & Team Seat Revenue).'}
+    </div>
+    <div class="qr-box">
+      <div style="text-align:right;font-size:7pt;color:#475569;">
+        <div style="font-weight:800;color:{primary};">INVOICE QR REF</div>
+        <div style="font-family:monospace;font-weight:700;">{esc(inv_no)}</div>
+        <div style="font-family:monospace;">{esc(lic_code)}</div>
+      </div>
+      <img src="{qr_uri}" alt="Invoice QR" class="qr-img" />
+    </div>
+  </div>
+</body>
+</html>"""
+
+    fetcher = _build_confined_url_fetcher(tenant.slug, media_root=media_root)
+    pdf_bytes = HTML(string=html_doc, url_fetcher=fetcher).write_pdf()
+    sha256_hash = hashlib.sha256(pdf_bytes).hexdigest()
+    safe_inv = _SAFE_FILENAME_RE.sub("_", inv_no).strip("_") or "team_invoice"
+
+    return RenderedBrandedPDF(
+        pdf_bytes=pdf_bytes,
+        sha256_hash=sha256_hash,
+        verification_token=inv_no,
+        verify_url=qr_payload,
+        filename=f"{safe_inv}_{'ar' if is_ar else 'en'}.pdf",
+        branding_scope="tenant",
+        doc_type="CORPORATE_TEAM_INVOICE",
+        title_en=f"Corporate Team Invoice {inv_no}",
+        title_ar=f"فاتورة مقاعد الفرق {inv_no}",
+        page_size="A4",
+        metadata={"invoice_number": inv_no, "license_code": lic_code},
+    )
+
+
 async def render_verifiable_credential_pdf(
     *,
     db: AsyncSession,
@@ -2999,6 +3621,24 @@ async def render_verifiable_credential_pdf(
             score_percent=score_val,
             total_hours=hours_val,
             course_count=len(breakdown) if isinstance(breakdown, list) else 0,
+            issued_date_label=issued_date_label,
+            verify_url=verify_url,
+            qr_data_uri=qr_uri,
+            signature_prefix=sig_prefix,
+        )
+        page_size = "A4-landscape"
+    elif kind == "CEFR_LANGUAGE_CERT":
+        html_doc = _build_cefr_certificate_html(
+            branding=branding,
+            locale=locale,
+            verification_code=verification_code,
+            holder_name_primary=holder_name_primary,
+            holder_name_secondary=holder_name_secondary,
+            title_ar=title_ar,
+            title_en=title_en,
+            score_percent=score_val,
+            cefr_level=str(cefr_level or "B1").upper(),
+            skill_breakdown=breakdown if isinstance(breakdown, list) else [],
             issued_date_label=issued_date_label,
             verify_url=verify_url,
             qr_data_uri=qr_uri,

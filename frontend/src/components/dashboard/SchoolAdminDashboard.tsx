@@ -16,6 +16,8 @@ import NurseryCareLogPanel from "@/components/dashboard/NurseryCareLogPanel";
 import GroupExecutiveOverviewPanel from "@/components/dashboard/GroupExecutiveOverviewPanel";
 import UniversityAdmissionsAndAffairsPanel from "@/components/dashboard/UniversityAdmissionsAndAffairsPanel";
 import StackableCredentialsStudioPanel from "@/components/dashboard/StackableCredentialsStudioPanel";
+import CefrLanguageStudioPanel from "@/components/dashboard/CefrLanguageStudioPanel";
+import CorporateTeamWorkspacePanel from "@/components/dashboard/CorporateTeamWorkspacePanel";
 import {
   NextBulkImportExportModal,
   NextPersistentTopbar,
@@ -82,6 +84,8 @@ type ModuleId =
   | "video_studio"
   | "lms_insights"
   | "stackable_credentials"
+  | "cefr_studio"
+  | "corporate_teams"
   | "approvals"
   | "approval_workflows"
   | "finance_gl"
@@ -130,6 +134,8 @@ const MODULE_NAV: Array<{
   { id: "video_studio", group: "academic", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط", moduleKey: "lms" },
   { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني", moduleKey: "lms" },
   { id: "stackable_credentials", group: "academic", label_en: "Stackable Programs & Credentials", label_ar: "البرامج التراكمية والشهادات الموثّقة", moduleKey: "lms" },
+  { id: "cefr_studio", group: "academic", label_en: "CEFR Language & Placement Studio", label_ar: "استوديو اختبارات اللغات (CEFR)", moduleKey: "lms" },
+  { id: "corporate_teams", group: "finance_ops", label_en: "Corporate For Teams Licenses", label_ar: "تراخيص مقاعد المؤسسات والفرق", moduleKey: "lms" },
   { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
   { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
   { id: "finance_gl", group: "finance_ops", label_en: "General Ledger & Reports", label_ar: "المحاسبة العامة والتقارير" },
@@ -1342,6 +1348,8 @@ export default function SchoolAdminDashboard({
           {activeModule === "video_studio" && <VideoMediaStudioPanel campusId={activeCampusId} />}
           {activeModule === "lms_insights" && <LmsCourseStudioPanel campusId={activeCampusId} initialTab="analytics" />}
           {activeModule === "stackable_credentials" && <StackableCredentialsStudioPanel />}
+          {activeModule === "cefr_studio" && <CefrLanguageStudioPanel />}
+          {activeModule === "corporate_teams" && <CorporateTeamWorkspacePanel mode="admin" />}
           {activeModule === "approvals" && <LiveApprovalsPanel mode="inbox" onApprovalsChanged={refreshApprovalsCount} />}
           {activeModule === "approval_workflows" && <LiveApprovalsPanel mode="workflows" />}
 

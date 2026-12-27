@@ -47,6 +47,7 @@ from app.modules.billing.router import (
 )
 from app.modules.branding.branding_router import branding_router, platform_branding_router
 from app.modules.campus_life.router import campus_life_router
+from app.modules.cefr.router import cefr_router
 from app.modules.communications.communications_service import comms_router
 from app.modules.credentials.router import credentials_router, public_credentials_router
 from app.modules.curricula.router import curricula_router
@@ -86,6 +87,7 @@ from app.modules.payments.router import (
 from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
 from app.modules.sync.cloud_sync_router import cloud_sync_router
+from app.modules.teams.router import teams_router
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
 ALLOWED_ORIGINS = [
@@ -254,6 +256,8 @@ app.include_router(academics_router)
 app.include_router(higher_ed_router)
 app.include_router(credentials_router)
 app.include_router(public_credentials_router)
+app.include_router(cefr_router)
+app.include_router(teams_router)
 app.include_router(curricula_router)
 app.include_router(remote_exams_router)
 app.include_router(attendance_router)

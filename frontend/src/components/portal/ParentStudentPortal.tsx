@@ -18,6 +18,8 @@ import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
 import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
 import PortalStackableCredentialsTab from "@/components/portal/PortalStackableCredentialsTab";
+import PortalCefrPlacementTab from "@/components/portal/PortalCefrPlacementTab";
+import CorporateTeamWorkspacePanel from "@/components/dashboard/CorporateTeamWorkspacePanel";
 import StudentAffairsPortalTab from "@/components/portal/StudentAffairsPortalTab";
 import PortalLmsCoursePlayer from "@/components/portal/PortalLmsCoursePlayer";
 import PortalExamPlayer from "@/components/portal/PortalExamPlayer";
@@ -226,8 +228,28 @@ export default function ParentStudentPortal() {
   const [data, setData] = useState<PortalOverviewData | null>(null);
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [portalTab, setPortalTab] = useState<
-    "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "credentials" | "student_affairs" | "lms" | "teacher" | "messages"
+    "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "credentials" | "cefr" | "my_team" | "student_affairs" | "lms" | "teacher" | "messages"
   >("overview");
+  const [hasManagedTeamLicense, setHasManagedTeamLicense] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const qsTab = new URLSearchParams(window.location.search).get("tab");
+      if (qsTab === "my_team") {
+        setHasManagedTeamLicense(true);
+        setPortalTab("my_team");
+      } else if (qsTab === "cefr") {
+        setPortalTab("cefr");
+      }
+    }
+    clientApiFetch<{ licenses?: Array<{ id: string }> }>("/api/v1/teams/licenses?scope=mine", { locale })
+      .then((res) => {
+        if (Array.isArray(res.licenses) && res.licenses.length > 0) {
+          setHasManagedTeamLicense(true);
+        }
+      })
+      .catch(() => {});
+  }, [locale]);
   const [studentTranscript, setStudentTranscript] = useState<{
     enrolled_credit_hours: number;
     earned_credit_hours: number;
@@ -711,6 +733,7 @@ export default function ParentStudentPortal() {
       if (enabledModules.lms !== false) {
         list.push(["lms", "LMS & Live Lectures", "المقررات والمحاضرات المباشرة"]);
         list.push(["credentials", "My Programs & Certificates", "الشهادات والبرامج التراكمية"]);
+        list.push(["cefr", "CEFR Language & Placement", "اختبارات تحديد المستوى واللغات (CEFR)"]);
       }
       if (enabledModules.library !== false) list.push(["library", "Digital Library OPAC", "المكتبة الرقمية (OPAC)"]);
       list.push(["fees", "Tuition & Installments", "الرسوم والأقساط الجامعية"]);
@@ -720,6 +743,7 @@ export default function ParentStudentPortal() {
       if (enabledModules.lms !== false) {
         list.push(["lms", "Courses & Live Classes", "الدورات والفصول المباشرة"]);
         list.push(["credentials", "My Programs & Certificates", "الشهادات والبرامج التراكمية"]);
+        list.push(["cefr", "CEFR Language & Placement", "اختبارات تحديد المستوى واللغات (CEFR)"]);
       }
       list.push(["timetable", "Training Schedule", "جدول الدورات"]);
       if (enabledModules.remote_exams !== false) list.push(["grades", "Assessments & Grades", "التقييمات والاختبارات"]);
@@ -747,7 +771,11 @@ export default function ParentStudentPortal() {
       if (enabledModules.lms !== false) {
         list.push(["lms", "LMS & Live Classes", "الدروس والفصول المباشرة"]);
         list.push(["credentials", "My Programs & Certificates", "الشهادات والبرامج التراكمية"]);
+        list.push(["cefr", "CEFR Language & Placement", "اختبارات تحديد المستوى واللغات (CEFR)"]);
       }
+    }
+    if (hasManagedTeamLicense) {
+      list.push(["my_team", "My Team", "فريقي (مقاعد المؤسسة)"]);
     }
     if (data?.teacher_profile) {
       list.push(["teacher", "Teacher Payslips & Payout", "رواتب المعلم"]);
@@ -1749,6 +1777,10 @@ export default function ParentStudentPortal() {
                 onOpenCourseInLms={() => setPortalTab("lms")}
               />
             )}
+
+            {portalTab === "cefr" && <PortalCefrPlacementTab />}
+
+            {portalTab === "my_team" && <CorporateTeamWorkspacePanel mode="manager" />}
 
             {portalTab === "student_affairs" && (
               <StudentAffairsPortalTab studentId={activeChild?.id} />

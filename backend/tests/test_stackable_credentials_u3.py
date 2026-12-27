@@ -386,7 +386,13 @@ class TestStackableCredentialsPhaseU3(unittest.IsolatedAsyncioTestCase):
         try:
             async with uni_eng.begin() as conn:
                 t_ver = (await conn.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                self.assertEqual(t_ver, "0032_stackable_programs_and_verifiable_credentials")
+                self.assertIn(
+                    t_ver,
+                    {
+                        "0032_stackable_programs_and_verifiable_credentials",
+                        "0033_cefr_language_tests_and_team_seats",
+                    },
+                )
                 for tbl in (
                     "stackable_credential_programs",
                     "stackable_program_courses",
