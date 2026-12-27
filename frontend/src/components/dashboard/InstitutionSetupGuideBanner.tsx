@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { getInstitutionTerms } from "@/lib/institutionTerms";
@@ -52,6 +52,11 @@ export default function InstitutionSetupGuideBanner({
   const [notice, setNotice] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const onReadinessLoadedRef = useRef(onReadinessLoaded);
+  useEffect(() => {
+    onReadinessLoadedRef.current = onReadinessLoaded;
+  }, [onReadinessLoaded]);
+
   const loadReadiness = useCallback(async () => {
     setLoading(true);
     setErr(null);
@@ -61,7 +66,7 @@ export default function InstitutionSetupGuideBanner({
         { locale },
       );
       setData(res);
-      onReadinessLoaded?.(
+      onReadinessLoadedRef.current?.(
         res.overall_readiness_pct,
         res.completed_steps,
         res.total_steps,
@@ -71,7 +76,7 @@ export default function InstitutionSetupGuideBanner({
     } finally {
       setLoading(false);
     }
-  }, [locale, onReadinessLoaded]);
+  }, [locale]);
 
   useEffect(() => {
     void loadReadiness();

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 export type Locale = "ar" | "en";
 
@@ -125,25 +125,58 @@ export function LocaleProvider({
     root.setProperty("--brand-accent", sanitizeHexColor(brand.accent_color, "#D97706"));
   }, [brand.primary_color, brand.secondary_color, brand.accent_color]);
 
+  const setLocale = useCallback((next: Locale) => setLocaleState(next), []);
+  const toggleLocale = useCallback(
+    () => setLocaleState((prev) => (prev === "ar" ? "en" : "ar")),
+    [],
+  );
+  const updateBrandTheme = useCallback((tokens: Partial<BrandThemeTokens>) => {
+    setBrand((prev) => {
+      const nextPrimary = sanitizeHexColor(tokens.primaryColor ?? prev.primary_color, prev.primary_color);
+      const nextSecondary = sanitizeHexColor(tokens.secondaryColor ?? prev.secondary_color, prev.secondary_color);
+      const nextAccent = sanitizeHexColor(tokens.accentColor ?? prev.accent_color, prev.accent_color);
+      if (
+        prev.primary_color === nextPrimary &&
+        prev.secondary_color === nextSecondary &&
+        prev.accent_color === nextAccent
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        primary_color: nextPrimary,
+        secondary_color: nextSecondary,
+        accent_color: nextAccent,
+      };
+    });
+  }, []);
+
+  const updateBrandMeta = useCallback((patch: Partial<SchoolBranding>) => {
+    setBrand((prev) => {
+      const keys = Object.keys(patch) as Array<keyof SchoolBranding>;
+      const changed = keys.some((k) => prev[k] !== patch[k]);
+      return changed ? { ...prev, ...patch } : prev;
+    });
+  }, []);
+
+  const translate = useCallback(
+    (key: string) => DICTIONARY[locale][key] ?? key,
+    [locale],
+  );
+
   const value = useMemo<LocaleContextValue>(
     () => ({
       locale,
       dir,
       isAr: locale === "ar",
       brand,
-      setLocale: (next: Locale) => setLocaleState(next),
-      toggleLocale: () => setLocaleState((prev) => (prev === "ar" ? "en" : "ar")),
-      updateBrandTheme: (tokens) =>
-        setBrand((prev) => ({
-          ...prev,
-          primary_color: sanitizeHexColor(tokens.primaryColor, prev.primary_color),
-          secondary_color: sanitizeHexColor(tokens.secondaryColor, prev.secondary_color),
-          accent_color: sanitizeHexColor(tokens.accentColor, prev.accent_color),
-        })),
-      updateBrandMeta: (patch) => setBrand((prev) => ({ ...prev, ...patch })),
-      t: (key: string) => DICTIONARY[locale][key] ?? key,
+      setLocale,
+      toggleLocale,
+      updateBrandTheme,
+      updateBrandMeta,
+      t: translate,
     }),
-    [locale, dir, brand],
+    [locale, dir, brand, setLocale, toggleLocale, updateBrandTheme, updateBrandMeta, translate],
   );
 
   return React.createElement(LocaleContext.Provider, { value }, children);
