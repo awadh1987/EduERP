@@ -636,12 +636,47 @@ export function NextMyProfileDrawer({
 }) {
   const { isAr, locale, toggleLocale, brand } = useLocale();
   const [tab, setTab] = useState<"profile" | "security" | "theme">("profile");
-  const [displayName, setDisplayName] = useState(isAr ? "مدير الحساب" : "Account User");
-  const [phone, setPhone] = useState("+967 773 880 412");
+  const [fullNameEn, setFullNameEn] = useState("");
+  const [fullNameAr, setFullNameAr] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [roles, setRoles] = useState<string[]>([]);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [forgotEmail, setForgotEmail] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setErrorMsg(null);
+    clientApiFetch<{
+      full_name_en?: string;
+      full_name_ar?: string;
+      email?: string;
+      phone?: string | null;
+      avatar_url?: string | null;
+      roles?: string[];
+    }>("/api/v1/auth/me/profile", { locale })
+      .then((me) => {
+        if (!active) return;
+        setFullNameEn(me.full_name_en || "");
+        setFullNameAr(me.full_name_ar || "");
+        setEmail(me.email || "");
+        setForgotEmail(me.email || "");
+        setPhone(me.phone || "");
+        setAvatarUrl(me.avatar_url || null);
+        setRoles(Array.isArray(me.roles) ? me.roles : []);
+      })
+      .catch(() => {
+        // Unauthenticated
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, locale]);
 
   if (!isOpen) return null;
 
@@ -649,58 +684,97 @@ export function NextMyProfileDrawer({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    setNotice(null);
+    setErrorMsg(null);
     const form = new FormData();
     form.append("file", file);
-    await clientApiFetch("/api/v1/auth/me/avatar", { method: "POST", locale, body: form }).catch(
-      () => undefined,
-    );
-    setNotice(
-      isAr
-        ? `تم رفع الصورة الشخصية إلى /media/${brand.slug}/users/me/`
-        : `Avatar uploaded cleanly to /media/${brand.slug}/users/me/`,
-    );
+    try {
+      const res = await clientApiFetch<{ avatar_url?: string }>("/api/v1/auth/me/avatar", {
+        method: "POST",
+        locale,
+        body: form,
+      });
+      if (res.avatar_url) setAvatarUrl(res.avatar_url);
+      setNotice(isAr ? "تم رفع الصورة الشخصية وحفظها بنجاح." : "Avatar uploaded and saved.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Avatar upload failed.");
+    }
   }
 
   async function handleSaveProfile(e?: FormEvent) {
     e?.preventDefault();
-    await clientApiFetch("/api/v1/auth/me/profile", {
-      method: "PATCH",
-      locale,
-      body: JSON.stringify({ display_name: displayName, phone, locale }),
-    }).catch(() => undefined);
-    setNotice(isAr ? "تم حفظ بيانات الحساب." : "Profile updated.");
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await clientApiFetch("/api/v1/auth/me/profile", {
+        method: "PATCH",
+        locale,
+        body: JSON.stringify({
+          full_name_en: fullNameEn.trim() || undefined,
+          full_name_ar: fullNameAr.trim() || undefined,
+          phone: phone.trim(),
+          preferred_locale: locale,
+        }),
+      });
+      setNotice(isAr ? "تم حفظ بيانات الحساب بنجاح." : "Profile updated and persisted.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Profile update failed.");
+    }
   }
 
   async function handleChangePassword() {
-    if (newPassword.length < 10) {
-      setNotice(
+    setNotice(null);
+    setErrorMsg(null);
+    if (newPassword.length < 8) {
+      setErrorMsg(
         isAr
-          ? "يجب أن تتكون كلمة المرور من 10 أحرف على الأقل."
-          : "New password must be at least 10 characters.",
+          ? "يجب أن تتكون كلمة المرور من 8 أحرف على الأقل مع حرف كبير وصغير ورقم ورمز."
+          : "New password must be at least 8 characters with uppercase, lowercase, digit, and symbol.",
       );
       return;
     }
-    await clientApiFetch("/api/v1/auth/me/change-password", {
-      method: "POST",
-      locale,
-      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
-    }).catch(() => undefined);
-    setCurrentPassword("");
-    setNewPassword("");
-    setNotice(isAr ? "تم تحديث كلمة المرور بنجاح." : "Password updated successfully.");
+    try {
+      await clientApiFetch("/api/v1/auth/me/change-password", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setNotice(isAr ? "تم تحديث كلمة المرور بنجاح." : "Password updated successfully.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Password update failed.");
+    }
   }
 
   async function handleForgotPassword() {
-    await clientApiFetch("/api/v1/auth/forgot-password", {
-      method: "POST",
-      locale,
-      body: JSON.stringify({ email: forgotEmail }),
-    }).catch(() => undefined);
-    setNotice(
-      isAr
-        ? "تم إرسال رابط استعادة آمن صالح لمدة 30 دقيقة."
-        : "Secure 30-minute password reset link dispatched.",
-    );
+    setNotice(null);
+    setErrorMsg(null);
+    if (!forgotEmail.trim()) return;
+    try {
+      await clientApiFetch("/api/v1/auth/forgot-password", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ identifier: forgotEmail.trim() }),
+      });
+      setNotice(
+        isAr
+          ? "تم إرسال تعليمات استعادة كلمة المرور إلى القنوات المفعلة."
+          : "Password reset instructions have been queued.",
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Password reset request failed.");
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await clientApiFetch("/api/v1/auth/logout", { method: "POST", locale });
+    } catch {
+      // Clear local navigation regardless
+    }
+    onClose();
+    window.location.assign("/login");
   }
 
   return (
@@ -711,11 +785,15 @@ export function NextMyProfileDrawer({
       onClick={onClose}
     >
       <div
-        className="flex h-full w-full max-w-md flex-col border-s border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#111827] space-y-4 overflow-y-auto"
+        className="flex h-full w-full max-w-md flex-col space-y-4 overflow-y-auto border-s border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#111827]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-          <h2 className="text-sm font-bold">{isAr ? "ملفي الشخصي وإعدادات الحساب" : "My Profile & Settings"}</h2>
+          <div>
+            <h2 className="text-sm font-bold">{isAr ? "ملفي الشخصي وإعدادات الحساب" : "My Profile & Settings"}</h2>
+            {email && <div className="font-mono text-[11px] text-slate-500">{email}</div>}
+            {roles.length > 0 && <div className="text-[10px] font-semibold text-indigo-600">{roles.join(" · ")}</div>}
+          </div>
           <button type="button" onClick={onClose} className="text-xs text-slate-500">
             ✕
           </button>
@@ -729,6 +807,7 @@ export function NextMyProfileDrawer({
               onClick={() => {
                 setTab(t);
                 setNotice(null);
+                setErrorMsg(null);
               }}
               className={`rounded-lg px-2.5 py-1.5 ${
                 tab === t
@@ -756,10 +835,18 @@ export function NextMyProfileDrawer({
             {notice}
           </div>
         )}
+        {errorMsg && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+            {errorMsg}
+          </div>
+        )}
 
         {tab === "profile" && (
           <form onSubmit={handleSaveProfile} className="space-y-3 text-xs">
-            <label className="block rounded-lg border border-dashed border-slate-300 p-3 text-center cursor-pointer">
+            {avatarUrl && (
+              <img src={avatarUrl} alt="Avatar" className="mx-auto h-14 w-14 rounded-full object-cover" />
+            )}
+            <label className="block cursor-pointer rounded-lg border border-dashed border-slate-300 p-3 text-center">
               <span className="font-semibold">
                 {isAr ? "رفع صورة شخصية (PNG/JPG/WebP ≤ 2MB)" : "Upload Account Avatar (PNG/JPG/WebP ≤ 2MB)"}
               </span>
@@ -767,17 +854,26 @@ export function NextMyProfileDrawer({
             </label>
             <input
               type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder={isAr ? "الاسم المعروض" : "Display name"}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              value={fullNameEn}
+              onChange={(e) => setFullNameEn(e.target.value)}
+              placeholder={isAr ? "الاسم بالإنجليزية" : "Full Name (English)"}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:bg-slate-950"
+            />
+            <input
+              type="text"
+              dir="rtl"
+              value={fullNameAr}
+              onChange={(e) => setFullNameAr(e.target.value)}
+              placeholder="الاسم بالعربية"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:bg-slate-950"
             />
             <input
               type="tel"
               dir="ltr"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+              placeholder="+967 ..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:bg-slate-950"
             />
             <NextActionButton variant="primary" pill onAction={() => handleSaveProfile()} className="w-full">
               {isAr ? "حفظ الملف الشخصي" : "Save Profile"}
@@ -794,14 +890,14 @@ export function NextMyProfileDrawer({
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 placeholder={isAr ? "كلمة المرور الحالية" : "Current password"}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:bg-slate-950"
               />
               <input
                 type="password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder={isAr ? "كلمة المرور الجديدة (10+ أحرف)" : "New password (10+ chars)"}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                placeholder={isAr ? "كلمة المرور الجديدة" : "New password (8+ chars, strong)"}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:bg-slate-950"
               />
               <NextActionButton variant="primary" pill onAction={handleChangePassword} className="w-full">
                 {isAr ? "تحديث كلمة المرور" : "Update Password"}
@@ -814,8 +910,8 @@ export function NextMyProfileDrawer({
                 dir="ltr"
                 value={forgotEmail}
                 onChange={(e) => setForgotEmail(e.target.value)}
-                placeholder="name@school.edu"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                placeholder="name@school.edu-ye.online"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:bg-slate-950"
               />
               <NextActionButton variant="accent" pill onAction={handleForgotPassword} className="w-full">
                 {isAr ? "إرسال رابط الاستعادة" : "Send Reset Link"}
@@ -837,46 +933,105 @@ export function NextMyProfileDrawer({
                 {isAr ? "English (LTR)" : "العربية (RTL)"}
               </button>
             </div>
-            <div className="flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">
-              <span>{isAr ? "تفويض الاعتمادات خارج المكتب" : "Out-of-Office Delegation"}</span>
-              <Link
-                href="/profile"
-                onClick={onClose}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-              >
-                {isAr ? "إدارة التفويضات (/profile)" : "Manage (/profile)"}
-              </Link>
-            </div>
+            {brand.slug !== "platform" && (
+              <div className="flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">
+                <span>{isAr ? "تفويض الاعتمادات خارج المكتب" : "Out-of-Office Delegation"}</span>
+                <Link
+                  href="/profile"
+                  onClick={onClose}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  {isAr ? "إدارة التفويضات (/profile)" : "Manage (/profile)"}
+                </Link>
+              </div>
+            )}
           </div>
         )}
+
+        <div className="mt-auto border-t border-slate-200 pt-4 dark:border-slate-800">
+          <NextActionButton variant="danger" pill onAction={handleLogout} className="w-full">
+            {isAr ? "تسجيل الخروج" : "Sign Out"}
+          </NextActionButton>
+        </div>
       </div>
     </div>
   );
 }
+
+const PLATFORM_SLOT_TO_ASSET_TYPE: Record<
+  "logo_light_url" | "logo_dark_url" | "favicon_url" | "apple_touch_icon_url",
+  string
+> = {
+  logo_light_url: "logo-light",
+  logo_dark_url: "logo-dark",
+  favicon_url: "favicon",
+  apple_touch_icon_url: "touch-icon",
+};
 
 export function NextPlatformBrandingPanel() {
   const { isAr, locale } = useLocale();
   const { platformBranding, updatePlatformBranding, runWithOverlay } = useNextThemeEngine();
   const [nameEn, setNameEn] = useState(platformBranding.platform_name_en);
   const [nameAr, setNameAr] = useState(platformBranding.platform_name_ar);
+  const [primaryColor, setPrimaryColor] = useState("#1E3A8A");
+  const [secondaryColor, setSecondaryColor] = useState("#0F766E");
+  const [accentColor, setAccentColor] = useState("#D97706");
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    clientApiFetch<{
+      platform_name_en?: string;
+      platform_name_ar?: string;
+      primary_color?: string;
+      secondary_color?: string;
+      accent_color?: string;
+    }>("/api/v1/platform/bootstrap", { locale })
+      .then((data) => {
+        if (!active) return;
+        if (data.platform_name_en) setNameEn(data.platform_name_en);
+        if (data.platform_name_ar) setNameAr(data.platform_name_ar);
+        if (data.primary_color) setPrimaryColor(data.primary_color);
+        if (data.secondary_color) setSecondaryColor(data.secondary_color);
+        if (data.accent_color) setAccentColor(data.accent_color);
+      })
+      .catch(() => {
+        // Ignore bootstrap read error
+      });
+    return () => {
+      active = false;
+    };
+  }, [locale]);
 
   async function handleSave() {
+    setNotice(null);
+    setErrorMsg(null);
     await runWithOverlay(
       async () => {
-        updatePlatformBranding({ platform_name_en: nameEn, platform_name_ar: nameAr });
-        await clientApiFetch("/api/v1/super-admin/platform-branding", {
-          method: "PATCH",
-          locale,
-          body: JSON.stringify({ platform_name_en: nameEn, platform_name_ar: nameAr }),
-        }).catch(() => undefined);
+        try {
+          await clientApiFetch("/api/v1/super-admin/platform-branding", {
+            method: "PATCH",
+            locale,
+            body: JSON.stringify({
+              platform_name_en: nameEn,
+              platform_name_ar: nameAr,
+              primary_color: primaryColor,
+              secondary_color: secondaryColor,
+              accent_color: accentColor,
+            }),
+          });
+          updatePlatformBranding({ platform_name_en: nameEn, platform_name_ar: nameAr });
+          setNotice(
+            isAr
+              ? "تم حفظ هوية المنصة المعزولة في قاعدة البيانات."
+              : "Isolated Platform Branding saved to Control Plane.",
+          );
+        } catch (err: unknown) {
+          setErrorMsg(err instanceof Error ? err.message : "Failed to save platform branding.");
+        }
       },
       { messageEn: "Updating isolated platform branding...", messageAr: "جاري حفظ هوية المنصة المعزولة..." },
-    );
-    setNotice(
-      isAr
-        ? "تم حفظ هوية المنصة المعزولة بنجاح."
-        : "Isolated Platform Branding saved successfully.",
     );
   }
 
@@ -887,25 +1042,29 @@ export function NextPlatformBrandingPanel() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const blobUrl = URL.createObjectURL(file);
-    updatePlatformBranding({ [slot]: blobUrl });
+    setNotice(null);
+    setErrorMsg(null);
     const form = new FormData();
-    form.append("asset_slot", slot);
+    form.append("asset_type", PLATFORM_SLOT_TO_ASSET_TYPE[slot]);
     form.append("file", file);
-    await clientApiFetch("/api/v1/super-admin/platform-branding/assets", {
-      method: "POST",
-      locale,
-      body: form,
-    }).catch(() => undefined);
-    setNotice(
-      isAr
-        ? `تم رفع الأصل داخل /media/platform/branding/ (${slot})`
-        : `Uploaded asset strictly inside /media/platform/branding/ (${slot})`,
-    );
+    try {
+      const res = await clientApiFetch<{ public_url?: string }>(
+        "/api/v1/super-admin/platform-branding/assets",
+        { method: "POST", locale, body: form },
+      );
+      if (res.public_url) updatePlatformBranding({ [slot]: res.public_url });
+      setNotice(
+        isAr
+          ? `تم رفع الأصل بنجاح: ${res.public_url || slot}`
+          : `Uploaded asset: ${res.public_url || slot}`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Asset upload failed.");
+    }
   }
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 dark:border-slate-800 dark:bg-[#111827]">
+    <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#111827]">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div>
           <h2 className="text-base font-bold">
@@ -927,6 +1086,11 @@ export function NextPlatformBrandingPanel() {
           {notice}
         </div>
       )}
+      {errorMsg && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+          {errorMsg}
+        </div>
+      )}
 
       <div className="grid gap-3 md:grid-cols-2">
         <input
@@ -934,18 +1098,33 @@ export function NextPlatformBrandingPanel() {
           value={nameEn}
           onChange={(e) => setNameEn(e.target.value)}
           placeholder="Platform Name (EN)"
-          className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+          className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:bg-slate-950"
         />
         <input
           type="text"
           value={nameAr}
           onChange={(e) => setNameAr(e.target.value)}
           placeholder="اسم المنصة (عربي)"
-          className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+          className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:bg-slate-950"
         />
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+      <div className="grid gap-3 sm:grid-cols-3 text-xs">
+        <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+          <span>Primary</span>
+          <input type="color" value={primaryColor} onChange={(e) => setPrimaryColor(e.target.value)} />
+        </label>
+        <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+          <span>Secondary</span>
+          <input type="color" value={secondaryColor} onChange={(e) => setSecondaryColor(e.target.value)} />
+        </label>
+        <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+          <span>Accent</span>
+          <input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} />
+        </label>
+      </div>
+
+      <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
         {(
           [
             { slot: "logo_light_url", en: "Light Logo", ar: "شعار فاتح" },

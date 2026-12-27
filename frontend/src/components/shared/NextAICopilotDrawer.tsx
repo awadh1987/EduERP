@@ -4,248 +4,290 @@ import React, { useEffect, useState } from "react";
 import { useLocale } from "@/lib/i18n";
 import {
   askSocraticTutorApi,
+  getAiPolicyApi,
   parseNlReportFiltersApi,
   queryAiCopilotApi,
   type NextAIRoutingPolicy,
 } from "@/lib/phaseE5AiApi";
 
-export function AICopilotTrigger({
-  enabled = true,
-  onOpen,
-}: {
-  enabled?: boolean;
-  onOpen: () => void;
-}) {
-  const { isAr } = useLocale();
-  if (!enabled) return null;
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      style={{ backgroundColor: "var(--brand-primary, #1E3A8A)" }}
-      className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 whitespace-nowrap"
-    >
-      {isAr ? "المساعد الذكي (AI)" : "AI Copilot"}
-    </button>
-  );
+interface AiCitation {
+  source_id: string;
+  module_scope: string;
+  title_ar: string;
+  title_en: string;
+  route_hint: string;
+}
+
+interface ChatMessage {
+  role: "user" | "assistant" | "system";
+  text: string;
+  meta?: string;
+  citations?: AiCitation[];
+  makerChecker?: boolean;
+  configRequired?: boolean;
+}
+
+interface NextAICopilotDrawerProps {
+  isOpen: boolean;
+  onClose: () => void;
+  activeModule: string;
+  mode?: "staff" | "student_tutor";
+  routingPolicy?: NextAIRoutingPolicy;
+  hubTitleEn?: string;
+  hubTitleAr?: string;
 }
 
 export function NextAICopilotDrawer({
   isOpen,
   onClose,
-  studentSafeOnly = false,
-  routingPolicy = "HYBRID_FALLBACK",
-}: {
-  isOpen: boolean;
-  onClose: () => void;
-  studentSafeOnly?: boolean;
-  routingPolicy?: NextAIRoutingPolicy;
-}) {
-  const { isAr } = useLocale();
+  activeModule,
+  mode = "staff",
+  routingPolicy: initialPolicy,
+  hubTitleEn,
+  hubTitleAr,
+}: NextAICopilotDrawerProps) {
+  const { locale, isAr, dir } = useLocale();
+  const [routingPolicy, setRoutingPolicy] = useState<string>(initialPolicy || "LIVE");
   const [prompt, setPrompt] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [entries, setEntries] = useState<Array<{ role: "user" | "assistant"; text: string; meta?: string }>>([
+  const [loading, setLoading] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "assistant",
-      text: studentSafeOnly
-        ? isAr
-          ? "مرحباً بك في المرشد السقراطي الآمن المرتبط بالمقررات المعتمدة فقط."
-          : "Welcome to the Student-Safe Socratic Tutor grounded strictly in approved course materials."
-        : isAr
-          ? "مرحباً بك في المساعد الذكي للنظام (Gemini + Ollama). الاستعلامات معزولة وموثّقة في سجل التدقيق."
-          : "Welcome to the ERP AI Copilot (Gemini + Self-Hosted Ollama). Queries are tenant-isolated and audit-logged.",
+      text:
+        mode === "student_tutor"
+          ? isAr
+            ? "مرحباً بك في المرشد السقراطي الذكي! اسألني عن أي درس وسأرشدك خطوة بخطوة."
+            : "Welcome to the Socratic AI Tutor! Ask any lesson question for guided step-by-step hints."
+          : isAr
+            ? "مرحباً بك في المساعد الذكي للنظام (ERP Copilot). يعمل بتنقيح البيانات الشخصية الإلزامي وبوابة الاعتماد متعدد المراحل."
+            : "Welcome to the ERP AI Copilot with mandatory PII redaction and Maker-Checker approval governance.",
     },
   ]);
 
   useEffect(() => {
     if (!isOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+    let active = true;
+    getAiPolicyApi()
+      .then((res) => {
+        if (active && res?.effective_routing_policy) {
+          setRoutingPolicy(String(res.effective_routing_policy));
+        }
+      })
+      .catch(() => {
+        // Policy read optional
+      });
+    return () => {
+      active = false;
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, locale]);
 
   if (!isOpen) return null;
 
-  async function handleSend() {
-    const text = prompt.trim();
-    if (!text || busy) return;
-    setEntries((prev) => [...prev, { role: "user", text }]);
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = prompt.trim();
+    if (!cleaned || loading) return;
+
+    setMessages((prev) => [...prev, { role: "user", text: cleaned }]);
     setPrompt("");
-    setBusy(true);
+    setLoading(true);
+
     try {
-      if (studentSafeOnly) {
+      if (mode === "student_tutor") {
         const res = await askSocraticTutorApi({
-          course_code: "G10-PHYS",
-          question: text,
-          locale: isAr ? "ar" : "en",
+          course_code: activeModule || "MATH",
+          question: cleaned,
+          locale,
         });
-        setEntries((prev) => [
-          ...prev,
-          { role: "assistant", text: String(res.reply ?? "Socratic hint ready."), meta: "SOCRATIC_TUTOR · STUDENT_SAFE" },
-        ]);
-      } else {
-        const res = await queryAiCopilotApi({ prompt: text, locale: isAr ? "ar" : "en" });
-        setEntries((prev) => [
+        setMessages((prev) => [
           ...prev,
           {
             role: "assistant",
+            text: String(res.socratic_hint || res.hint || ""),
+            meta: res.provider ? `${String(res.provider)} · Socratic Tutor` : "Socratic Tutor",
+          },
+        ]);
+      } else {
+        const res = await queryAiCopilotApi({
+          prompt: cleaned,
+          module_scope: activeModule,
+          locale,
+        });
+        const anyRes = res as unknown as {
+          configuration_required?: boolean;
+          provider?: string;
+          model?: string;
+          routing_policy?: string;
+          pii_redacted_count?: number;
+        };
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: anyRes.configuration_required ? "system" : "assistant",
             text: res.answer,
-            meta: `${res.provider ?? routingPolicy} · PII scrubbed: ${res.pii_redacted_count} · sha256:${res.prompt_sha256.slice(0, 12)}`,
+            citations: res.citations,
+            makerChecker: res.maker_checker_required,
+            configRequired: Boolean(anyRes.configuration_required),
+            meta: `${anyRes.provider || "AI"} · ${anyRes.model || ""} · ${anyRes.routing_policy || routingPolicy} · PII redacted: ${anyRes.pii_redacted_count ?? 0}`,
           },
         ]);
       }
-    } catch {
-      const blockedSql = /\b(DROP|DELETE|UPDATE|SELECT)\b/i.test(text);
-      const blockedMut = /\b(waive|post journal|override grade|refund)\b/i.test(text);
-      setEntries((prev) => [
+    } catch (err: unknown) {
+      setMessages((prev) => [
         ...prev,
         {
-          role: "assistant",
-          text: blockedSql
-            ? isAr
-              ? "حظر أمان (403): تنفيذ SQL المباشر مرفوض."
-              : "Security Block (403): Direct LLM SQL execution is prohibited."
-            : blockedMut
-              ? isAr
-                ? "تم حظر التعديل التلقائي وتوجيه الطلب إلى قائمة الاعتماد الثنائي (Maker-Checker / approval_requests)."
-                : "Autonomous mutation blocked and routed to Maker-Checker (approval_requests)."
+          role: "system",
+          text:
+            err instanceof Error
+              ? err.message
               : isAr
-                ? `تمت معالجة الاستعلام ضمن سياسة ${routingPolicy} مع تنقيح البيانات الشخصية الإلزامي.`
-                : `Processed under ${routingPolicy} policy with mandatory pre-egress PII redaction.`,
-          meta: `${routingPolicy} · Zero cross-tenant leakage`,
+                ? "تعذر الاتصال بمحرك الذكاء الاصطناعي حالياً."
+                : "Could not reach the AI Copilot backend.",
+          configRequired: true,
         },
       ]);
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={isAr ? "المساعد الذكي للنظام" : "ERP AI Copilot"}
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45"
-      onClick={onClose}
-    >
-      <div
-        className="flex h-full w-full max-w-md flex-col bg-white p-5 shadow-2xl"
+    <div dir={dir} className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]" onClick={onClose}>
+      <aside
+        className="flex h-full w-full max-w-md flex-col border-s border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div>
-            <strong className="text-sm text-slate-900">
-              {studentSafeOnly
-                ? isAr
-                  ? "المرشد السقراطي الذكي"
-                  : "Student-Safe Socratic Tutor"
-                : isAr
-                  ? "المساعد الذكي للنظام (ERP Copilot)"
-                  : "ERP AI Copilot"}
-            </strong>
-            <div className="font-mono text-[11px] text-slate-500">{routingPolicy} · PII Gate ON</div>
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {mode === "student_tutor"
+                  ? isAr
+                    ? "المرشد السقراطي الذكي"
+                    : "Socratic AI Tutor"
+                  : isAr
+                    ? hubTitleAr || "المساعد الذكي للنظام (ERP Copilot)"
+                    : hubTitleEn || "ERP AI Copilot"}
+              </h2>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              {routingPolicy} · {isAr ? "تنقيح PII مفعّل" : "PII Gate ON"} · {activeModule}
+            </p>
           </div>
-          <button type="button" onClick={onClose} className="text-xs font-semibold text-slate-500">
-            {isAr ? "إغلاق" : "Close"}
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md px-2 py-1 text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            ✕
           </button>
         </div>
 
-        <div className="flex-1 space-y-2.5 overflow-y-auto py-4">
-          {entries.map((entry, idx) => (
+        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+          {messages.map((m, idx) => (
             <div
               key={idx}
-              className={`rounded-xl border p-3 text-xs ${
-                entry.role === "user"
-                  ? "border-slate-800 bg-slate-900 text-white"
-                  : "border-slate-200 bg-slate-50 text-slate-800"
+              className={`rounded-xl p-3 leading-relaxed whitespace-pre-line ${
+                m.role === "user"
+                  ? "ms-8 bg-indigo-600 text-white"
+                  : m.configRequired
+                    ? "me-4 border border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+                    : "me-4 border border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               }`}
             >
-              <p>{entry.text}</p>
-              {entry.meta && <div className="mt-1.5 font-mono text-[10px] text-slate-500">{entry.meta}</div>}
+              <div>{m.text}</div>
+              {m.makerChecker && (
+                <div className="mt-2 rounded bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-900">
+                  {isAr ? "يتطلب اعتماد Maker-Checker قبل التنفيذ" : "Maker-Checker Approval Required"}
+                </div>
+              )}
+              {m.citations && m.citations.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {m.citations.map((c) => (
+                    <span
+                      key={c.source_id}
+                      className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700"
+                    >
+                      [{c.source_id}] {isAr ? c.title_ar : c.title_en}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {m.meta && <div className="mt-1.5 font-mono text-[10px] opacity-70">{m.meta}</div>}
             </div>
           ))}
         </div>
 
-        <div className="flex gap-2 border-t border-slate-200 pt-3">
-          <input
-            type="text"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void handleSend();
-            }}
-            placeholder={isAr ? "اكتب سؤالك للمساعد الذكي..." : "Ask ERP AI Copilot..."}
-            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
-          />
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleSend()}
-            style={{ backgroundColor: "var(--brand-primary, #1E3A8A)" }}
-            className="rounded-lg px-3 py-2 text-xs font-semibold text-white"
-          >
-            {isAr ? "إرسال" : "Send"}
-          </button>
-        </div>
-      </div>
+        <form onSubmit={handleSend} className="border-t border-slate-200 p-3 dark:border-slate-800">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder={
+                mode === "student_tutor"
+                  ? isAr
+                    ? "اسأل عن أي مفهوم دراسي..."
+                    : "Ask about any lesson concept..."
+                  : isAr
+                    ? "اسأل المساعد الذكي حول المدرسة أو التقارير..."
+                    : "Ask the ERP Copilot about your school..."
+              }
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={loading || !prompt.trim()}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {loading ? "..." : isAr ? "إرسال" : "Send"}
+            </button>
+          </div>
+        </form>
+      </aside>
     </div>
   );
 }
 
 export function NextSuperAdminAiGovernanceCard() {
-  const { isAr } = useLocale();
-  const [nlQuery, setNlQuery] = useState("Show overdue invoices > 50000 in Girls Wing for G10");
-  const [nlOutput, setNlOutput] = useState<string>(
-    JSON.stringify({ target_entity: "INVOICES", filters: { status: "OVERDUE", min_amount: 50000, grade_code: "G10" }, raw_sql_generated: false }, null, 2),
-  );
+  const { locale, isAr } = useLocale();
+  const [nlQuery, setNlQuery] = useState("");
+  const [parsedResult, setParsedResult] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  async function runFilterParse() {
+  async function handleParse(e: React.FormEvent) {
+    e.preventDefault();
+    if (!nlQuery.trim()) return;
+    setErrorMsg(null);
     try {
-      const res = await parseNlReportFiltersApi(nlQuery);
-      setNlOutput(JSON.stringify(res, null, 2));
-    } catch {
-      setNlOutput(
-        JSON.stringify(
-          { target_entity: "INVOICES", query: nlQuery, safe_parameterized_only: true, raw_sql_generated: false },
-          null,
-          2,
-        ),
-      );
+      const res = await parseNlReportFiltersApi(nlQuery.trim());
+      setParsedResult(JSON.stringify(res, null, 2));
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to parse NL report filters.");
     }
   }
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-      <div>
-        <h2 className="text-sm font-bold text-slate-900">
-          {isAr
-            ? "حوكمة الذكاء الاصطناعي وملخص الترحيل 0011_ai_copilot_suite"
-            : "AI Governance, System Health Summary (0011_ai_copilot_suite) & Safe NL Filters"}
-        </h2>
-        <p className="mt-1 text-xs text-slate-600">
-          {isAr
-            ? "المدارس الحكومية/الحافة مقفلة على EDGE_OLLAMA_ONLY بدون خروج سحابي، مع تنقيح PII إلزامي قبل Gemini."
-            : "PUBLIC/Edge schools default to EDGE_OLLAMA_ONLY (zero external egress); Cloud Gemini enforces mandatory pre-egress PII redaction."}
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-2">
+    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+      <h3 className="text-sm font-bold">{isAr ? "مرشح التقارير باللغة الطبيعية (AI)" : "AI Natural-Language Report Filter"}</h3>
+      <form onSubmit={handleParse} className="flex gap-2">
         <input
-          type="text"
           value={nlQuery}
           onChange={(e) => setNlQuery(e.target.value)}
-          className="flex-1 min-w-[240px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+          placeholder={isAr ? "مثال: الطلاب المتغيبون هذا الأسبوع..." : "e.g. overdue tuition invoices this month..."}
+          className="flex-1 rounded-lg border px-3 py-2 text-xs dark:bg-slate-950"
         />
-        <button
-          type="button"
-          onClick={() => void runFilterParse()}
-          className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
-        >
-          {isAr ? "توليد مرشح آمن" : "Build Safe Filter"}
+        <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white">
+          {isAr ? "تحليل" : "Parse"}
         </button>
-      </div>
-      <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-emerald-300">{nlOutput}</pre>
-    </section>
+      </form>
+      {errorMsg && <div className="text-xs text-rose-600">{errorMsg}</div>}
+      {parsedResult && (
+        <pre dir="ltr" className="overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-emerald-300">
+          {parsedResult}
+        </pre>
+      )}
+    </div>
   );
 }

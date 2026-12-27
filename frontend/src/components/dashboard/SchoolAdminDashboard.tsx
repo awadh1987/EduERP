@@ -1,48 +1,36 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch, type SchoolLandingData } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
-import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
-import CommsWebhooksPanel from "./CommsWebhooksPanel";
-import MediaPipelinePanel from "./MediaPipelinePanel";
-import OnlineLearningDashboardPanel from "./OnlineLearningDashboardPanel";
-import TenantBillingInfraHub, {
-  NextTenantBillingStatusBanner,
-} from "./TenantBillingInfraHub";
-import type { NextSubscriptionStatus } from "@/lib/phaseE10CommercialApi";
 import {
   NextBulkImportExportModal,
   NextPersistentTopbar,
 } from "@/components/shared/PhaseE2ToolbarAndModals";
-import {
-  NextCurriculaStudioPanel,
-  NextRemoteExamsProctorConsole,
-} from "@/components/shared/PhaseE3CurriculaAndExams";
-import { NextPhaseE4ModulePanel } from "@/components/shared/PhaseE4RegistrationLibraryCampus";
-import {
-  NextStaff360Panel,
-  NextStudent360Panel,
-} from "@/components/shared/PhaseE72DossiersPanels";
-import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMotionStudio";
+import TenantBillingInfraHub, {
+  NextTenantBillingStatusBanner,
+} from "@/components/dashboard/TenantBillingInfraHub";
 import {
-  NextApprovalsInboxPanel,
-  NextWorkflowThresholdStudioPanel,
-} from "@/components/shared/PhaseE83ApprovalsWorkspace";
-import {
-  createSeedNextDelegations,
-  createSeedNextInstances,
-  createSeedNextWorkflows,
-  type NextApprovalDelegation,
-  type NextApprovalInstance,
-  type NextApprovalWorkflow,
-} from "@/lib/phaseE83ApprovalsApi";
+  LiveAcademicGradesPanel,
+  LiveApprovalsPanel,
+  LiveAttendancePanel,
+  LiveCampusLifeModulePanel,
+  LiveCurriculaPanel,
+  LiveGradebookPanel,
+  LiveHrPayrollPanel,
+  LiveLibraryInventoryPanel,
+  LiveLmsPanel,
+  LiveRemoteExamsPanel,
+  LiveStudentsPanel,
+  LiveTimetablePanel,
+  LiveTransportPanel,
+} from "@/components/dashboard/LiveModulePanels";
+import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
+import type { NextSubscriptionStatus } from "@/lib/phaseE10CommercialApi";
 
-export type AdminModuleKey =
-  | "approvals"
-  | "approval_workflows"
+type ModuleId =
   | "admissions"
   | "students"
   | "academic_grades"
@@ -53,6 +41,8 @@ export type AdminModuleKey =
   | "remote_exams"
   | "online_learning"
   | "lms_insights"
+  | "approvals"
+  | "approval_workflows"
   | "finance"
   | "budget_vs_actual"
   | "shareholders_equity"
@@ -70,174 +60,94 @@ export type AdminModuleKey =
   | "backups";
 
 const MODULE_NAV: Array<{
-  key: AdminModuleKey;
-  labelEn: string;
-  labelAr: string;
+  id: ModuleId;
   group: "academic" | "finance_ops" | "platform";
+  label_en: string;
+  label_ar: string;
 }> = [
-  { key: "admissions", labelEn: "Admissions", labelAr: "القبول والتسجيل", group: "academic" },
-  { key: "students", labelEn: "Students", labelAr: "شؤون الطلاب", group: "academic" },
-  { key: "academic_grades", labelEn: "Academic Grades (Pre-0–Postgrad)", labelAr: "المراحل والصفوف (تمهيدي–دكتوراه)", group: "academic" },
-  { key: "attendance", labelEn: "Attendance", labelAr: "الحضور والغياب", group: "academic" },
-  { key: "timetable", labelEn: "Timetable", labelAr: "الجدول الدراسي", group: "academic" },
-  { key: "gradebook", labelEn: "Gradebook", labelAr: "سجل الدرجات", group: "academic" },
-  { key: "curricula", labelEn: "Curricula Studio", labelAr: "استوديو المناهج العلمية", group: "academic" },
-  { key: "remote_exams", labelEn: "Remote Exams & Proctoring", labelAr: "الاختبارات عن بُعد والمراقبة", group: "academic" },
-  { key: "online_learning", labelEn: "Online Learning", labelAr: "التعليم الإلكتروني", group: "academic" },
-  { key: "lms_insights", labelEn: "LMS Insights", labelAr: "تحليلات التعلم الإلكتروني", group: "academic" },
-  { key: "approvals", labelEn: "Approvals", labelAr: "الاعتمادات التنفيذية", group: "finance_ops" },
-  { key: "approval_workflows", labelEn: "Approval Workflows", labelAr: "مسارات الاعتماد والحدود", group: "finance_ops" },
-  { key: "finance", labelEn: "Finance & Receipts", labelAr: "المالية والإيصالات", group: "finance_ops" },
-  { key: "budget_vs_actual", labelEn: "Budget vs. Actual", labelAr: "الميزانية مقابل الفعلي", group: "finance_ops" },
-  { key: "shareholders_equity", labelEn: "Shareholders & Equity", labelAr: "الشركاء وحقوق الملكية", group: "finance_ops" },
-  { key: "hr_payroll", labelEn: "HR & Payroll", labelAr: "الموارد والرواتب", group: "finance_ops" },
-  { key: "transport", labelEn: "Transport", labelAr: "النقل المدرسي", group: "finance_ops" },
-  { key: "library_inventory", labelEn: "Multi-Scope Libraries", labelAr: "المكتبات متعددة النطاق", group: "finance_ops" },
-  { key: "health_counseling", labelEn: "Health & Counseling", labelAr: "العيادة والإرشاد", group: "finance_ops" },
-  { key: "canteen_wallet", labelEn: "Wallet & Canteen POS", labelAr: "المحفظة والمقصف", group: "finance_ops" },
-  { key: "campus_life_hub", labelEn: "Substitutions, Hostel & QA", labelAr: "الاحتياط والسكن والفعاليات والجودة", group: "finance_ops" },
-  { key: "billing_infra", labelEn: "Billing & Infrastructure", labelAr: "الفوترة والبنية التحتية", group: "platform" },
-  { key: "branding", labelEn: "White-Label Branding", labelAr: "الهوية والألوان", group: "platform" },
-  { key: "cms", labelEn: "Landing Page CMS", labelAr: "إدارة الموقع", group: "platform" },
-  { key: "media", labelEn: "Media Manager", labelAr: "مدير الوسائط", group: "platform" },
-  { key: "templates", labelEn: "Message Templates", labelAr: "قوالب الإشعارات", group: "platform" },
-  { key: "backups", labelEn: "School Backups", labelAr: "النسخ الاحتياطي", group: "platform" },
-];
-
-const LOCKED_FX_RATE = 530;
-
-const BUDGET_VS_ACTUAL_LINES = [
-  { glCode: "4100", labelEn: "Tuition Revenue (Stepped H1/H2)", labelAr: "إيرادات الرسوم الدراسية (فصل 1 و 2)", costClass: "REVENUE" as const, h1Planned: 20400000, h1Actual: 19650000, h2Planned: 15600000, h2Actual: 14820000 },
-  { glCode: "5400", labelEn: "Rent, Utilities & Campus Maintenance", labelAr: "الإيجار والكهرباء وصيانة المباني", costClass: "OPEX" as const, h1Planned: 2880000, h1Actual: 2940000, h2Planned: 2880000, h2Actual: 2790000 },
-  { glCode: "5210", labelEn: "Taxes, Zakat & Licensing", labelAr: "الضرائب والزكاة والتراخيص", costClass: "OPEX" as const, h1Planned: 1017500, h1Actual: 1017500, h2Planned: 1017500, h2Actual: 1017500 },
-  { glCode: "5200", labelEn: "Academic & Admin Salaries", labelAr: "رواتب الكادر التعليمي والإداري", costClass: "OPEX" as const, h1Planned: 2700000, h1Actual: 2700000, h2Planned: 2700000, h2Actual: 2680000 },
-  { glCode: "5110", labelEn: "Bus Drivers Wages", labelAr: "أجور سائقي الحافلات", costClass: "OPEX" as const, h1Planned: 720000, h1Actual: 720000, h2Planned: 480000, h2Actual: 480000 },
-  { glCode: "5120", labelEn: "Daily Laborers & Incentives", labelAr: "أجور العمال اليوميين والحوافز", costClass: "OPEX" as const, h1Planned: 305000, h1Actual: 342000, h2Planned: 305000, h2Actual: 318000 },
-  { glCode: "5300", labelEn: "Consumables, Stationery & Spares", labelAr: "القرطاسية والمستلزمات وقطع الغيار", costClass: "OPEX" as const, h1Planned: 945000, h1Actual: 910000, h2Planned: 945000, h2Actual: 925000 },
-  { glCode: "1500", labelEn: "Fixed Assets — IT, Printers & Phones", labelAr: "أصول ثابتة — أجهزة حاسوب وطابعات وهواتف", costClass: "CAPEX" as const, h1Planned: 1450000, h1Actual: 1680000, h2Planned: 750000, h2Actual: 820000 },
-];
-
-const SHAREHOLDERS_SEED = [
-  { partnerCode: "PRT-01", nameEn: "Sheikh Khalid Al-Mansoor", nameAr: "الشيخ خالد المنصور", roleType: "FOUNDER", shares: 10, capitalYer: 9884500, pct: 25.0, glCode: "3100", status: "ACTIVE" },
-  { partnerCode: "PRT-02", nameEn: "Dr. Tariq Al-Haddad", nameAr: "د. طارق الحداد", roleType: "MANAGING_PARTNER", shares: 8, capitalYer: 7907600, pct: 20.0, glCode: "3100", status: "ACTIVE" },
-  { partnerCode: "PRT-03", nameEn: "Eng. Rami Al-Sadiq", nameAr: "م. رامي الصادق", roleType: "CUSTODIAN_PARTNER", shares: 6, capitalYer: 5930700, pct: 15.0, glCode: "3100", status: "ACTIVE" },
-  { partnerCode: "PRT-04", nameEn: "Ms. Huda Al-Sharif", nameAr: "أ. هدى الشريف", roleType: "CUSTODIAN_PARTNER", shares: 5, capitalYer: 4942250, pct: 12.5, glCode: "3100", status: "ACTIVE" },
-  { partnerCode: "PRT-05", nameEn: "Dr. Nadia Al-Ghamdi", nameAr: "د. نادية الغامدي", roleType: "INVESTOR", shares: 4, capitalYer: 3953800, pct: 10.0, glCode: "3100", status: "ACTIVE" },
-  { partnerCode: "PRT-06", nameEn: "Mr. Faisal Al-Harbi", nameAr: "أ. فيصل الحربي", roleType: "INVESTOR", shares: 4, capitalYer: 3953800, pct: 10.0, glCode: "3100", status: "ACTIVE" },
-  { partnerCode: "PRT-07", nameEn: "Institutional Endowment Fund", nameAr: "صندوق الوقف التعليمي", roleType: "INSTITUTIONAL", shares: 3, capitalYer: 2965350, pct: 7.5, glCode: "3100", status: "ACTIVE" },
-];
-
-const SEPARATED_GRADE_SECTIONS: Array<{
-  seq: number;
-  stageCode: "PRE_K" | "PRIMARY" | "PREP" | "SECONDARY" | "COLLEGE" | "POSTGRAD";
-  gradeCode: string;
-  nameEn: string;
-  nameAr: string;
-  sectionCode: string;
-  genderScope: "MALE" | "FEMALE" | "MIXED";
-}> = [
-  { seq: 1, stageCode: "PRE_K", gradeCode: "PRE0", nameEn: "Pre-0 / Nursery", nameAr: "تمهيدي مبكر / حضانة", sectionCode: "PRE0-A", genderScope: "MIXED" },
-  { seq: 2, stageCode: "PRE_K", gradeCode: "KG1", nameEn: "Kindergarten 1", nameAr: "روضة 1 (KG1)", sectionCode: "KG1-A", genderScope: "MIXED" },
-  { seq: 3, stageCode: "PRE_K", gradeCode: "KG2", nameEn: "Kindergarten 2", nameAr: "روضة 2 (KG2)", sectionCode: "KG2-A", genderScope: "MIXED" },
-  ...[
-    { seq: 4, stageCode: "PRIMARY" as const, num: 1, nameEn: "Grade 1 Primary", nameAr: "الصف الأول ابتدائي" },
-    { seq: 5, stageCode: "PRIMARY" as const, num: 2, nameEn: "Grade 2 Primary", nameAr: "الصف الثاني ابتدائي" },
-    { seq: 6, stageCode: "PRIMARY" as const, num: 3, nameEn: "Grade 3 Primary", nameAr: "الصف الثالث ابتدائي" },
-    { seq: 7, stageCode: "PRIMARY" as const, num: 4, nameEn: "Grade 4 Primary", nameAr: "الصف الرابع ابتدائي" },
-    { seq: 8, stageCode: "PRIMARY" as const, num: 5, nameEn: "Grade 5 Primary", nameAr: "الصف الخامس ابتدائي" },
-    { seq: 9, stageCode: "PRIMARY" as const, num: 6, nameEn: "Grade 6 Primary", nameAr: "الصف السادس ابتدائي" },
-    { seq: 10, stageCode: "PREP" as const, num: 7, nameEn: "Grade 7 Preparatory", nameAr: "الصف السابع إعدادي" },
-    { seq: 11, stageCode: "PREP" as const, num: 8, nameEn: "Grade 8 Preparatory", nameAr: "الصف الثامن إعدادي" },
-    { seq: 12, stageCode: "PREP" as const, num: 9, nameEn: "Grade 9 Preparatory", nameAr: "الصف التاسع إعدادي" },
-    { seq: 13, stageCode: "SECONDARY" as const, num: 10, nameEn: "Grade 10 Secondary", nameAr: "الصف الأول ثانوي" },
-    { seq: 14, stageCode: "SECONDARY" as const, num: 11, nameEn: "Grade 11 Secondary", nameAr: "الصف الثاني ثانوي" },
-    { seq: 15, stageCode: "SECONDARY" as const, num: 12, nameEn: "Grade 12 Secondary", nameAr: "الصف الثالث ثانوي" },
-  ].flatMap((g) => [
-    { seq: g.seq, stageCode: g.stageCode, gradeCode: `G${g.num}`, nameEn: g.nameEn, nameAr: g.nameAr, sectionCode: `${g.num}-A`, genderScope: "MALE" as const },
-    { seq: g.seq, stageCode: g.stageCode, gradeCode: `G${g.num}`, nameEn: g.nameEn, nameAr: g.nameAr, sectionCode: `${g.num}-B`, genderScope: "FEMALE" as const },
-  ]),
-  { seq: 16, stageCode: "COLLEGE", gradeCode: "COL-FOUND", nameEn: "Foundation Year", nameAr: "السنة التمهيدية / الدبلوم", sectionCode: "FOUND-A", genderScope: "MIXED" },
-  { seq: 17, stageCode: "COLLEGE", gradeCode: "COL-Y1", nameEn: "College Year 1 (Freshman)", nameAr: "بكالوريوس — سنة أولى", sectionCode: "Y1-A", genderScope: "MIXED" },
-  { seq: 18, stageCode: "COLLEGE", gradeCode: "COL-Y2", nameEn: "College Year 2 (Sophomore)", nameAr: "بكالوريوس — سنة ثانية", sectionCode: "Y2-A", genderScope: "MIXED" },
-  { seq: 19, stageCode: "COLLEGE", gradeCode: "COL-Y3", nameEn: "College Year 3 (Junior)", nameAr: "بكالوريوس — سنة ثالثة", sectionCode: "Y3-A", genderScope: "MIXED" },
-  { seq: 20, stageCode: "COLLEGE", gradeCode: "COL-Y4", nameEn: "College Year 4 (Senior)", nameAr: "بكالوريوس — سنة رابعة", sectionCode: "Y4-A", genderScope: "MIXED" },
-  { seq: 21, stageCode: "POSTGRAD", gradeCode: "PG-DIP", nameEn: "Higher Diploma", nameAr: "الدبلوم العالي", sectionCode: "PGDIP-A", genderScope: "MIXED" },
-  { seq: 22, stageCode: "POSTGRAD", gradeCode: "PG-MSC", nameEn: "Master's Program (MSc)", nameAr: "برنامج الماجستير", sectionCode: "MSC-A", genderScope: "MIXED" },
-  { seq: 23, stageCode: "POSTGRAD", gradeCode: "PG-PHD", nameEn: "Doctoral Program (PhD)", nameAr: "برنامج الدكتوراه", sectionCode: "PHD-A", genderScope: "MIXED" },
+  { id: "admissions", group: "academic", label_en: "Admissions & Registration", label_ar: "القبول والتسجيل" },
+  { id: "students", group: "academic", label_en: "Student Affairs", label_ar: "شؤون الطلاب" },
+  { id: "academic_grades", group: "academic", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
+  { id: "attendance", group: "academic", label_en: "Attendance", label_ar: "الحضور والغياب" },
+  { id: "timetable", group: "academic", label_en: "Timetable", label_ar: "الجدول الدراسي" },
+  { id: "gradebook", group: "academic", label_en: "Gradebook", label_ar: "سجل الدرجات" },
+  { id: "curricula", group: "academic", label_en: "Curriculum Studio", label_ar: "استوديو المناهج العلمية" },
+  { id: "remote_exams", group: "academic", label_en: "Online Exams & Proctoring", label_ar: "الاختبارات عن بُعد والمراقبة" },
+  { id: "online_learning", group: "academic", label_en: "E-Learning / LMS", label_ar: "التعليم الإلكتروني" },
+  { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني" },
+  { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
+  { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
+  { id: "finance", group: "finance_ops", label_en: "Finance & Receipts", label_ar: "المالية والإيصالات" },
+  { id: "budget_vs_actual", group: "finance_ops", label_en: "Budget vs. Actual", label_ar: "الميزانية مقابل الفعلي" },
+  { id: "shareholders_equity", group: "finance_ops", label_en: "Partners & Equity", label_ar: "الشركاء وحقوق الملكية" },
+  { id: "hr_payroll", group: "finance_ops", label_en: "HR & Payroll", label_ar: "الموارد والرواتب" },
+  { id: "transport", group: "finance_ops", label_en: "School Transport", label_ar: "النقل المدرسي" },
+  { id: "library_inventory", group: "finance_ops", label_en: "Multi-Scope Libraries", label_ar: "المكتبات متعددة النطاق" },
+  { id: "health_counseling", group: "finance_ops", label_en: "Clinic & Counseling", label_ar: "العيادة والإرشاد" },
+  { id: "canteen_wallet", group: "finance_ops", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف" },
+  { id: "campus_life_hub", group: "finance_ops", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
+  { id: "billing_infra", group: "platform", label_en: "Billing & Infrastructure", label_ar: "الفوترة والبنية التحتية" },
+  { id: "branding", group: "platform", label_en: "Branding & Colors", label_ar: "الهوية والألوان" },
+  { id: "cms", group: "platform", label_en: "Website CMS & Motion Studio", label_ar: "إدارة الموقع" },
+  { id: "media", group: "platform", label_en: "Media Manager", label_ar: "مدير الوسائط" },
+  { id: "templates", group: "platform", label_en: "Notification Templates", label_ar: "قوالب الإشعارات" },
+  { id: "backups", group: "platform", label_en: "School Backups", label_ar: "النسخ الاحتياطي" },
 ];
 
 interface SchoolAdminDashboardProps {
   tenantSlug?: string;
+  initialTenantSlug?: string;
+  initialLanding?: SchoolLandingData | null;
   initialLandingPage?: SchoolLandingData | null;
   initialLandingMotion?: NextLandingMotionConfig | null;
 }
 
-function resolveDashboardSubdomainSlug(): string {
-  if (typeof window === "undefined") return "";
-  const host = window.location.hostname.toLowerCase();
-  const base = (process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online").toLowerCase();
-  if (host.endsWith(`.${base}`)) {
-    const sub = host.slice(0, -(base.length + 1));
-    if (sub && !sub.includes(".") && sub !== "www") {
-      return sub;
-    }
-  }
-  return "";
-}
-
 export default function SchoolAdminDashboard({
   tenantSlug,
+  initialTenantSlug,
+  initialLanding,
   initialLandingPage,
   initialLandingMotion,
-}: SchoolAdminDashboardProps = {}) {
-  const { locale, dir, isAr, brand, toggleLocale, updateBrandTheme, updateBrandMeta } = useLocale();
-  const activeSlug = (
-    tenantSlug ||
-    (brand.slug && brand.slug !== "alnoor-academy" ? brand.slug : "") ||
-    resolveDashboardSubdomainSlug() ||
-    brand.slug ||
-    "school"
-  )
-    .trim()
-    .toLowerCase();
-  const [activeModule, setActiveModule] = useState<AdminModuleKey>("finance");
-  const [notice, setNotice] = useState<string | null>(null);
+}: SchoolAdminDashboardProps) {
+  const effectiveLanding = initialLandingPage || initialLanding || undefined;
+  const effectiveSlug = tenantSlug || initialTenantSlug;
+  const { locale, dir, isAr, brand } = useLocale();
+  const [activeModule, setActiveModule] = useState<ModuleId>("admissions");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [activeCampusId, setActiveCampusId] = useState("");
+  const [activeYearId, setActiveYearId] = useState("");
   const [billingStatus, setBillingStatus] = useState<NextSubscriptionStatus>("ACTIVE");
-  const [bulkImportOpen, setBulkImportOpen] = useState(false);
-  const [enabledModules, setEnabledModules] = useState<Record<string, boolean>>({
-    library_inventory: true,
-    health_counseling: true,
-    canteen_wallet: true,
-    campus_life_hub: true,
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // 1. Admissions live state
+  const [applications, setApplications] = useState<Array<Record<string, unknown>>>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
+
+  // 2. Finance & Receipts live state
+  const [receipts, setReceipts] = useState<Array<Record<string, unknown>>>([]);
+  const [invoices, setInvoices] = useState<Array<Record<string, unknown>>>([]);
+  const [journals, setJournals] = useState<Array<Record<string, unknown>>>([]);
+
+  // 3. Budget vs Actual live state
+  const [budgetLines, setBudgetLines] = useState<Array<Record<string, unknown>>>([]);
+  const [budgetForm, setBudgetForm] = useState({
+    gl_code: "5100",
+    cost_class: "OPEX" as "OPEX" | "CAPEX",
+    period_half: "H1" as "H1" | "H2" | "ANNUAL",
+    planned_amount: 5000,
+    line_description_en: "",
+    line_description_ar: "",
   });
 
-  // Phase E8.3: Executive Approvals, Workflows & Delegations
-  const [approvalWorkflows, setApprovalWorkflows] = useState<NextApprovalWorkflow[]>(() =>
-    createSeedNextWorkflows(),
-  );
-  const [approvalInstances, setApprovalInstances] = useState<NextApprovalInstance[]>(() =>
-    createSeedNextInstances(activeSlug),
-  );
-  const [approvalDelegations, setApprovalDelegations] = useState<NextApprovalDelegation[]>(() =>
-    createSeedNextDelegations(),
-  );
-  const pendingApprovalsCount = approvalInstances.filter(
-    (i) => !i.isMine && (i.status === "IN_PROGRESS" || i.status === "CHANGES_REQUESTED"),
-  ).length;
+  // 4. Shareholders & Equity live state
+  const [shareholders, setShareholders] = useState<Array<Record<string, unknown>>>([]);
+  const [custodians, setCustodians] = useState<Array<Record<string, unknown>>>([]);
 
-  // Admissions state
-  const [applications, setApplications] = useState([
-    { id: "app-101", ref: "APP-2026-4F9A12", nameEn: "Layla Tariq Al-Mansoor", nameAr: "ليلى طارق المنصور", grade: "Grade 4", status: "ACCEPTED" },
-    { id: "app-102", ref: "APP-2026-8B2C77", nameEn: "Yousef Adel Al-Sharabi", nameAr: "يوسف عادل الشرعبي", grade: "Grade 11", status: "APPLIED" },
-  ]);
-
-  // Pending bank receipts verification queue
-  const [bankReceipts, setBankReceipts] = useState([
-    { id: "rcp-501", receiptNo: "RCP-2026-0081", student: "Omar Tariq", method: "BANK_TRANSFER", amount: 450, refNo: "KUR-882910", status: "PENDING_VERIFICATION" },
-    { id: "rcp-502", receiptNo: "RCP-2026-0082", student: "Sara Nadia", method: "CASH", amount: 320, refNo: "CASH-MAIN-09", status: "VERIFIED" },
-  ]);
-
-  // Branding state synced to live CSS variables
+  // 5. Branding form
   const [brandForm, setBrandForm] = useState({
     brand_name_en: brand.brand_name_en,
     brand_name_ar: brand.brand_name_ar,
@@ -247,607 +157,551 @@ export default function SchoolAdminDashboard({
     hide_platform_branding: brand.hide_platform_branding,
   });
 
-  // CMS state hydrated from live tenant landing page
+  // 6. CMS form (preserves full landing page structure so saving never wipes sections/contact)
+  const [cmsData, setCmsData] = useState<SchoolLandingData | null>(effectiveLanding || null);
   const [cmsForm, setCmsForm] = useState({
-    hero_title_en: initialLandingPage?.hero_title_en || brand.brand_name_en,
-    hero_title_ar: initialLandingPage?.hero_title_ar || brand.brand_name_ar,
-    admissions_open: initialLandingPage?.admissions_open ?? true,
-    contact_phone: initialLandingPage?.contact_json?.phone || "",
+    hero_title_en: effectiveLanding?.hero_title_en || "",
+    hero_title_ar: effectiveLanding?.hero_title_ar || "",
+    hero_subtitle_en: effectiveLanding?.hero_subtitle_en || "",
+    hero_subtitle_ar: effectiveLanding?.hero_subtitle_ar || "",
+    about_en: effectiveLanding?.about_en || "",
+    about_ar: effectiveLanding?.about_ar || "",
+    admissions_open: effectiveLanding?.admissions_open ?? true,
+    contact_phone: effectiveLanding?.contact_json?.phone || "",
+    contact_email: effectiveLanding?.contact_json?.email || "",
   });
 
-  useEffect(() => {
-    if (initialLandingPage) return;
-    let cancelled = false;
-    fetch("/api/v1/cms/landing-page", { cache: "no-store", credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: SchoolLandingData | null) => {
-        if (cancelled || !data) return;
-        setCmsForm({
-          hero_title_en: data.hero_title_en || brand.brand_name_en,
-          hero_title_ar: data.hero_title_ar || brand.brand_name_ar,
-          admissions_open: data.admissions_open ?? true,
-          contact_phone: data.contact_json?.phone || "",
-        });
-      })
-      .catch(() => {
-        // ignore network error
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [initialLandingPage, brand.brand_name_en, brand.brand_name_ar]);
+  // 7. Media manager live state
+  const [mediaAssets, setMediaAssets] = useState<Array<Record<string, unknown>>>([]);
 
-  // Media assets
-  const [mediaAssets, setMediaAssets] = useState([
-    { id: "m-1", folder: "branding", fileName: "school-logo-light.svg", sizeKb: 24 },
-    { id: "m-2", folder: "receipts", fileName: "kuraimi-slip-882910.jpg", sizeKb: 318 },
-    { id: "m-3", folder: "report_cards", fileName: "report-card-ADM-2026-0001-ar.pdf", sizeKb: 142 },
-  ]);
+  // 8. Templates & Outbox live state
+  const [templates, setTemplates] = useState<Array<Record<string, unknown>>>([]);
+  const [outboxRows, setOutboxRows] = useState<Array<Record<string, unknown>>>([]);
+  const [tplForm, setTplForm] = useState({
+    event_code: "ATTENDANCE_ABSENCE",
+    channel: "WHATSAPP",
+    locale: "ar",
+    subject: "",
+    body_template: "نود إشعاركم بتغيب الطالب {{student_name}} اليوم {{date}}.",
+  });
 
-  // Omnichannel template editor
-  const [templateChannel, setTemplateChannel] = useState<"WHATSAPP" | "SMS" | "EMAIL" | "PUSH">("WHATSAPP");
-  const [templateEvent, setTemplateEvent] = useState("ABSENCE_ALERT");
-  const [templateBodyAr, setTemplateBodyAr] = useState(
-    "عزيزي ولي الأمر، نفيدكم بغياب الطالب {{student_name}} اليوم {{date}}.",
-  );
-  const [templateBodyEn, setTemplateBodyEn] = useState(
-    "Dear Parent, {{student_name}} was marked absent on {{date}}.",
-  );
+  // 9. Backups live state
+  const [backups, setBackups] = useState<Array<{ bundle_name: string; size_mb: number; created_at_utc?: string; tier?: string }>>([]);
 
-  // Per-school backups
-  const [backups, setBackups] = useState(() => [
-    { id: "b-1", fileName: `${activeSlug}_2026-12-24_0200.dump.enc`, sizeMb: 48.2, createdAt: "2026-12-24 02:00 UTC" },
-    { id: "b-2", fileName: `${activeSlug}_2026-12-23_0200.dump.enc`, sizeMb: 47.9, createdAt: "2026-12-23 02:00 UTC" },
-  ]);
-
-  // Phase 8: Budget vs. Actual & Equity live state (with seed fallback)
-  const [budgetPeriod, setBudgetPeriod] = useState<"ANNUAL" | "H1" | "H2">("ANNUAL");
-  const [displayCurrency, setDisplayCurrency] = useState<"YER" | "USD">("YER");
-  const [fxRate, setFxRate] = useState<number>(LOCKED_FX_RATE);
-  const [bvaLines, setBvaLines] = useState(BUDGET_VS_ACTUAL_LINES);
-  const [shareholders, setShareholders] = useState(SHAREHOLDERS_SEED);
-
-  // Phase 8: Custodian Clearing (GL 1150) interactive state
-  const [custodians, setCustodians] = useState([
-    {
-      id: "cc-1",
-      entryCode: "CC-2026-001",
-      partnerCode: "PRT-03",
-      nameEn: "Eng. Rami Al-Sadiq (Boys Campus Collections)",
-      nameAr: "م. رامي الصادق (تحصيلات فرع البنين)",
-      holdingYer: 4500000,
-      settledYer: 0,
-      status: "OPEN" as "OPEN" | "SETTLED",
-      glCode: "1150",
-    },
-    {
-      id: "cc-2",
-      entryCode: "CC-2026-002",
-      partnerCode: "PRT-04",
-      nameEn: "Ms. Huda Al-Sharif (Girls Campus Collections)",
-      nameAr: "أ. هدى الشريف (تحصيلات فرع البنات)",
-      holdingYer: 3300000,
-      settledYer: 0,
-      status: "OPEN" as "OPEN" | "SETTLED",
-      glCode: "1150",
-    },
-  ]);
-
-  // Phase 8: Academic Grades filter state
-  const [stageFilter, setStageFilter] = useState<"ALL" | "PRE_K" | "PRIMARY" | "PREP" | "SECONDARY" | "COLLEGE" | "POSTGRAD">("ALL");
-  const [genderFilter, setGenderFilter] = useState<"ALL" | "MALE" | "FEMALE" | "MIXED">("ALL");
-
-  useEffect(() => {
-    let cancelled = false;
-    if (activeModule === "budget_vs_actual") {
-      clientApiFetch<{
-        locked_fx_rate?: number;
-        lines?: Array<{
-          gl_code: string;
-          category?: string;
-          cost_class: "REVENUE" | "OPEX" | "CAPEX";
-          h1?: { planned_yer?: number; actual_yer?: number };
-          h2?: { planned_yer?: number; actual_yer?: number };
-        }>;
-      }>("/api/v1/finance/reports/budget-vs-actual", { method: "GET", locale })
-        .then((res) => {
-          if (cancelled || !res) return;
-          if (typeof res.locked_fx_rate === "number" && res.locked_fx_rate > 0) {
-            setFxRate(res.locked_fx_rate);
-          }
-          if (Array.isArray(res.lines) && res.lines.length > 0) {
-            setBvaLines(
-              res.lines.map((row) => ({
-                glCode: row.gl_code,
-                labelEn: row.category || row.gl_code,
-                labelAr: row.category || row.gl_code,
-                costClass: row.cost_class,
-                h1Planned: Number(row.h1?.planned_yer ?? 0),
-                h1Actual: Number(row.h1?.actual_yer ?? 0),
-                h2Planned: Number(row.h2?.planned_yer ?? 0),
-                h2Actual: Number(row.h2?.actual_yer ?? 0),
-              })),
-            );
-          }
-        })
-        .catch(() => {
-          // Retain seeded executive preview data when backend is offline
-        });
-    } else if (activeModule === "shareholders_equity") {
-      clientApiFetch<{
-        fx_rate_used?: number;
-        shareholders?: Array<{
-          partner_code: string;
-          partner_name_en: string;
-          partner_name_ar?: string;
-          role_type: string;
-          share_units?: number;
-          capital_amount: number;
-          ownership_pct: number;
-          gl_account_code?: string;
-          status?: string;
-        }>;
-        custodian_clearing?: Array<{
-          id: string;
-          entry_code?: string;
-          partner_code: string;
-          partner_name_en?: string;
-          partner_name_ar?: string;
-          holding_amount: number;
-          settled_amount: number;
-          status: string;
-          gl_account_code?: string;
-        }>;
-      }>("/api/v1/finance/equity", { method: "GET", locale })
-        .then((res) => {
-          if (cancelled || !res) return;
-          if (typeof res.fx_rate_used === "number" && res.fx_rate_used > 0) {
-            setFxRate(res.fx_rate_used);
-          }
-          if (Array.isArray(res.shareholders) && res.shareholders.length > 0) {
-            setShareholders(
-              res.shareholders.map((p) => ({
-                partnerCode: p.partner_code,
-                nameEn: p.partner_name_en,
-                nameAr: p.partner_name_ar || p.partner_name_en,
-                roleType: p.role_type,
-                shares: Number(p.share_units ?? 0),
-                capitalYer: Number(p.capital_amount ?? 0),
-                pct: Number(p.ownership_pct ?? 0),
-                glCode: p.gl_account_code || "3100",
-                status: p.status || "ACTIVE",
-              })),
-            );
-          }
-          if (Array.isArray(res.custodian_clearing) && res.custodian_clearing.length > 0) {
-            setCustodians(
-              res.custodian_clearing.map((c) => ({
-                id: c.id,
-                entryCode: c.entry_code || c.id,
-                partnerCode: c.partner_code,
-                nameEn: c.partner_name_en || c.partner_code,
-                nameAr: c.partner_name_ar || c.partner_name_en || c.partner_code,
-                holdingYer: Number(c.holding_amount ?? 0),
-                settledYer: Number(c.settled_amount ?? 0),
-                status: c.status === "SETTLED" ? ("SETTLED" as const) : ("OPEN" as const),
-                glCode: c.gl_account_code || "1150",
-              })),
-            );
-          }
-        })
-        .catch(() => {
-          // Retain seeded equity data when backend is offline
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [activeModule, locale]);
-
-  const formatMoney = (yerAmount: number) => {
-    if (displayCurrency === "USD") {
-      return `$${(yerAmount / fxRate).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    }
-    return `${yerAmount.toLocaleString("en-US")} YER`;
-  };
-
-  async function handleSettleCustodian(id: string) {
-    const target = custodians.find((c) => c.id === id);
-    const openAmount = target ? Math.max(0, target.holdingYer - target.settledYer) : 0;
-    if (openAmount <= 0) return;
-
-    setCustodians((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, settledYer: c.holdingYer, status: "SETTLED" } : c)),
-    );
+  const refreshApprovalsCount = useCallback(async () => {
     try {
-      await clientApiFetch(`/api/v1/finance/custodian-clearing/${id}/settle`, {
+      const res = await clientApiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+        "/api/v1/approvals/instances?status=PENDING",
+        { locale },
+      );
+      const list = Array.isArray(res) ? res : res.items || [];
+      setPendingApprovalsCount(list.filter((x) => String(x.status) === "PENDING").length);
+    } catch {
+      setPendingApprovalsCount(0);
+    }
+  }, [locale]);
+
+  useEffect(() => {
+    refreshApprovalsCount();
+    clientApiFetch<{ entitlements?: { status?: NextSubscriptionStatus } }>("/api/v1/billing/subscription", { locale })
+      .then((res) => {
+        if (res?.entitlements?.status) setBillingStatus(res.entitlements.status);
+      })
+      .catch(() => {});
+  }, [locale, refreshApprovalsCount]);
+
+  // Load module-specific data cleanly on tab change
+  const loadActiveModuleData = useCallback(async () => {
+    setErrorMsg(null);
+    if (activeModule === "admissions") {
+      setLoadingApps(true);
+      try {
+        const qs = activeCampusId ? `?campus_id=${encodeURIComponent(activeCampusId)}` : "";
+        const rows = await clientApiFetch<Array<Record<string, unknown>>>(`/api/v1/sis/admissions${qs}`, { locale });
+        setApplications(Array.isArray(rows) ? rows : []);
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load admissions.");
+      } finally {
+        setLoadingApps(false);
+      }
+    } else if (activeModule === "finance") {
+      try {
+        const [rcp, inv, jr] = await Promise.all([
+          clientApiFetch<Array<Record<string, unknown>>>("/api/v1/finance/receipts", { locale }).catch(() => []),
+          clientApiFetch<Array<Record<string, unknown>>>("/api/v1/finance/invoices", { locale }).catch(() => []),
+          clientApiFetch<Array<Record<string, unknown>>>("/api/v1/finance/journals", { locale }).catch(() => []),
+        ]);
+        setReceipts(Array.isArray(rcp) ? rcp : []);
+        setInvoices(Array.isArray(inv) ? inv : []);
+        setJournals(Array.isArray(jr) ? jr : []);
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load finance data.");
+      }
+    } else if (activeModule === "budget_vs_actual") {
+      try {
+        const res = await clientApiFetch<{ lines?: Array<Record<string, unknown>> }>(
+          "/api/v1/finance/reports/budget-vs-actual",
+          { locale },
+        );
+        setBudgetLines(Array.isArray(res.lines) ? res.lines : []);
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load budget vs. actual report.");
+      }
+    } else if (activeModule === "shareholders_equity") {
+      try {
+        const res = await clientApiFetch<{
+          shareholders?: Array<Record<string, unknown>>;
+          custodian_clearing?: Array<Record<string, unknown>>;
+        }>("/api/v1/finance/equity", { locale });
+        setShareholders(Array.isArray(res.shareholders) ? res.shareholders : []);
+        setCustodians(Array.isArray(res.custodian_clearing) ? res.custodian_clearing : []);
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load equity ledger.");
+      }
+    } else if (activeModule === "cms") {
+      clientApiFetch<SchoolLandingData>("/api/v1/cms/landing-page", { locale })
+        .then((lp) => {
+          setCmsData(lp);
+          setCmsForm({
+            hero_title_en: lp.hero_title_en || "",
+            hero_title_ar: lp.hero_title_ar || "",
+            hero_subtitle_en: lp.hero_subtitle_en || "",
+            hero_subtitle_ar: lp.hero_subtitle_ar || "",
+            about_en: lp.about_en || "",
+            about_ar: lp.about_ar || "",
+            admissions_open: lp.admissions_open ?? true,
+            contact_phone: lp.contact_json?.phone || "",
+            contact_email: lp.contact_json?.email || "",
+          });
+        })
+        .catch(() => {});
+    } else if (activeModule === "media") {
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/cms/media", { locale })
+        .then((rows) => setMediaAssets(Array.isArray(rows) ? rows : []))
+        .catch((err: unknown) => setErrorMsg(err instanceof Error ? err.message : "Failed to load media assets."));
+    } else if (activeModule === "templates") {
+      Promise.all([
+        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/communications/templates", { locale }).catch(() => []),
+        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/communications/outbox", { locale }).catch(() => []),
+      ]).then(([tRows, oRows]) => {
+        setTemplates(Array.isArray(tRows) ? tRows : []);
+        setOutboxRows(Array.isArray(oRows) ? oRows : []);
+      });
+    } else if (activeModule === "backups") {
+      clientApiFetch<{ snapshots?: Array<{ bundle_name: string; size_mb: number; created_at_utc?: string; tier?: string }> }>(
+        "/api/v1/system/backups",
+        { locale },
+      )
+        .then((res) => setBackups(Array.isArray(res.snapshots) ? res.snapshots : []))
+        .catch((err: unknown) => setErrorMsg(err instanceof Error ? err.message : "Failed to load school backups."));
+    }
+  }, [activeModule, activeCampusId, locale]);
+
+  useEffect(() => {
+    loadActiveModuleData();
+  }, [loadActiveModuleData]);
+
+  // Actions
+  async function handleReviewApplication(appId: string, nextStatus: "UNDER_REVIEW" | "REJECTED") {
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await clientApiFetch(`/api/v1/sis/admissions/${appId}/review`, {
+        method: "PATCH",
+        locale,
+        body: JSON.stringify({ status: nextStatus, notes: `Updated to ${nextStatus}` }),
+      });
+      setNotice(isAr ? "تم تحديث حالة طلب القبول." : `Application updated to ${nextStatus}.`);
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to update application.");
+    }
+  }
+
+  async function handleApproveApplication(appId: string) {
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await clientApiFetch(`/api/v1/sis/admissions/${appId}/approve`, {
         method: "POST",
         locale,
-        body: JSON.stringify({
-          amount: openAmount,
-          payment_method: "BANK_TRANSFER",
-        }),
+        body: JSON.stringify({}),
       });
-    } catch {
-      // Optimistic local confirmation when previewing without live backend
+      setNotice(isAr ? "تم اعتماد الطلب وتسجيل الطالب رسمياً." : "Application approved and student enrolled.");
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to approve application.");
     }
-    setNotice(
-      isAr
-        ? "تم تسوية عهدة المحصل وترحيل الرصيد من GL 1150 إلى الصندوق/البنك GL 1102."
-        : "Custodian balance remitted from GL 1150 to Bank Account GL 1102.",
-    );
   }
 
-  async function handleApproveApplication(id: string) {
-    setApplications((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, status: "ENROLLED" } : a)),
-    );
-    try {
-      await clientApiFetch(`/api/v1/sis/admissions/${id}/approve`, { method: "POST", locale });
-    } catch {
-      // Optimistic local confirmation when previewing without live backend
-    }
-    setNotice(isAr ? "تم اعتماد الطلب وتوليد الرقم الأكاديمي للطالب." : "Application approved and student enrolled.");
-  }
-
-  async function handleVerifyReceipt(id: string, decision: "VERIFIED" | "REJECTED") {
+  async function handleVerifyReceipt(receiptId: string, decision: "VERIFIED" | "REJECTED") {
+    setNotice(null);
+    setErrorMsg(null);
     const apiDecision = decision === "VERIFIED" ? "APPROVE" : "REJECT";
-    setBankReceipts((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, status: decision } : r)),
-    );
     try {
-      await clientApiFetch(`/api/v1/finance/receipts/${id}/verify`, {
+      await clientApiFetch(`/api/v1/finance/receipts/${receiptId}/verify`, {
         method: "PATCH",
         locale,
         body: JSON.stringify({ decision: apiDecision }),
       });
-    } catch {
-      // Optimistic update
+      setNotice(
+        decision === "VERIFIED"
+          ? isAr
+            ? "تم اعتماد الإيصال وترحيل القيد المحاسبي المزدوج إلى دفتر الأستاذ العام."
+            : "Receipt verified and balanced double-entry GL journal posted."
+          : isAr
+            ? "تم رفض الإيصال."
+            : "Receipt rejected.",
+      );
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Receipt verification failed.");
     }
-    setNotice(
-      decision === "VERIFIED"
-        ? isAr
-          ? "تم توثيق الإيصال وترحيل القيد المحاسبي المزدوج."
-          : "Receipt verified and balanced General Ledger journal posted."
-        : isAr
-          ? "تم رفض الإيصال البنكي."
-          : "Bank transfer receipt rejected.",
-    );
+  }
+
+  async function handleSettleCustodian(entryId: string) {
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await clientApiFetch(`/api/v1/finance/custodian-clearing/${entryId}/settle`, {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ settlement_gl_code: "1101" }),
+      });
+      setNotice(isAr ? "تمت تسوية عهدة الشريك بنجاح." : "Custodian clearing entry settled.");
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Custodian settlement failed.");
+    }
+  }
+
+  async function handleAddBudgetLine(e: React.FormEvent) {
+    e.preventDefault();
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await clientApiFetch("/api/v1/finance/budgets", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          campus_id: activeCampusId || undefined,
+          ...budgetForm,
+          planned_amount: Number(budgetForm.planned_amount),
+        }),
+      });
+      setBudgetForm({ ...budgetForm, line_description_en: "", line_description_ar: "" });
+      setNotice(isAr ? "تمت إضافة بند الميزانية وحفظه." : "Budget line persisted to PostgreSQL.");
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save budget line.");
+    }
   }
 
   async function handleSaveBranding(e: React.FormEvent) {
     e.preventDefault();
-    updateBrandTheme({
-      primaryColor: brandForm.primary_color,
-      secondaryColor: brandForm.secondary_color,
-      accentColor: brandForm.accent_color,
-    });
-    updateBrandMeta({
-      brand_name_en: brandForm.brand_name_en,
-      brand_name_ar: brandForm.brand_name_ar,
-      hide_platform_branding: brandForm.hide_platform_branding,
-    });
+    setNotice(null);
+    setErrorMsg(null);
     try {
       await clientApiFetch("/api/v1/branding", {
         method: "PUT",
         locale,
         body: JSON.stringify(brandForm),
       });
-    } catch {
-      // Live CSS variables already updated
+      setNotice(isAr ? "تم حفظ الهوية البصرية والألوان في قاعدة البيانات." : "Branding & colors saved to PostgreSQL.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save branding.");
     }
-    setNotice(isAr ? "تم تحديث الهوية البصرية وألوان المؤسسة فوراً." : "School branding and CSS theme variables saved.");
   }
 
-  async function handleUploadBrandAsset(assetType: string, file: File | undefined) {
+  async function handleUploadBrandAsset(assetType: "logo-light" | "logo-dark" | "favicon" | "touch-icon", file: File | null) {
     if (!file) return;
-    const formData = new FormData();
-    formData.append("file", file);
+    setNotice(null);
+    setErrorMsg(null);
+    const fd = new FormData();
+    fd.append("file", file);
     try {
-      await clientApiFetch(`/api/v1/branding/assets/${assetType}`, {
+      const res = await clientApiFetch<{ public_url?: string }>(`/api/v1/branding/assets/${assetType}`, {
         method: "POST",
         locale,
-        body: formData,
+        body: fd,
       });
-    } catch {
-      // Local feedback
+      setNotice(isAr ? `تم رفع الملف وحفظه: ${res.public_url || assetType}` : `Asset uploaded: ${res.public_url || assetType}`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Brand asset upload failed.");
     }
-    setMediaAssets((prev) => [
-      { id: `m-${Date.now()}`, folder: "branding", fileName: file.name, sizeKb: Math.max(1, Math.round(file.size / 1024)) },
-      ...prev,
-    ]);
-    setNotice(isAr ? `تم رفع الملف (${file.name}) ضمن ${assetType}.` : `Uploaded ${file.name} for ${assetType}.`);
   }
 
   async function handleSaveCms(e: React.FormEvent) {
     e.preventDefault();
+    setNotice(null);
+    setErrorMsg(null);
     try {
       await clientApiFetch("/api/v1/cms/landing-page", {
         method: "PUT",
         locale,
-        body: JSON.stringify(cmsForm),
+        body: JSON.stringify({
+          hero_title_en: cmsForm.hero_title_en.trim() || brand.brand_name_en,
+          hero_title_ar: cmsForm.hero_title_ar.trim() || brand.brand_name_ar,
+          hero_subtitle_en: cmsForm.hero_subtitle_en.trim() || null,
+          hero_subtitle_ar: cmsForm.hero_subtitle_ar.trim() || null,
+          about_en: cmsForm.about_en.trim() || null,
+          about_ar: cmsForm.about_ar.trim() || null,
+          admissions_open: cmsForm.admissions_open,
+          sections_json: cmsData?.sections_json || [],
+          contact_json: {
+            ...(cmsData?.contact_json || {}),
+            phone: cmsForm.contact_phone.trim(),
+            email: cmsForm.contact_email.trim(),
+          },
+          is_published: true,
+        }),
       });
-    } catch {
-      // Optimistic confirmation
+      setNotice(isAr ? "تم نشر تحديثات موقع المدرسة بنجاح." : "School website CMS saved & published.");
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save CMS landing page.");
     }
-    setNotice(isAr ? "تم نشر تحديثات الصفحة الرئيسية للمؤسسة." : "School landing page CMS changes published.");
+  }
+
+  async function handleUploadMedia(file: File | null) {
+    if (!file) return;
+    setNotice(null);
+    setErrorMsg(null);
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      await clientApiFetch("/api/v1/cms/media/upload?folder=cms", {
+        method: "POST",
+        locale,
+        body: fd,
+      });
+      setNotice(isAr ? "تم رفع الملف إلى مكتبة الوسائط." : "Media asset uploaded.");
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Media upload failed.");
+    }
+  }
+
+  async function handleDeleteMedia(id: string) {
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await clientApiFetch(`/api/v1/cms/media/${id}`, { method: "DELETE", locale });
+      setNotice(isAr ? "تم حذف الملف." : "Media asset deleted.");
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to delete media.");
+    }
   }
 
   async function handleSaveTemplate(e: React.FormEvent) {
     e.preventDefault();
+    setNotice(null);
+    setErrorMsg(null);
     try {
       await clientApiFetch("/api/v1/communications/templates", {
         method: "PUT",
         locale,
         body: JSON.stringify({
-          event_type: templateEvent,
-          channel: templateChannel,
-          body_ar: templateBodyAr,
-          body_en: templateBodyEn,
+          event_code: tplForm.event_code,
+          channel: tplForm.channel,
+          locale: tplForm.locale,
+          subject: tplForm.subject || null,
+          body_template: tplForm.body_template,
         }),
       });
-    } catch {
-      // Optimistic confirmation
+      setNotice(isAr ? "تم حفظ قالب الإشعار في قاعدة البيانات." : "Notification template persisted.");
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save template.");
     }
-    setNotice(isAr ? "تم حفظ قالب الإشعارات ثنائي اللغة." : "Bilingual notification template saved.");
   }
 
   async function handleTriggerBackup() {
+    setNotice(null);
+    setErrorMsg(null);
     try {
-      await clientApiFetch("/api/v1/system/backups/trigger", { method: "POST", locale });
-    } catch {
-      // Optimistic row
+      const res = await clientApiFetch<{ message?: string }>("/api/v1/system/backups/trigger", {
+        method: "POST",
+        locale,
+      });
+      setNotice(res.message || (isAr ? "تم جدولة نسخة احتياطية مشفرة للمدرسة." : "Encrypted tenant backup scheduled."));
+      window.setTimeout(() => void loadActiveModuleData(), 2500);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Backup trigger failed.");
     }
-    setBackups((prev) => [
-      {
-        id: `b-${Date.now()}`,
-        fileName: `${brand.slug}_${new Date().toISOString().slice(0, 10)}_manual.dump.enc`,
-        sizeMb: 48.6,
-        createdAt: "Just now",
-      },
-      ...prev,
-    ]);
-    setNotice(isAr ? "تم جدولة نسخة احتياطية مشفرة AES-256 لقاعدة بيانات المؤسسة." : "Encrypted per-school backup snapshot created.");
   }
 
-  const activeNav = MODULE_NAV.find((m) => m.key === activeModule) ?? MODULE_NAV[0];
-
-  return (
-    <div dir={dir} className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col border-e border-slate-200 bg-white lg:flex">
-        <div className="flex h-16 items-center border-b border-slate-200 px-5">
-          <span
-            style={{ color: "var(--brand-primary)" }}
-            className="truncate text-sm font-bold"
-          >
-            {isAr ? brand.brand_name_ar : brand.brand_name_en}
-          </span>
+  const currentNav = MODULE_NAV.find((m) => m.id === activeModule) || MODULE_NAV[0];
+  const sidebarContent = (
+    <div className="flex h-full flex-col overflow-y-auto bg-white p-4 dark:bg-slate-900">
+      <div className="mb-4 border-b pb-3 dark:border-white/10">
+        <div className="text-sm font-bold" style={{ color: "var(--brand-primary)" }}>
+          {isAr ? brand.brand_name_ar : brand.brand_name_en}
         </div>
+        <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
+          <Link href="/" target="_blank" className="hover:underline">{isAr ? "موقع المدرسة ↗" : "Public Site ↗"}</Link>
+          <span>·</span>
+          <Link href="/portal" className="hover:underline">{isAr ? "بوابة الأسرة" : "Portal"}</Link>
+        </div>
+      </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-          {MODULE_NAV.filter((item) => enabledModules[item.key] !== false).map((item) => {
-            const isActive = activeModule === item.key;
-            return (
+      {(["academic", "finance_ops", "platform"] as const).map((grp) => (
+        <div key={grp} className="mb-4">
+          <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            {grp === "academic"
+              ? isAr ? "الشؤون الأكاديمية" : "Academic"
+              : grp === "finance_ops"
+                ? isAr ? "المالية والعمليات" : "Finance & Operations"
+                : isAr ? "المنصة والإعدادات" : "Platform & Site"}
+          </div>
+          <div className="space-y-0.5">
+            {MODULE_NAV.filter((m) => m.group === grp).map((m) => (
               <button
-                key={item.key}
+                key={m.id}
                 type="button"
                 onClick={() => {
-                  setActiveModule(item.key);
+                  setActiveModule(m.id);
                   setNotice(null);
+                  setErrorMsg(null);
+                  setMobileMenuOpen(false);
                 }}
-                style={isActive ? { color: "var(--brand-primary)" } : undefined}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-start text-xs font-medium transition-colors ${
-                  isActive ? "bg-slate-100 font-semibold" : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition ${
+                  activeModule === m.id
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                 }`}
               >
-                <span className="truncate">{isAr ? item.labelAr : item.labelEn}</span>
-                {item.key === "approvals" && pendingApprovalsCount > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-600 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                <span>{isAr ? m.label_ar : m.label_en}</span>
+                {m.id === "approvals" && pendingApprovalsCount > 0 && (
+                  <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                     {pendingApprovalsCount}
                   </span>
                 )}
               </button>
-            );
-          })}
-        </nav>
-
-        <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
-          <div className="flex items-center justify-between">
-            <Link href="/" className="hover:underline">
-              {isAr ? "الموقع العام" : "Public Site"}
-            </Link>
-            <Link href="/portal" className="hover:underline">
-              {isAr ? "بوابة الأسرة" : "Parent Portal"}
-            </Link>
+            ))}
           </div>
         </div>
+      ))}
+    </div>
+  );
+
+  return (
+    <div dir={dir} className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* Desktop Sidebar */}
+      <aside className="hidden w-64 shrink-0 border-e border-slate-200 dark:border-white/10 lg:block">
+        {sidebarContent}
       </aside>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex bg-slate-900/50 lg:hidden" onClick={() => setMobileMenuOpen(false)}>
+          <div className="h-full w-72 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            {sidebarContent}
+          </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         <NextPersistentTopbar
-          titleAr={activeNav.labelAr}
-          titleEn={activeNav.labelEn}
-          subtitleAr="لوحة الإدارة المدرسية"
-          subtitleEn="School Admin Dashboard"
-          aiEnabled={enabledModules.ai_copilot !== false}
+          titleAr={brand.brand_name_ar}
+          titleEn={brand.brand_name_en}
+          subtitleAr={currentNav.label_ar}
+          subtitleEn={currentNav.label_en}
+          aiModuleScope={activeModule}
           pendingApprovalsCount={pendingApprovalsCount}
           onOpenApprovals={() => setActiveModule("approvals")}
-          onOpenBulkImport={() => setBulkImportOpen(true)}
-          extraCommands={[
-            {
-              id: "cmd-approvals-inbox",
-              labelEn: "Executive Approvals Inbox (Pending Queue & Diffs)",
-              labelAr: "صندوق الاعتمادات التنفيذية الموحد",
-              onSelect: () => setActiveModule("approvals"),
-            },
-            {
-              id: "cmd-approvals-studio",
-              labelEn: "Governance -> Approval Workflows & Threshold Studio",
-              labelAr: "الحوكمة ← استوديو مسارات الاعتماد والحدود",
-              onSelect: () => setActiveModule("approval_workflows"),
-            },
-            {
-              id: "cmd-curricula",
-              labelEn: "Curricula Studio (Ministry / Principal / Teacher Panels)",
-              labelAr: "استوديو المناهج العلمية (لوحات التحكم)",
-              onSelect: () => setActiveModule("curricula"),
-            },
-            {
-              id: "cmd-remote-exams",
-              labelEn: "Remote Exams & Live Proctor Console (35 Grades)",
-              labelAr: "الاختبارات عن بُعد والمراقبة الحية (35 صفاً)",
-              onSelect: () => setActiveModule("remote_exams"),
-            },
-            {
-              id: "cmd-library-e4",
-              labelEn: "Multi-Scope Libraries & Digital E-Library (GL 1200/4150)",
-              labelAr: "المكتبات متعددة النطاق والمكتبة الرقمية",
-              onSelect: () => setActiveModule("library_inventory"),
-            },
-            {
-              id: "cmd-health-e4",
-              labelEn: "Health Clinic & Strict ABAC Counseling",
-              labelAr: "العيادة المدرسية والإرشاد السري (ABAC)",
-              onSelect: () => setActiveModule("health_counseling"),
-            },
-            {
-              id: "cmd-canteen-e4",
-              labelEn: "Student Digital Wallet & Canteen POS (GL 2150)",
-              labelAr: "المحفظة الرقمية ونقطة بيع المقصف",
-              onSelect: () => setActiveModule("canteen_wallet"),
-            },
-            {
-              id: "cmd-campus-life",
-              labelEn: "Substitutions, Hostel, PTC (Jitsi), Alumni QR & QA Packs",
-              labelAr: "الاحتياط والسكن ولقاءات الآباء والخريجين والجودة",
-              onSelect: () => setActiveModule("campus_life_hub"),
-            },
-          ]}
+          activeCampusId={activeCampusId}
+          onCampusChange={setActiveCampusId}
+          activeYearId={activeYearId}
+          onYearChange={setActiveYearId}
+          onToggleMobileMenu={() => setMobileMenuOpen((v) => !v)}
+          onNavigateModule={(mod) => {
+            if (MODULE_NAV.some((m) => m.id === mod)) setActiveModule(mod as ModuleId);
+          }}
+          extraCommands={MODULE_NAV.map((m) => ({
+            id: m.id,
+            labelEn: m.label_en,
+            labelAr: m.label_ar,
+            onRun: () => setActiveModule(m.id),
+          }))}
           rightSlot={
             <button
               type="button"
-              onClick={() => setBulkImportOpen(true)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              onClick={() => setImportModalOpen(true)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
             >
               {isAr ? "استيراد / تصدير جماعي" : "Bulk Import / Export"}
             </button>
           }
         />
 
-        <main className="mx-auto w-full max-w-6xl flex-1 p-6 space-y-5">
+        <main className="flex-1 space-y-5 p-4 sm:p-6">
           <NextTenantBillingStatusBanner
             status={billingStatus}
             onOpenBilling={() => setActiveModule("billing_infra")}
           />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 dark:border-white/10">
+            <h1 className="text-lg font-extrabold">{isAr ? currentNav.label_ar : currentNav.label_en}</h1>
+            <button
+              type="button"
+              onClick={loadActiveModuleData}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:border-white/10 dark:bg-slate-900"
+            >
+              {isAr ? "تحديث البيانات" : "Refresh"}
+            </button>
+          </div>
+
           {notice && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
               {notice}
             </div>
           )}
-
-          {activeModule === "curricula" && (
-            <NextCurriculaStudioPanel onOpenLms={() => setActiveModule("online_learning")} />
+          {errorMsg && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
+              {errorMsg}
+            </div>
           )}
 
-          {activeModule === "remote_exams" && (
-            <NextRemoteExamsProctorConsole onOpenBulkExamRoster={() => setBulkImportOpen(true)} />
-          )}
-
+          {/* 1. Admissions */}
           {activeModule === "admissions" && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">
-                {isAr ? "طلبات الالتحاق الواردة" : "Incoming Admission Applications"}
-              </h2>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-start text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
-                    <tr>
-                      <th className="pb-2 font-medium">{isAr ? "المرجع" : "Ref"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "الطالب" : "Student"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "الصف" : "Grade"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "الحالة" : "Status"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "إجراء" : "Action"}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {applications.map((app) => (
-                      <tr key={app.id}>
-                        <td className="py-2.5 font-mono">{app.ref}</td>
-                        <td className="py-2.5 font-medium">{isAr ? app.nameAr : app.nameEn}</td>
-                        <td className="py-2.5">{app.grade}</td>
-                        <td className="py-2.5 font-semibold">{app.status}</td>
-                        <td className="py-2.5">
-                          <NextActionButton
-                            variant="primary"
-                            pill
-                            disabled={app.status === "ENROLLED"}
-                            onAction={() => handleApproveApplication(app.id)}
-                            className="px-3 py-1"
-                          >
-                            {isAr ? "اعتماد وتسجيل" : "Approve & Enroll"}
-                          </NextActionButton>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {activeModule === "finance" && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">
+            loadingApps ? (
+              <div className="text-xs text-slate-500">{isAr ? "جاري تحميل طلبات القبول..." : "Loading admissions queue..."}</div>
+            ) : applications.length === 0 ? (
+              <div className="rounded-xl border border-dashed bg-white p-8 text-center text-xs text-slate-500 dark:border-white/15 dark:bg-slate-900">
                 {isAr
-                  ? "المالية وطابور توثيق إيصالات النقد والتحويل البنكي"
-                  : "Finance & Cash / Bank Transfer Receipt Verification Queue"}
-              </h2>
-              <div className="mt-4 overflow-x-auto">
+                  ? "لا توجد طلبات قبول إلكترونية حالياً. شارك رابط /apply مع أولياء الأمور لاستقبال الطلبات."
+                  : "No admission applications in queue yet. Share /apply with parents to receive applications."}
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
                 <table className="w-full text-start text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                  <thead className="border-b bg-slate-50 dark:bg-slate-800">
                     <tr>
-                      <th className="pb-2 font-medium">{isAr ? "الإيصال" : "Receipt"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "الطالب" : "Student"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "الطريقة والمرجع" : "Method & Ref"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "المبلغ" : "Amount"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "الحالة" : "Status"}</th>
-                      <th className="pb-2 font-medium">{isAr ? "إجراء" : "Action"}</th>
+                      <th className="px-4 py-3">{isAr ? "رقم الطلب" : "Ref No"}</th>
+                      <th className="px-4 py-3">{isAr ? "الطالب" : "Applicant"}</th>
+                      <th className="px-4 py-3">{isAr ? "الحالة" : "Status"}</th>
+                      <th className="px-4 py-3">{isAr ? "إجراءات" : "Actions"}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {bankReceipts.map((rcp) => (
-                      <tr key={rcp.id}>
-                        <td className="py-2.5 font-mono font-semibold">{rcp.receiptNo}</td>
-                        <td className="py-2.5">{rcp.student}</td>
-                        <td className="py-2.5 font-mono text-slate-600">
-                          {rcp.method} · {rcp.refNo}
-                        </td>
-                        <td className="py-2.5 font-mono tabular-nums">${rcp.amount.toFixed(2)}</td>
-                        <td className="py-2.5 font-semibold">{rcp.status}</td>
-                        <td className="py-2.5">
-                          {rcp.status === "PENDING_VERIFICATION" ? (
-                            <div className="flex items-center gap-2">
-                              <NextActionButton
-                                variant="primary"
-                                pill
-                                onAction={() => handleVerifyReceipt(rcp.id, "VERIFIED")}
-                                className="px-2.5 py-1"
-                              >
-                                {isAr ? "توثيق وترحيل GL" : "Verify & Post GL"}
-                              </NextActionButton>
-                              <NextActionButton
-                                variant="danger"
-                                pill
-                                onAction={() => handleVerifyReceipt(rcp.id, "REJECTED")}
-                                className="px-2.5 py-1"
-                              >
-                                {isAr ? "رفض" : "Reject"}
-                              </NextActionButton>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">—</span>
+                  <tbody className="divide-y dark:divide-white/5">
+                    {applications.map((a) => (
+                      <tr key={String(a.id)}>
+                        <td className="px-4 py-2.5 font-mono font-bold">{String(a.application_no)}</td>
+                        <td className="px-4 py-2.5 font-semibold">{String(isAr ? a.student_name_ar : a.student_name_en)}</td>
+                        <td className="px-4 py-2.5 font-bold">{String(a.status)}</td>
+                        <td className="px-4 py-2.5 flex flex-wrap gap-2">
+                          {String(a.status) === "APPLIED" && (
+                            <button type="button" onClick={() => handleReviewApplication(String(a.id), "UNDER_REVIEW")} className="rounded bg-amber-500 px-2.5 py-1 font-bold text-white">
+                              {isAr ? "مراجعة" : "Review"}
+                            </button>
+                          )}
+                          {String(a.status) !== "ENROLLED" && String(a.status) !== "REJECTED" && (
+                            <button type="button" onClick={() => handleApproveApplication(String(a.id))} className="rounded bg-emerald-600 px-2.5 py-1 font-bold text-white">
+                              {isAr ? "قبول وتسجيل" : "Approve & Enroll"}
+                            </button>
                           )}
                         </td>
                       </tr>
@@ -855,523 +709,62 @@ export default function SchoolAdminDashboard({
                   </tbody>
                 </table>
               </div>
-            </section>
+            )
           )}
 
-          {activeModule === "billing_infra" && (
-            <TenantBillingInfraHub
-              subscriptionStatus={billingStatus}
-              onSubscriptionStatusChange={setBillingStatus}
-            />
-          )}
+          {/* 2–12 & 16–21 Delegated Live Panels */}
+          {activeModule === "students" && <LiveStudentsPanel campusId={activeCampusId} yearId={activeYearId} />}
+          {activeModule === "academic_grades" && <LiveAcademicGradesPanel campusId={activeCampusId} yearId={activeYearId} />}
+          {activeModule === "attendance" && <LiveAttendancePanel />}
+          {activeModule === "timetable" && <LiveTimetablePanel campusId={activeCampusId} yearId={activeYearId} />}
+          {activeModule === "gradebook" && <LiveGradebookPanel />}
+          {activeModule === "curricula" && <LiveCurriculaPanel />}
+          {activeModule === "remote_exams" && <LiveRemoteExamsPanel />}
+          {activeModule === "online_learning" && <LiveLmsPanel mode="studio" campusId={activeCampusId} />}
+          {activeModule === "lms_insights" && <LiveLmsPanel mode="insights" />}
+          {activeModule === "approvals" && <LiveApprovalsPanel mode="inbox" onApprovalsChanged={refreshApprovalsCount} />}
+          {activeModule === "approval_workflows" && <LiveApprovalsPanel mode="workflows" />}
 
-          {activeModule === "branding" && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">
-                {isAr
-                  ? "الهوية البيضاء (الشعار، الأيقونة، وألوان CSS الخاصة بالمؤسسة)"
-                  : "White-Label Branding, Logo/Favicon Uploader & CSS Theme Variables"}
-              </h2>
-              <form onSubmit={handleSaveBranding} className="mt-4 grid gap-4 sm:grid-cols-2 text-xs">
-                <div>
-                  <label className="block font-semibold text-slate-700">
-                    {isAr ? "اسم المؤسسة (إنجليزي)" : "Brand Name (English)"}
-                  </label>
-                  <input
-                    value={brandForm.brand_name_en}
-                    onChange={(e) => setBrandForm({ ...brandForm, brand_name_en: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700">
-                    {isAr ? "اسم المؤسسة (عربي)" : "Brand Name (Arabic)"}
-                  </label>
-                  <input
-                    dir="rtl"
-                    value={brandForm.brand_name_ar}
-                    onChange={(e) => setBrandForm({ ...brandForm, brand_name_ar: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </div>
-                <div className="sm:col-span-2 grid gap-4 sm:grid-cols-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700">--brand-primary</label>
-                    <input
-                      type="color"
-                      value={brandForm.primary_color}
-                      onChange={(e) => setBrandForm({ ...brandForm, primary_color: e.target.value })}
-                      className="mt-1 h-10 w-full cursor-pointer rounded-md border border-slate-300"
-                    />
+          {/* 13. Finance & Receipts */}
+          {activeModule === "finance" && (
+            <div className="space-y-5 text-xs">
+              <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                <h2 className="font-bold">{isAr ? `سندات القبض والإيصالات (${receipts.length})` : `Payment Receipts (${receipts.length})`}</h2>
+                {receipts.length === 0 ? (
+                  <div className="mt-3 text-slate-400">
+                    {isAr ? "لا توجد إيصالات دفع مسجلة بعد." : "No payment receipts recorded yet."}
                   </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700">--brand-secondary</label>
-                    <input
-                      type="color"
-                      value={brandForm.secondary_color}
-                      onChange={(e) =>
-                        setBrandForm({ ...brandForm, secondary_color: e.target.value })
-                      }
-                      className="mt-1 h-10 w-full cursor-pointer rounded-md border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700">--brand-accent</label>
-                    <input
-                      type="color"
-                      value={brandForm.accent_color}
-                      onChange={(e) => setBrandForm({ ...brandForm, accent_color: e.target.value })}
-                      className="mt-1 h-10 w-full cursor-pointer rounded-md border border-slate-300"
-                    />
-                  </div>
-                </div>
-                <div className="sm:col-span-2 grid gap-4 sm:grid-cols-2 border-t border-slate-200 pt-4">
-                  <div>
-                    <label className="block font-semibold text-slate-700">
-                      {isAr ? "رفع الشعار (Logo Light)" : "Upload Logo (Light)"}
-                    </label>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/svg+xml,image/webp"
-                      onChange={(e) => handleUploadBrandAsset("logo-light", e.target.files?.[0])}
-                      className="mt-1 block w-full text-xs text-slate-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700">
-                      {isAr ? "رفع أيقونة المتصفح (Favicon)" : "Upload Favicon / Touch Icon"}
-                    </label>
-                    <input
-                      type="file"
-                      accept="image/png,image/x-icon,image/svg+xml"
-                      onChange={(e) => handleUploadBrandAsset("favicon", e.target.files?.[0])}
-                      className="mt-1 block w-full text-xs text-slate-600"
-                    />
-                  </div>
-                </div>
-                <div className="sm:col-span-2">
-                  <button
-                    type="submit"
-                    style={{ backgroundColor: "var(--brand-primary)" }}
-                    className="rounded-lg px-4 py-2 text-xs font-semibold text-white"
-                  >
-                    {isAr ? "حفظ الهوية وتحديث الألوان" : "Save Branding & Apply CSS Variables"}
-                  </button>
-                </div>
-              </form>
-            </section>
-          )}
-
-          {activeModule === "cms" && (
-            <div className="space-y-6">
-              <section className="rounded-lg border border-slate-200 bg-white p-5">
-                <h2 className="text-base font-semibold text-slate-900">
-                  {isAr ? "محرر الصفحة الرئيسية للمؤسسة (CMS)" : "Standalone Landing Page CMS Editor"}
-                </h2>
-                <form onSubmit={handleSaveCms} className="mt-4 space-y-4 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-700">
-                      {isAr ? "العنوان الرئيسي (عربي)" : "Hero Title (Arabic)"}
-                    </label>
-                    <input
-                      dir="rtl"
-                      value={cmsForm.hero_title_ar}
-                      onChange={(e) => setCmsForm({ ...cmsForm, hero_title_ar: e.target.value })}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700">
-                      {isAr ? "العنوان الرئيسي (إنجليزي)" : "Hero Title (English)"}
-                    </label>
-                    <input
-                      value={cmsForm.hero_title_en}
-                      onChange={(e) => setCmsForm({ ...cmsForm, hero_title_en: e.target.value })}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                    />
-                  </div>
-                  <label className="flex items-center gap-2 font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={cmsForm.admissions_open}
-                      onChange={(e) => setCmsForm({ ...cmsForm, admissions_open: e.target.checked })}
-                    />
-                    {isAr ? "فتح باب القبول والتسجيل الإلكتروني" : "Enable Online Admissions (/apply)"}
-                  </label>
-                  <button
-                    type="submit"
-                    style={{ backgroundColor: "var(--brand-primary)" }}
-                    className="rounded-lg px-4 py-2 text-xs font-semibold text-white"
-                  >
-                    {isAr ? "نشر الصفحة الرئيسية" : "Publish Landing Page"}
-                  </button>
-                </form>
-              </section>
-
-              <PhaseE91LandingMotionStudio
-                scope="tenant"
-                tenantSlug={activeSlug}
-                initialConfig={initialLandingMotion ?? undefined}
-              />
-            </div>
-          )}
-
-          {activeModule === "media" && (
-            <div className="space-y-4">
-              <MediaPipelinePanel />
-              <section className="rounded-lg border border-slate-200 bg-white p-5">
-                <h2 className="text-base font-semibold text-slate-900">
-                  {isAr ? "مدير الوسائط المعزول للمؤسسة" : "Tenant-Isolated Media Manager"}
-                </h2>
-                <ul className="mt-4 divide-y divide-slate-100 text-xs">
-                  {mediaAssets.map((m) => (
-                    <li key={m.id} className="flex items-center justify-between py-2.5">
-                      <span className="font-mono text-slate-800">
-                        /{m.folder}/{m.fileName}
-                      </span>
-                      <span className="tabular-nums text-slate-500">{m.sizeKb} KB</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            </div>
-          )}
-
-          {activeModule === "templates" && (
-            <div className="space-y-4">
-              <CommsWebhooksPanel />
-              <section className="rounded-lg border border-slate-200 bg-white p-5">
-                <h2 className="text-base font-semibold text-slate-900">
-                  {isAr ? "محرر قوالب الإشعارات (واتساب / تيليجرام / SMS / البريد / Push)" : "Omnichannel Notification Template Editor"}
-                </h2>
-              <form onSubmit={handleSaveTemplate} className="mt-4 space-y-4 text-xs">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <select
-                    value={templateChannel}
-                    onChange={(e) =>
-                      setTemplateChannel(e.target.value as "WHATSAPP" | "SMS" | "EMAIL" | "PUSH")
-                    }
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2"
-                  >
-                    <option value="WHATSAPP">WhatsApp</option>
-                    <option value="SMS">Local HTTP SMS</option>
-                    <option value="EMAIL">SMTP Email</option>
-                    <option value="PUSH">FCM Push</option>
-                  </select>
-                  <select
-                    value={templateEvent}
-                    onChange={(e) => setTemplateEvent(e.target.value)}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2"
-                  >
-                    <option value="ABSENCE_ALERT">ABSENCE_ALERT</option>
-                    <option value="FEE_RECEIPT">FEE_RECEIPT</option>
-                    <option value="FEE_REMINDER">FEE_REMINDER</option>
-                    <option value="EXAM_PUBLISHED">EXAM_PUBLISHED</option>
-                  </select>
-                </div>
-                <textarea
-                  dir="rtl"
-                  rows={3}
-                  value={templateBodyAr}
-                  onChange={(e) => setTemplateBodyAr(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 p-3"
-                />
-                <textarea
-                  dir="ltr"
-                  rows={3}
-                  value={templateBodyEn}
-                  onChange={(e) => setTemplateBodyEn(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 p-3"
-                />
-                <button
-                  type="submit"
-                  style={{ backgroundColor: "var(--brand-primary)" }}
-                  className="rounded-lg px-4 py-2 text-xs font-semibold text-white"
-                >
-                  {isAr ? "حفظ القالب" : "Save Template"}
-                </button>
-              </form>
-            </section>
-            </div>
-          )}
-
-          {activeModule === "backups" && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-base font-semibold text-slate-900">
-                  {isAr ? "النسخ الاحتياطي والاستعادة الخاصة بالمؤسسة" : "Per-School Encrypted Backup & Restore"}
-                </h2>
-                <NextActionButton
-                  variant="accent"
-                  pill
-                  onAction={handleTriggerBackup}
-                  className="px-4 py-2"
-                >
-                  {isAr ? "إنشاء نسخة مشفرة الآن" : "Trigger Encrypted Backup"}
-                </NextActionButton>
-              </div>
-              <ul className="mt-4 divide-y divide-slate-100 text-xs">
-                {backups.map((b) => (
-                  <li key={b.id} className="flex items-center justify-between py-2.5">
-                    <div>
-                      <div className="font-mono font-medium text-slate-800">{b.fileName}</div>
-                      <div className="text-slate-500">{b.createdAt}</div>
-                    </div>
-                    <span className="tabular-nums text-slate-600">{b.sizeMb} MB</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {activeModule === "budget_vs_actual" && (() => {
-            const getPlanned = (row: (typeof BUDGET_VS_ACTUAL_LINES)[number]) =>
-              budgetPeriod === "H1" ? row.h1Planned : budgetPeriod === "H2" ? row.h2Planned : row.h1Planned + row.h2Planned;
-            const getActual = (row: (typeof BUDGET_VS_ACTUAL_LINES)[number]) =>
-              budgetPeriod === "H1" ? row.h1Actual : budgetPeriod === "H2" ? row.h2Actual : row.h1Actual + row.h2Actual;
-
-            const revPlanned = bvaLines.filter((r) => r.costClass === "REVENUE").reduce((s, r) => s + getPlanned(r), 0);
-            const revActual = bvaLines.filter((r) => r.costClass === "REVENUE").reduce((s, r) => s + getActual(r), 0);
-            const opexPlanned = bvaLines.filter((r) => r.costClass === "OPEX").reduce((s, r) => s + getPlanned(r), 0);
-            const opexActual = bvaLines.filter((r) => r.costClass === "OPEX").reduce((s, r) => s + getActual(r), 0);
-            const capexPlanned = bvaLines.filter((r) => r.costClass === "CAPEX").reduce((s, r) => s + getPlanned(r), 0);
-            const capexActual = bvaLines.filter((r) => r.costClass === "CAPEX").reduce((s, r) => s + getActual(r), 0);
-            const outflowsPlanned = opexPlanned + capexPlanned;
-            const surplusPlanned = revPlanned - outflowsPlanned;
-
-            const warnings = bvaLines.filter(
-              (r) => r.costClass !== "REVENUE" && getActual(r) > getPlanned(r),
-            ).map((r) => {
-              const planned = getPlanned(r);
-              const actual = getActual(r);
-              const pct = planned > 0 ? ((actual - planned) / planned) * 100 : 0;
-              return { ...r, overYer: actual - planned, overPct: pct };
-            });
-
-            return (
-              <section className="space-y-4">
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-semibold text-slate-900">
-                        {isAr ? "تقرير الميزانية مقابل الأداء الفعلي (2026-2027)" : "Budget vs. Actual Executive Report (2026-2027)"}
-                      </h2>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {isAr
-                          ? `سعر الصرف المعتمد: ${fxRate.toFixed(2)} ريال/دولار`
-                          : `Locked FX Snapshot: ${fxRate.toFixed(2)} YER/USD`}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      {(["ANNUAL", "H1", "H2"] as const).map((p) => (
-                        <button
-                          key={p}
-                          type="button"
-                          onClick={() => setBudgetPeriod(p)}
-                          style={budgetPeriod === p ? { backgroundColor: "var(--brand-primary)" } : undefined}
-                          className={`rounded-md px-2.5 py-1 font-semibold ${
-                            budgetPeriod === p ? "text-white" : "border border-slate-200 text-slate-700"
-                          }`}
-                        >
-                          {p === "ANNUAL" ? (isAr ? "سنوي" : "Annual") : p}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => setDisplayCurrency((c) => (c === "YER" ? "USD" : "YER"))}
-                        className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-800"
-                      >
-                        {displayCurrency === "YER" ? "YER -> USD" : "USD -> YER"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 grid gap-3 sm:grid-cols-4 text-xs">
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                      <div className="text-slate-500">{isAr ? "إيرادات الرسوم (مخطط)" : "Projected Revenue"}</div>
-                      <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">{formatMoney(revPlanned)}</div>
-                      <div className="mt-0.5 text-[11px] tabular-nums text-slate-500">{isAr ? "الفعلي:" : "Actual:"} {formatMoney(revActual)}</div>
-                    </div>
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                      <div className="text-slate-500">{isAr ? "المصروفات التشغيلية (OPEX)" : "Operating Outflows (OPEX)"}</div>
-                      <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">{formatMoney(opexPlanned)}</div>
-                      <div className="mt-0.5 text-[11px] tabular-nums text-slate-500">{isAr ? "الفعلي:" : "Actual:"} {formatMoney(opexActual)}</div>
-                    </div>
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                      <div className="text-slate-500">{isAr ? "النفقات الرأسمالية (CAPEX)" : "Capital Outflows (CAPEX)"}</div>
-                      <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">{formatMoney(capexPlanned)}</div>
-                      <div className="mt-0.5 text-[11px] tabular-nums text-amber-700">{isAr ? "الفعلي:" : "Actual:"} {formatMoney(capexActual)}</div>
-                    </div>
-                    <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3">
-                      <div className="text-emerald-700">{isAr ? "صافي الفائض المخطط" : "Projected Net Surplus"}</div>
-                      <div className="mt-1 text-sm font-bold tabular-nums text-emerald-900">{formatMoney(surplusPlanned)}</div>
-                      <div className="mt-0.5 text-[11px] tabular-nums text-emerald-700">{isAr ? "إجمالي التدفقات:" : "Outflows:"} {formatMoney(outflowsPlanned)}</div>
-                    </div>
-                  </div>
-
-                  {warnings.length > 0 && (
-                    <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                      <div className="font-semibold">
-                        {isAr ? "تنبيهات انحراف CAPEX مقابل OPEX" : "CapEx vs. OpEx Variance Warnings"}
-                      </div>
-                      <ul className="mt-1.5 space-y-1">
-                        {warnings.map((w) => (
-                          <li key={w.glCode}>
-                            <span className="font-mono font-semibold">[{w.costClass} GL {w.glCode}]</span>{" "}
-                            {isAr ? w.labelAr : w.labelEn}: +{formatMoney(w.overYer)} (+{w.overPct.toFixed(1)}%)
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  <div className="mt-4 overflow-x-auto">
-                    <table className="w-full text-start text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 text-slate-500">
-                          <th className="py-2 pe-3 font-medium">GL</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "البند" : "Category"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "التصنيف" : "Class"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "المخطط" : "Planned"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "الفعلي" : "Actual"}</th>
-                          <th className="py-2 ps-3 font-medium">{isAr ? "الانحراف" : "Variance"}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {bvaLines.map((row) => {
-                          const planned = getPlanned(row);
-                          const actual = getActual(row);
-                          const variance = actual - planned;
-                          const isOver = row.costClass !== "REVENUE" && variance > 0;
-                          return (
-                            <tr key={row.glCode}>
-                              <td className="py-2.5 pe-3 font-mono font-semibold text-slate-900">{row.glCode}</td>
-                              <td className="py-2.5 px-3 text-slate-800">{isAr ? row.labelAr : row.labelEn}</td>
-                              <td className="py-2.5 px-3 font-mono text-[11px] font-semibold text-slate-600">{row.costClass}</td>
-                              <td className="py-2.5 px-3 tabular-nums text-slate-700">{formatMoney(planned)}</td>
-                              <td className="py-2.5 px-3 tabular-nums font-medium text-slate-900">{formatMoney(actual)}</td>
-                              <td className={`py-2.5 ps-3 tabular-nums font-semibold ${isOver ? "text-rose-700" : "text-emerald-700"}`}>
-                                <span dir="ltr" className="inline-block">
-                                  {variance >= 0 ? "+" : "-"}
-                                  {formatMoney(Math.abs(variance))}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </section>
-            );
-          })()}
-
-          {activeModule === "shareholders_equity" && (() => {
-            const totalCapitalYer = shareholders.reduce((s, p) => s + p.capitalYer, 0);
-            const openCustodianYer = custodians.reduce((s, c) => s + (c.holdingYer - c.settledYer), 0);
-            return (
-              <section className="space-y-4">
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-semibold text-slate-900">
-                        {isAr ? "سجل الشركاء ورأس المال المدفوع (GL 3100)" : "Shareholders Equity Sub-Ledger (GL 3100)"}
-                      </h2>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {isAr
-                          ? "7 شركاء • نموذج تقييم 40 سهماً • رأس المال 39,538,000 ريال ($74,600.00)"
-                          : "7 Partners • 40-Share Valuation Model • 39,538,000 YER ($74,600.00 USD @ 530)"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setDisplayCurrency((c) => (c === "YER" ? "USD" : "YER"))}
-                      className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800"
-                    >
-                      {displayCurrency === "YER" ? "YER -> USD" : "USD -> YER"}
-                    </button>
-                  </div>
-
-                  <div className="mt-4 grid gap-3 sm:grid-cols-3 text-xs">
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                      <div className="text-slate-500">{isAr ? "رأس المال المدفوع (GL 3100)" : "Paid-in Capital (GL 3100)"}</div>
-                      <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">{formatMoney(totalCapitalYer)}</div>
-                    </div>
-                    <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
-                      <div className="text-amber-700">{isAr ? "عُهد المحصلين المفتوحة (GL 1150)" : "Open Custodian Clearing (GL 1150)"}</div>
-                      <div className="mt-1 text-sm font-bold tabular-nums text-amber-900">{formatMoney(openCustodianYer)}</div>
-                    </div>
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                      <div className="text-slate-500">{isAr ? "إجمالي الحصص" : "Total Valuation Shares"}</div>
-                      <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">40 / 40 (100%)</div>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 overflow-x-auto">
-                    <table className="w-full text-start text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 text-slate-500">
-                          <th className="py-2 pe-3 font-medium">{isAr ? "الكود" : "Partner"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "الاسم" : "Name"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "الدور" : "Role"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "الأسهم" : "Shares"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "النسبة" : "Ownership"}</th>
-                          <th className="py-2 ps-3 font-medium">{isAr ? "رأس المال" : "Capital"}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {shareholders.map((p) => (
-                          <tr key={p.partnerCode}>
-                            <td className="py-2.5 pe-3 font-mono font-semibold text-slate-900">{p.partnerCode}</td>
-                            <td className="py-2.5 px-3 text-slate-800">{isAr ? p.nameAr : p.nameEn}</td>
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{p.roleType}</td>
-                            <td className="py-2.5 px-3 tabular-nums text-slate-700">{p.shares}</td>
-                            <td className="py-2.5 px-3 tabular-nums font-medium text-slate-900">{p.pct.toFixed(1)}%</td>
-                            <td className="py-2.5 ps-3 tabular-nums font-semibold text-slate-900">{formatMoney(p.capitalYer)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    {isAr ? "تسوية عُهد المحصلين والوسطاء (GL 1150 -> GL 1101)" : "Custodian / Collector Clearing Queue (GL 1150 -> GL 1101)"}
-                  </h3>
+                ) : (
                   <div className="mt-3 overflow-x-auto">
-                    <table className="w-full text-start text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 text-slate-500">
-                          <th className="py-2 pe-3 font-medium">{isAr ? "القيد" : "Entry"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "المحصّل / الشريك" : "Custodian"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "الرصيد المفتوح" : "Open Balance"}</th>
-                          <th className="py-2 px-3 font-medium">{isAr ? "الحالة" : "Status"}</th>
-                          <th className="py-2 ps-3 font-medium">{isAr ? "إجراء" : "Action"}</th>
+                    <table className="w-full text-start">
+                      <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                        <tr>
+                          <th className="px-3 py-2">{isAr ? "رقم الإيصال" : "Receipt No"}</th>
+                          <th className="px-3 py-2">{isAr ? "الطالب" : "Student"}</th>
+                          <th className="px-3 py-2">{isAr ? "المبلغ" : "Amount"}</th>
+                          <th className="px-3 py-2">{isAr ? "الطريقة / المرجع" : "Method / Ref"}</th>
+                          <th className="px-3 py-2">{isAr ? "الحالة" : "Status"}</th>
+                          <th className="px-3 py-2">{isAr ? "إجراء" : "Action"}</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {custodians.map((c) => (
-                          <tr key={c.id}>
-                            <td className="py-2.5 pe-3 font-mono font-semibold text-slate-900">{c.entryCode}</td>
-                            <td className="py-2.5 px-3 text-slate-800">{isAr ? c.nameAr : c.nameEn}</td>
-                            <td className="py-2.5 px-3 tabular-nums font-semibold text-slate-900">
-                              {formatMoney(c.holdingYer - c.settledYer)}
-                            </td>
-                            <td className="py-2.5 px-3 font-semibold text-amber-700">{c.status}</td>
-                            <td className="py-2.5 ps-3">
-                              {c.status === "OPEN" ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSettleCustodian(c.id)}
-                                  style={{ backgroundColor: "var(--brand-primary)" }}
-                                  className="rounded px-2.5 py-1 text-white font-semibold"
-                                >
-                                  {isAr ? "ترحيل إلى GL 1101" : "Remit to GL 1101"}
-                                </button>
-                              ) : (
-                                <span className="text-emerald-700 font-semibold">{isAr ? "مسوى" : "Cleared"}</span>
+                      <tbody className="divide-y dark:divide-white/5">
+                        {receipts.map((r) => (
+                          <tr key={String(r.id)}>
+                            <td className="px-3 py-2 font-mono font-bold">{String(r.receipt_no)}</td>
+                            <td className="px-3 py-2">{String(isAr ? r.student_name_ar : r.student_name_en) || "—"}</td>
+                            <td className="px-3 py-2 font-mono font-bold">{String(r.amount)} {String(r.currency_code || "")}</td>
+                            <td className="px-3 py-2">{String(r.payment_method)} · {String(r.external_reference || "—")}</td>
+                            <td className="px-3 py-2 font-bold">{String(r.verification_status)}</td>
+                            <td className="px-3 py-2 flex gap-2">
+                              {String(r.verification_status) === "PENDING_VERIFICATION" && (
+                                <>
+                                  <button type="button" onClick={() => handleVerifyReceipt(String(r.id), "VERIFIED")} className="rounded bg-emerald-600 px-2.5 py-1 font-bold text-white">
+                                    {isAr ? "اعتماد وترحيل GL" : "Verify & Post GL"}
+                                  </button>
+                                  <button type="button" onClick={() => handleVerifyReceipt(String(r.id), "REJECTED")} className="rounded bg-rose-600 px-2.5 py-1 font-bold text-white">
+                                    {isAr ? "رفض" : "Reject"}
+                                  </button>
+                                </>
                               )}
                             </td>
                           </tr>
@@ -1379,172 +772,288 @@ export default function SchoolAdminDashboard({
                       </tbody>
                     </table>
                   </div>
-                </div>
-              </section>
-            );
-          })()}
+                )}
+              </div>
 
-          {activeModule === "academic_grades" && (() => {
-            const filtered = SEPARATED_GRADE_SECTIONS.filter(
-              (row) =>
-                (stageFilter === "ALL" || row.stageCode === stageFilter) &&
-                (genderFilter === "ALL" || row.genderScope === genderFilter),
-            );
-            return (
-              <section className="rounded-lg border border-slate-200 bg-white p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">
-                      {isAr ? "التسلسل الأكاديمي المفصول (من التمهيدي PRE0 حتى الدكتوراه PG-PHD)" : "Separated Academic Hierarchy (Pre-0 to Post-College)"}
-                    </h2>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {isAr
-                        ? `إجمالي الشعب المفصولة: ${filtered.length} من 35 شعبة (بنين / بنات / مختلط)`
-                        : `Showing ${filtered.length} of 35 separated grade/section rows across Pre-K, K-12, College & Postgraduate`}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <select
-                      aria-label="Filter stage"
-                      value={stageFilter}
-                      onChange={(e) => setStageFilter(e.target.value as typeof stageFilter)}
-                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-slate-800"
-                    >
-                      <option value="ALL">{isAr ? "كل المراحل (35)" : "All Stages (35)"}</option>
-                      <option value="PRE_K">PRE_K (PRE0–KG2)</option>
-                      <option value="PRIMARY">PRIMARY (G1–G6)</option>
-                      <option value="PREP">PREP (G7–G9)</option>
-                      <option value="SECONDARY">SECONDARY (G10–G12)</option>
-                      <option value="COLLEGE">COLLEGE (FOUND–Y4)</option>
-                      <option value="POSTGRAD">POSTGRAD (DIP–PHD)</option>
-                    </select>
-                    <select
-                      aria-label="Filter gender scope"
-                      value={genderFilter}
-                      onChange={(e) => setGenderFilter(e.target.value as typeof genderFilter)}
-                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-slate-800"
-                    >
-                      <option value="ALL">{isAr ? "كل المسارات" : "All Gender Scopes"}</option>
-                      <option value="MALE">{isAr ? "بنين (MALE)" : "Boys (MALE)"}</option>
-                      <option value="FEMALE">{isAr ? "بنات (FEMALE)" : "Girls (FEMALE)"}</option>
-                      <option value="MIXED">{isAr ? "مختلط (MIXED)" : "Mixed (MIXED)"}</option>
-                    </select>
-                  </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                  <div className="font-bold">{isAr ? `فواتير الطلاب (${invoices.length})` : `Student Invoices (${invoices.length})`}</div>
+                  {invoices.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد فواتير." : "No student invoices yet."}</p> : (
+                    <ul className="mt-2 space-y-1.5">{invoices.slice(0, 20).map((inv) => <li key={String(inv.id)} className="flex justify-between rounded border p-2 dark:border-white/10"><span className="font-mono font-bold">{String(inv.invoice_no)}</span><span>{String(inv.net_amount)} {String(inv.currency_code)} ({String(inv.status)})</span></li>)}</ul>
+                  )}
                 </div>
-                <div className="mt-4 overflow-x-auto">
-                  <table className="w-full text-start text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-2 pe-3 font-medium">#</th>
-                        <th className="py-2 px-3 font-medium">{isAr ? "المرحلة" : "Stage"}</th>
-                        <th className="py-2 px-3 font-medium">{isAr ? "كود الصف" : "Grade Code"}</th>
-                        <th className="py-2 px-3 font-medium">{isAr ? "المسمى" : "Program / Grade"}</th>
-                        <th className="py-2 px-3 font-medium">{isAr ? "الشعبة" : "Section"}</th>
-                        <th className="py-2 ps-3 font-medium">{isAr ? "المسار" : "Gender Scope"}</th>
+                <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                  <div className="font-bold">{isAr ? `قيود دفتر الأستاذ العام (${journals.length})` : `Recent GL Journals (${journals.length})`}</div>
+                  {journals.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد قيود يومية بعد." : "No GL journal entries posted yet."}</p> : (
+                    <ul className="mt-2 space-y-1.5">{journals.slice(0, 20).map((j) => <li key={String(j.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(j.entry_no)}</strong> — {String(j.description || j.reference_type)} ({String(j.status)})</li>)}</ul>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 14. Budget vs Actual */}
+          {activeModule === "budget_vs_actual" && (
+            <div className="space-y-4 text-xs">
+              <form onSubmit={handleAddBudgetLine} className="grid gap-2 rounded-xl border bg-white p-4 sm:grid-cols-6 dark:border-white/10 dark:bg-slate-900">
+                <input required value={budgetForm.gl_code} onChange={(e) => setBudgetForm({ ...budgetForm, gl_code: e.target.value })} placeholder="GL Code (5100)" className="rounded-lg border px-2 py-2 font-mono dark:bg-slate-950" />
+                <select value={budgetForm.cost_class} onChange={(e) => setBudgetForm({ ...budgetForm, cost_class: e.target.value as "OPEX" | "CAPEX" })} className="rounded-lg border px-2 py-2 dark:bg-slate-950">
+                  <option value="OPEX">OPEX</option>
+                  <option value="CAPEX">CAPEX</option>
+                </select>
+                <input required type="number" value={budgetForm.planned_amount} onChange={(e) => setBudgetForm({ ...budgetForm, planned_amount: Number(e.target.value) })} placeholder="Planned Amount" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
+                <input required value={budgetForm.line_description_en} onChange={(e) => setBudgetForm({ ...budgetForm, line_description_en: e.target.value })} placeholder="Description (EN)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
+                <input required dir="rtl" value={budgetForm.line_description_ar} onChange={(e) => setBudgetForm({ ...budgetForm, line_description_ar: e.target.value })} placeholder="الوصف (عربي)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
+                <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة بند ميزانية" : "+ Add Budget Line"}</button>
+              </form>
+              {budgetLines.length === 0 ? (
+                <div className="rounded-xl border border-dashed bg-white p-8 text-center text-slate-500 dark:border-white/15 dark:bg-slate-900">
+                  {isAr ? "لا توجد بنود ميزانية مسجلة بعد." : "No budget lines defined yet."}
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
+                  <table className="w-full text-start">
+                    <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                      <tr>
+                        <th className="px-4 py-2.5">GL</th>
+                        <th className="px-4 py-2.5">{isAr ? "البند" : "Line"}</th>
+                        <th className="px-4 py-2.5">{isAr ? "المخطط" : "Budget"}</th>
+                        <th className="px-4 py-2.5">{isAr ? "الفعلي" : "Actual"}</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filtered.map((row) => (
-                        <tr key={`${row.gradeCode}-${row.sectionCode}`}>
-                          <td className="py-2 pe-3 tabular-nums text-slate-500">{row.seq}</td>
-                          <td className="py-2 px-3 font-mono text-[11px] font-semibold text-slate-700">{row.stageCode}</td>
-                          <td className="py-2 px-3 font-mono font-semibold text-slate-900">{row.gradeCode}</td>
-                          <td className="py-2 px-3 text-slate-800">{isAr ? row.nameAr : row.nameEn}</td>
-                          <td className="py-2 px-3 font-mono text-slate-700">{row.sectionCode}</td>
-                          <td className="py-2 ps-3 font-mono text-[11px] font-semibold text-slate-600">{row.genderScope}</td>
+                    <tbody className="divide-y dark:divide-white/5">
+                      {budgetLines.map((b, i) => (
+                        <tr key={i}>
+                          <td className="px-4 py-2 font-mono font-bold">{String(b.gl_code)}</td>
+                          <td className="px-4 py-2">{String(isAr ? b.line_description_ar || b.gl_name_ar : b.line_description_en || b.gl_name_en)}</td>
+                          <td className="px-4 py-2 font-mono">{String(b.budget_yer ?? b.planned_amount ?? 0)}</td>
+                          <td className="px-4 py-2 font-mono">{String(b.actual_yer ?? b.actual_amount ?? 0)}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              </section>
-            );
-          })()}
+              )}
+            </div>
+          )}
 
-          {activeModule === "students" && <NextStudent360Panel />}
+          {/* 15. Shareholders & Equity */}
+          {activeModule === "shareholders_equity" && (
+            <div className="grid gap-4 md:grid-cols-2 text-xs">
+              <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                <div className="font-bold">{isAr ? `الشركاء وحقوق الملكية (${shareholders.length})` : `Shareholders & Equity (${shareholders.length})`}</div>
+                {shareholders.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا يوجد شركاء مسجلون." : "No shareholders recorded yet."}</p> : (
+                  <ul className="mt-2 space-y-1.5">{shareholders.map((sh) => <li key={String(sh.id)} className="flex justify-between rounded border p-2 dark:border-white/10"><span>{String(isAr ? sh.partner_name_ar : sh.partner_name_en)}</span><strong>{String(sh.ownership_percentage)}%</strong></li>)}</ul>
+                )}
+              </div>
+              <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                <div className="font-bold">{isAr ? `تصفية عهد الشركاء (${custodians.length})` : `Custodian Clearing (${custodians.length})`}</div>
+                {custodians.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد عهد مفتوحة." : "No custodian clearing entries."}</p> : (
+                  <ul className="mt-2 space-y-1.5">
+                    {custodians.map((c) => (
+                      <li key={String(c.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                        <span>{String(isAr ? c.custodian_name_ar : c.custodian_name_en)} · {String(c.open_balance_yer)}</span>
+                        {String(c.status) !== "SETTLED" && (
+                          <button type="button" onClick={() => handleSettleCustodian(String(c.id))} className="rounded bg-indigo-600 px-2.5 py-1 font-bold text-white">
+                            {isAr ? "تسوية GL 1101" : "Settle GL 1101"}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
 
-          {activeModule === "hr_payroll" && <NextStaff360Panel />}
+          {activeModule === "hr_payroll" && <LiveHrPayrollPanel campusId={activeCampusId} />}
+          {activeModule === "transport" && <LiveTransportPanel campusId={activeCampusId} />}
+          {activeModule === "library_inventory" && <LiveLibraryInventoryPanel campusId={activeCampusId} />}
+          {activeModule === "health_counseling" && <LiveCampusLifeModulePanel mode="health_counseling" campusId={activeCampusId} />}
+          {activeModule === "canteen_wallet" && <LiveCampusLifeModulePanel mode="canteen_wallet" campusId={activeCampusId} />}
+          {activeModule === "campus_life_hub" && <LiveCampusLifeModulePanel mode="campus_life_hub" campusId={activeCampusId} />}
 
-          {(activeModule === "attendance" ||
-            activeModule === "timetable" ||
-            activeModule === "gradebook" ||
-            activeModule === "transport") && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">
-                {isAr ? activeNav.labelAr : activeNav.labelEn}
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                {isAr
-                  ? "متصل مباشرة بواجهات FastAPI المعزولة للمؤسسة عبر JWT وصلاحيات RBAC متعددة الفروع."
-                  : "Connected to tenant-isolated FastAPI endpoints with campus-scoped RBAC and PostgreSQL audit attribution."}
-              </p>
-              <div className="mt-4 grid gap-4 sm:grid-cols-3 text-xs">
-                <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-                  <div className="text-slate-500">{isAr ? "الفرع النشط" : "Active Campus"}</div>
-                  <div className="mt-1 font-semibold text-slate-900">
-                    {isAr ? "الفرع الرئيسي (MAIN)" : "Main Campus (MAIN)"}
-                  </div>
+          {/* 22. Billing & Infrastructure */}
+          {activeModule === "billing_infra" && (
+            <TenantBillingInfraHub
+              subscriptionStatus={billingStatus}
+              onSubscriptionStatusChange={setBillingStatus}
+            />
+          )}
+
+          {/* 23. Branding & Colors */}
+          {activeModule === "branding" && (
+            <form onSubmit={handleSaveBranding} className="space-y-4 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input value={brandForm.brand_name_en} onChange={(e) => setBrandForm({ ...brandForm, brand_name_en: e.target.value })} placeholder="School Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                <input dir="rtl" value={brandForm.brand_name_ar} onChange={(e) => setBrandForm({ ...brandForm, brand_name_ar: e.target.value })} placeholder="اسم المدرسة (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+                  <span>Primary</span>
+                  <input type="color" value={brandForm.primary_color} onChange={(e) => setBrandForm({ ...brandForm, primary_color: e.target.value })} />
+                </label>
+                <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+                  <span>Secondary</span>
+                  <input type="color" value={brandForm.secondary_color} onChange={(e) => setBrandForm({ ...brandForm, secondary_color: e.target.value })} />
+                </label>
+                <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+                  <span>Accent</span>
+                  <input type="color" value={brandForm.accent_color} onChange={(e) => setBrandForm({ ...brandForm, accent_color: e.target.value })} />
+                </label>
+              </div>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={brandForm.hide_platform_branding} onChange={(e) => setBrandForm({ ...brandForm, hide_platform_branding: e.target.checked })} />
+                <span>{isAr ? "إخفاء علامة المنصة (الهوية البيضاء)" : "Hide platform branding (White-Label)"}</span>
+              </label>
+              <div className="grid gap-3 sm:grid-cols-4">
+                {(["logo-light", "logo-dark", "favicon", "touch-icon"] as const).map((slot) => (
+                  <label key={slot} className="cursor-pointer rounded-lg border border-dashed p-3 text-center">
+                    <div className="font-bold">{slot}</div>
+                    <input type="file" accept="image/*" onChange={(e) => void handleUploadBrandAsset(slot, e.target.files?.[0] || null)} className="hidden" />
+                  </label>
+                ))}
+              </div>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-5 py-2 font-bold text-white">
+                {isAr ? "حفظ الهوية والألوان" : "Save Branding & Colors"}
+              </button>
+            </form>
+          )}
+
+          {/* 24. Website CMS & Landing Motion Studio */}
+          {activeModule === "cms" && (
+            <div className="space-y-6">
+              <form onSubmit={handleSaveCms} className="space-y-3 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+                <div className="text-sm font-bold">{isAr ? "إعدادات الصفحة الرئيسية للمدرسة" : "School Landing Page Content"}</div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input value={cmsForm.hero_title_en} onChange={(e) => setCmsForm({ ...cmsForm, hero_title_en: e.target.value })} placeholder="Hero Title (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <input dir="rtl" value={cmsForm.hero_title_ar} onChange={(e) => setCmsForm({ ...cmsForm, hero_title_ar: e.target.value })} placeholder="العنوان الرئيسي (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <textarea value={cmsForm.about_en} onChange={(e) => setCmsForm({ ...cmsForm, about_en: e.target.value })} placeholder="About (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <textarea dir="rtl" value={cmsForm.about_ar} onChange={(e) => setCmsForm({ ...cmsForm, about_ar: e.target.value })} placeholder="عن المدرسة (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <input value={cmsForm.contact_phone} onChange={(e) => setCmsForm({ ...cmsForm, contact_phone: e.target.value })} placeholder="Contact Phone" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
+                  <input value={cmsForm.contact_email} onChange={(e) => setCmsForm({ ...cmsForm, contact_email: e.target.value })} placeholder="Contact Email" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
                 </div>
-                <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-                  <div className="text-slate-500">{isAr ? "وضع العرض" : "Active Direction"}</div>
-                  <div className="mt-1 font-mono font-semibold text-slate-900">
-                    {locale.toUpperCase()} ({dir.toUpperCase()})
-                  </div>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={cmsForm.admissions_open} onChange={(e) => setCmsForm({ ...cmsForm, admissions_open: e.target.checked })} />
+                  <span>{isAr ? "فتح باب القبول والتسجيل الإلكتروني (/apply)" : "Enable Online Admissions (/apply)"}</span>
+                </label>
+                <button type="submit" className="rounded-lg bg-indigo-600 px-5 py-2 font-bold text-white">
+                  {isAr ? "حفظ ونشر الموقع" : "Save & Publish Landing Page"}
+                </button>
+              </form>
+              <PhaseE91LandingMotionStudio
+                scope="tenant"
+                initialConfig={initialLandingMotion || undefined}
+                tenantSlug={effectiveSlug}
+              />
+            </div>
+          )}
+
+          {/* 25. Media Manager */}
+          {activeModule === "media" && (
+            <div className="space-y-4 text-xs">
+              <label className="block cursor-pointer rounded-xl border-2 border-dashed border-slate-300 bg-white p-6 text-center dark:border-white/15 dark:bg-slate-900">
+                <div className="font-bold">{isAr ? "اضغط لرفع ملف جديد (PNG/JPG/WebP/SVG/PDF ≤ 10MB)" : "Click to upload media file (PNG/JPG/WebP/SVG/PDF ≤ 10MB)"}</div>
+                <input type="file" onChange={(e) => void handleUploadMedia(e.target.files?.[0] || null)} className="hidden" />
+              </label>
+              {mediaAssets.length === 0 ? (
+                <div className="rounded-xl border border-dashed bg-white p-8 text-center text-slate-500 dark:border-white/15 dark:bg-slate-900">
+                  {isAr ? "مكتبة الوسائط فارغة. ارفع أول ملف من الأعلى." : "Media library is empty. Upload your first file above."}
                 </div>
-                <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-                  <div className="text-slate-500">{isAr ? "نقطة النهاية" : "Backend Route"}</div>
-                  <div className="mt-1 font-mono text-slate-800">/api/v1/{activeModule.replace("_", "/")}</div>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {mediaAssets.map((m) => (
+                    <div key={String(m.id)} className="flex items-center justify-between rounded-xl border bg-white p-3 dark:border-white/10 dark:bg-slate-900">
+                      <div className="min-w-0">
+                        <div className="truncate font-bold">{String(m.original_filename)}</div>
+                        <a href={String(m.public_url)} target="_blank" rel="noreferrer" className="block truncate font-mono text-[11px] text-indigo-600 hover:underline">
+                          {String(m.public_url)}
+                        </a>
+                      </div>
+                      <button type="button" onClick={() => handleDeleteMedia(String(m.id))} className="ms-2 shrink-0 text-rose-600 hover:underline">
+                        {isAr ? "حذف" : "Delete"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 26. Notification Templates & Outbox */}
+          {activeModule === "templates" && (
+            <div className="space-y-4 text-xs">
+              <form onSubmit={handleSaveTemplate} className="space-y-3 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <input required value={tplForm.event_code} onChange={(e) => setTplForm({ ...tplForm, event_code: e.target.value.toUpperCase() })} placeholder="EVENT_CODE" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
+                  <select value={tplForm.channel} onChange={(e) => setTplForm({ ...tplForm, channel: e.target.value })} className="rounded-lg border px-3 py-2 dark:bg-slate-950">
+                    <option value="WHATSAPP">WHATSAPP</option>
+                    <option value="SMS">SMS</option>
+                    <option value="EMAIL">EMAIL</option>
+                  </select>
+                  <select value={tplForm.locale} onChange={(e) => setTplForm({ ...tplForm, locale: e.target.value })} className="rounded-lg border px-3 py-2 dark:bg-slate-950">
+                    <option value="ar">ar</option>
+                    <option value="en">en</option>
+                  </select>
+                </div>
+                <textarea required rows={3} value={tplForm.body_template} onChange={(e) => setTplForm({ ...tplForm, body_template: e.target.value })} className="w-full rounded-lg border p-2 dark:bg-slate-950" />
+                <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white">
+                  {isAr ? "حفظ القالب" : "Save Template"}
+                </button>
+              </form>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                  <div className="font-bold">{isAr ? `القوالب المحفوظة (${templates.length})` : `Saved Templates (${templates.length})`}</div>
+                  {templates.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد قوالب محفوظة." : "No templates saved yet."}</p> : (
+                    <ul className="mt-2 space-y-1.5">{templates.map((t, i) => <li key={i} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(t.event_code)}</strong> ({String(t.channel)}/{String(t.locale)})</li>)}</ul>
+                  )}
+                </div>
+                <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                  <div className="font-bold">{isAr ? `صندوق الصادر Outbox (${outboxRows.length})` : `Notification Outbox (${outboxRows.length})`}</div>
+                  {outboxRows.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "صندوق الصادر فارغ." : "Outbox is empty."}</p> : (
+                    <ul className="mt-2 space-y-1.5">{outboxRows.slice(0, 15).map((o) => <li key={String(o.id)} className="rounded border p-2 dark:border-white/10"><span className="font-mono">{String(o.channel)} → {String(o.recipient)}</span> · <strong>{String(o.status)}</strong></li>)}</ul>
+                  )}
                 </div>
               </div>
-            </section>
+            </div>
           )}
 
-          {(activeModule === "library_inventory" ||
-            activeModule === "health_counseling" ||
-            activeModule === "canteen_wallet" ||
-            activeModule === "campus_life_hub") && (
-            <NextPhaseE4ModulePanel
-              mode={activeModule}
-              enabledModules={enabledModules}
-              onToggleModule={(key) =>
-                setEnabledModules((prev) => ({ ...prev, [key]: prev[key] === false }))
-              }
-            />
-          )}
-
-          {activeModule === "online_learning" && (
-            <OnlineLearningDashboardPanel mode="studio" />
-          )}
-
-          {activeModule === "approvals" && (
-            <NextApprovalsInboxPanel
-              tenantSlug={activeSlug}
-              instances={approvalInstances}
-              onInstancesChange={setApprovalInstances}
-              workflows={approvalWorkflows}
-              delegations={approvalDelegations}
-              onDelegationsChange={setApprovalDelegations}
-              onOpenWorkflowStudio={() => setActiveModule("approval_workflows")}
-            />
-          )}
-
-          {activeModule === "approval_workflows" && (
-            <NextWorkflowThresholdStudioPanel
-              workflows={approvalWorkflows}
-              onWorkflowsChange={setApprovalWorkflows}
-              onBackToInbox={() => setActiveModule("approvals")}
-            />
-          )}
-
-          {activeModule === "lms_insights" && (
-            <OnlineLearningDashboardPanel mode="insights" />
+          {/* 27. School Backups */}
+          {activeModule === "backups" && (
+            <div className="space-y-4 text-xs">
+              <div className="flex justify-end">
+                <button type="button" onClick={handleTriggerBackup} className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white hover:opacity-90">
+                  {isAr ? "إنشاء نسخة احتياطية مشفرة الآن" : "Trigger Encrypted School Backup"}
+                </button>
+              </div>
+              {backups.length === 0 ? (
+                <div className="rounded-xl border border-dashed bg-white p-8 text-center text-slate-500 dark:border-white/15 dark:bg-slate-900">
+                  {isAr ? "لا توجد نسخ احتياطية محفوظة بعد. اضغط على الزر أعلاه لإنشاء أول نسخة." : "No school backups found yet. Click above to trigger your first backup."}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {backups.map((b) => (
+                    <div key={b.bundle_name} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div>
+                        <div className="font-mono font-bold">{b.bundle_name}</div>
+                        <div className="text-slate-500">{b.size_mb} MB · {b.created_at_utc || "—"}</div>
+                      </div>
+                      <a
+                        href={`/api/v1/system/backups/${encodeURIComponent(b.bundle_name)}/download`}
+                        className="rounded-lg border px-3 py-1.5 font-semibold text-indigo-600 hover:bg-indigo-50"
+                      >
+                        {isAr ? "تحميل (.tar.gz)" : "Download (.tar.gz)"}
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </main>
       </div>
-      <NextBulkImportExportModal
-        isOpen={bulkImportOpen}
-        onClose={() => setBulkImportOpen(false)}
-      />
+
+      <NextBulkImportExportModal isOpen={importModalOpen} onClose={() => setImportModalOpen(false)} />
     </div>
   );
 }
