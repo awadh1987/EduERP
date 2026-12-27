@@ -761,3 +761,141 @@ async def create_qa_pack(
     ).mappings().one()
     await db.commit()
     return dict(row)
+
+
+@campus_life_router.delete("/clinic/visits/{visit_id}")
+async def delete_clinic_visit(
+    visit_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(text("DELETE FROM clinic_visits WHERE id = CAST(:id AS uuid) RETURNING id::text"), {"id": str(visit_id)})
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Clinic visit not found.")
+    await db.commit()
+    return {"status": "deleted", "id": str(visit_id)}
+
+
+@campus_life_router.delete("/counseling/cases/{case_id}")
+async def delete_counseling_case(
+    case_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("counseling.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(text("DELETE FROM counseling_safeguarding_cases WHERE id = CAST(:id AS uuid) RETURNING id::text"), {"id": str(case_id)})
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Counseling case not found.")
+    await db.commit()
+    return {"status": "deleted", "id": str(case_id)}
+
+
+class WalletPatchPayload(BaseModel):
+    daily_spend_cap: float | None = Field(default=None, ge=0)
+    is_frozen: bool | None = None
+
+
+@campus_life_router.patch("/canteen/wallets/{wallet_id}")
+async def update_student_wallet(
+    wallet_id: UUID,
+    body: WalletPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.receipts.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = body.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data] + ["updated_at = NOW()"]
+    row = (
+        await db.execute(
+            text(f"UPDATE student_wallets SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) RETURNING id::text AS id, balance_amount::float AS balance_amount, daily_spend_cap::float AS daily_spend_cap, is_frozen"),
+            {**data, "id": str(wallet_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Wallet not found.")
+    await db.commit()
+    return dict(row)
+
+
+@campus_life_router.delete("/hostel/allocations/{alloc_id}")
+async def delete_hostel_allocation(
+    alloc_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(text("DELETE FROM hostel_allocations WHERE id = CAST(:id AS uuid) RETURNING id::text"), {"id": str(alloc_id)})
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Hostel allocation not found.")
+    await db.commit()
+    return {"status": "deleted", "id": str(alloc_id)}
+
+
+@campus_life_router.delete("/events/{event_id}")
+async def delete_campus_event(
+    event_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(text("DELETE FROM campus_events_ptc WHERE id = CAST(:id AS uuid) RETURNING id::text"), {"id": str(event_id)})
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Event not found.")
+    await db.commit()
+    return {"status": "deleted", "id": str(event_id)}
+
+
+class QaPackPatchPayload(BaseModel):
+    framework_code: str | None = Field(default=None, min_length=2, max_length=40)
+    title_en: str | None = Field(default=None, min_length=2, max_length=200)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    compliance_score_pct: float | None = Field(default=None, ge=0, le=100)
+
+
+@campus_life_router.patch("/qa-packs/{pack_id}")
+async def update_qa_pack(
+    pack_id: UUID,
+    body: QaPackPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sets: list[str] = []
+    params: dict[str, Any] = {"id": str(pack_id)}
+    if body.framework_code is not None:
+        sets.append("framework_code = :fc")
+        params["fc"] = body.framework_code.strip().upper()
+    if body.title_en is not None:
+        sets.append("title_en = :ten")
+        params["ten"] = body.title_en.strip()
+    if body.title_ar is not None:
+        sets.append("title_ar = :tar")
+        params["tar"] = body.title_ar.strip()
+    if body.compliance_score_pct is not None:
+        sets.append("compliance_score_pct = :sc")
+        params["sc"] = body.compliance_score_pct
+    if not sets:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    row = (
+        await db.execute(
+            text(
+                f"UPDATE qa_accreditation_packs SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) "
+                "RETURNING id::text AS id, framework_code, title_en, title_ar, compliance_score_pct::float AS compliance_score_pct, status"
+            ),
+            params,
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="QA pack not found.")
+    await db.commit()
+    return dict(row)
+
+
+@campus_life_router.delete("/qa-packs/{pack_id}")
+async def delete_qa_pack(
+    pack_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(text("DELETE FROM qa_accreditation_packs WHERE id = CAST(:id AS uuid) RETURNING id::text"), {"id": str(pack_id)})
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="QA pack not found.")
+    await db.commit()
+    return {"status": "deleted", "id": str(pack_id)}

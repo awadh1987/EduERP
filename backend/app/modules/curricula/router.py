@@ -699,3 +699,35 @@ async def list_curriculum_units(
         )
     ).mappings().all()
     return [dict(r) for r in rows]
+
+
+@curricula_router.delete("/frameworks/{framework_id}")
+async def delete_curriculum_framework(
+    framework_id: str,
+    _user: AuthenticatedUser = Depends(require_permission("academics:curricula:write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("UPDATE curriculum_frameworks SET is_active = FALSE WHERE id = CAST(:fid AS uuid) RETURNING id::text"),
+        {"fid": framework_id},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Framework not found.")
+    await db.commit()
+    return {"status": "deactivated", "framework_id": framework_id}
+
+
+@curricula_router.delete("/{curriculum_id}")
+async def delete_curriculum(
+    curriculum_id: str,
+    _user: AuthenticatedUser = Depends(require_permission("academics:curricula:write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM curricula WHERE id = CAST(:cid AS uuid) RETURNING id::text"),
+        {"cid": curriculum_id},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Curriculum not found.")
+    await db.commit()
+    return {"status": "deleted", "curriculum_id": curriculum_id}

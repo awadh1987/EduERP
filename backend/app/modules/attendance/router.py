@@ -706,3 +706,58 @@ async def list_daily_attendance(
             item["updated_at"] = item["updated_at"].isoformat()
         out.append(item)
     return out
+
+
+class AttendanceStatusPatchPayload(BaseModel):
+    status: Literal["PRESENT", "ABSENT", "LATE", "EXCUSED"]
+
+
+@attendance_router.patch("/api/v1/attendance/{record_id}")
+async def update_attendance_record(
+    record_id: UUID,
+    payload: AttendanceStatusPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("attendance.mark")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text("UPDATE student_attendance SET status = :st, updated_at = NOW() WHERE id = CAST(:id AS uuid) RETURNING id::text AS id, status"),
+            {"st": payload.status, "id": str(record_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Attendance record not found.")
+    await db.commit()
+    return dict(row)
+
+
+@attendance_router.delete("/api/v1/attendance/{record_id}")
+async def delete_attendance_record(
+    record_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("attendance.mark")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM student_attendance WHERE id = CAST(:id AS uuid) RETURNING id::text"),
+        {"id": str(record_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Attendance record not found.")
+    await db.commit()
+    return {"status": "deleted", "id": str(record_id)}
+
+
+@attendance_router.delete("/api/v1/behavior/logs/{log_id}")
+async def delete_behavior_log(
+    log_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("behavior.log.create")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM behavior_logs WHERE id = CAST(:id AS uuid) RETURNING id::text"),
+        {"id": str(log_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Behavior log not found.")
+    await db.commit()
+    return {"status": "deleted", "id": str(log_id)}

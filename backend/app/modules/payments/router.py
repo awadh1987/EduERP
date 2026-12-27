@@ -298,6 +298,33 @@ async def put_platform_payment_gateway_by_provider(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
+@super_admin_payment_gateways_router.delete("/{provider}")
+async def delete_platform_payment_gateway(
+    provider: str,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text("DELETE FROM platform_payment_gateways WHERE UPPER(provider) = UPPER(:p) RETURNING provider"),
+                {"p": provider.strip()},
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Platform payment gateway not found.")
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (actor_label, action, resource_type, resource_id, new_values)
+                VALUES (:actor, 'PLATFORM_GATEWAY_DELETED', 'platform_payment_gateways', :p, CAST(:vals AS jsonb))
+                """
+            ),
+            {"actor": admin_label, "p": row["provider"], "vals": '{"deleted": true}'},
+        )
+        await ctrl_db.commit()
+    return {"status": "deleted", "provider": row["provider"]}
+
+
 @super_admin_payment_gateways_router.get("/bank-slips")
 async def list_platform_bank_slips(
     slip_status: str | None = Query(default=None, alias="status"),
@@ -456,6 +483,23 @@ async def put_tenant_payment_gateway_by_provider(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@finance_payment_gateways_router.delete("/payment-gateways/{provider}")
+async def delete_tenant_payment_gateway(
+    provider: str,
+    _current_user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM tenant_payment_gateways WHERE LOWER(provider) = LOWER(:prov) RETURNING provider"),
+        {"prov": provider.strip()},
+    )
+    deleted = res.scalar_one_or_none()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Tenant payment gateway not found.")
+    await db.commit()
+    return {"status": "deleted", "provider": deleted}
 
 
 @finance_payment_gateways_router.post("/online-checkout", status_code=status.HTTP_201_CREATED)

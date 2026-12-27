@@ -261,6 +261,94 @@ async def list_tenant_campuses(
     return [dict(r) for r in rows]
 
 
+class CampusCreatePayload(BaseModel):
+    code: str = Field(..., min_length=2, max_length=30)
+    name_en: str = Field(..., min_length=2, max_length=200)
+    name_ar: str = Field(..., min_length=2, max_length=200)
+    address_en: str | None = None
+    address_ar: str | None = None
+    phone: str | None = None
+
+
+class CampusPatchPayload(BaseModel):
+    name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    address_en: str | None = None
+    address_ar: str | None = None
+    phone: str | None = None
+    is_active: bool | None = None
+
+
+@sis_router.post("/api/v1/campuses", status_code=status.HTTP_201_CREATED)
+async def create_tenant_campus(
+    payload: CampusCreatePayload,
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO campuses (code, name_en, name_ar, address_en, address_ar, phone, is_active)
+                VALUES (:code, :en, :ar, :aen, :aar, :ph, TRUE)
+                RETURNING id::text AS id, code, name_en, name_ar, address_en, address_ar, phone, is_active
+                """
+            ),
+            {
+                "code": payload.code.strip().upper(),
+                "en": payload.name_en.strip(),
+                "ar": payload.name_ar.strip(),
+                "aen": payload.address_en,
+                "aar": payload.address_ar,
+                "ph": payload.phone,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@sis_router.patch("/api/v1/campuses/{campus_id}")
+async def update_tenant_campus(
+    campus_id: UUID,
+    payload: CampusPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data] + ["updated_at = NOW()"]
+    row = (
+        await db.execute(
+            text(f"UPDATE campuses SET {', '.join(sets)} WHERE id = CAST(:cid AS uuid) RETURNING id::text AS id, code, name_en, name_ar, is_active"),
+            {**data, "cid": str(campus_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Campus not found.")
+    await db.commit()
+    return dict(row)
+
+
+@sis_router.delete("/api/v1/campuses/{campus_id}")
+async def deactivate_tenant_campus(
+    campus_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text("UPDATE campuses SET is_active = FALSE, updated_at = NOW() WHERE id = CAST(:cid AS uuid) RETURNING id::text AS id, is_active"),
+            {"cid": str(campus_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Campus not found.")
+    await db.commit()
+    return dict(row)
+
+
 @sis_router.post("/api/v1/public/admissions", status_code=status.HTTP_201_CREATED)
 async def submit_public_admission(
     payload: PublicAdmissionPayload,
@@ -2119,6 +2207,99 @@ async def archive_or_delete_student(
     )
     await db.commit()
     return {"status": "withdrawn", "student_id": str(student_id)}
+
+
+class DirectStudentPatchPayload(BaseModel):
+    full_name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    full_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    date_of_birth: date | None = None
+    gender: Literal["MALE", "FEMALE"] | None = None
+    national_id: str | None = Field(default=None, max_length=60)
+    blood_group: str | None = Field(default=None, max_length=10)
+    address: str | None = Field(default=None, max_length=500)
+    status: Literal["ACTIVE", "GRADUATED", "TRANSFERRED", "WITHDRAWN", "SUSPENDED"] | None = None
+
+
+@sis_router.patch("/api/v1/sis/students/{student_id}")
+async def update_student_direct(
+    student_id: UUID,
+    payload: DirectStudentPatchPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No student fields supplied.")
+    sets = [f"{k} = :{k}" for k in data] + ["updated_at = NOW()"]
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE students SET {', '.join(sets)}
+                WHERE id = CAST(:sid AS uuid)
+                RETURNING id::text AS id, admission_no, full_name_en, full_name_ar,
+                          date_of_birth::text AS date_of_birth, gender, national_id, blood_group, status
+                """
+            ),
+            {**data, "sid": str(student_id)},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+class AdmissionPatchPayload(BaseModel):
+    student_name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    student_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    date_of_birth: date | None = None
+    gender: Literal["MALE", "FEMALE"] | None = None
+    status: str | None = None
+
+
+@sis_router.patch("/api/v1/sis/admissions/{application_id}")
+async def update_admission_application(
+    application_id: UUID,
+    payload: AdmissionPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("sis.admissions.review")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data] + ["updated_at = NOW()"]
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE admission_applications SET {', '.join(sets)}
+                WHERE id = CAST(:aid AS uuid)
+                RETURNING id::text AS id, application_no, student_name_en, student_name_ar, status
+                """
+            ),
+            {**data, "aid": str(application_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Admission application not found.")
+    await db.commit()
+    return dict(row)
+
+
+@sis_router.delete("/api/v1/sis/admissions/{application_id}")
+async def delete_admission_application(
+    application_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("sis.admissions.review")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM admission_applications WHERE id = CAST(:aid AS uuid) RETURNING id::text"),
+        {"aid": str(application_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Admission application not found.")
+    await db.commit()
+    return {"status": "deleted", "application_id": str(application_id)}
 
 
 @sis_router.get("/api/v1/portal/me/overview")

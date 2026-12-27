@@ -3025,3 +3025,19 @@ async def get_lms_insights(
         "submissions_count": submissions_count,
     }
 
+
+@lms_router.delete("/live-sessions/{session_id}")
+async def delete_lms_live_session(
+    session_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM lms_live_sessions WHERE id = CAST(:sid AS uuid) RETURNING id::text"),
+        {"sid": str(session_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Live session not found.")
+    await db.commit()
+    return {"status": "deleted", "session_id": str(session_id)}
+

@@ -536,6 +536,22 @@ async def list_notification_outbox(
     return [dict(r) for r in rows]
 
 
+@comms_router.delete("/templates/{template_id}")
+async def delete_communication_template(
+    template_id: str,
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM communication_templates WHERE id = CAST(:tid AS uuid) RETURNING id::text"),
+        {"tid": template_id},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Template not found.")
+    await db.commit()
+    return {"status": "deleted", "template_id": template_id}
+
+
 # Mount Signed Webhooks, In-App Messaging & Multi-Attachment External Share routes
 from app.modules.communications.webhooks_and_chat_service import webhooks_chat_router  # noqa: E402
 

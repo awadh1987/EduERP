@@ -20,10 +20,12 @@ from app.core.security import (
     ACCESS_COOKIE_NAME,
     AuthenticatedUser,
     decode_jwt_token,
+    hash_password,
     is_token_revoked,
     require_permission,
     verify_cookie_csrf,
 )
+from app.modules.auth.password_policy import validate_strong_password
 from app.core.state_machines import validate_tenant_transition
 from app.core.tenancy import (
     ControlSessionLocal,
@@ -678,6 +680,307 @@ async def update_tenant_status_v1(
     new_status: str = Query(..., pattern="^(ACTIVE|SUSPENDED|PROVISIONING|ARCHIVED)$"),
 ) -> dict[str, Any]:
     return await update_tenant_status(slug=slug, new_status=new_status)
+
+
+class TenantPatchRequest(BaseModel):
+    name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    custom_domain: str | None = None
+    institution_type: str | None = Field(default=None, pattern="^(K12|COLLEGE|MULTI_CAMPUS)$")
+    institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC)$")
+    currency_code: str | None = Field(default=None, min_length=3, max_length=3)
+    hide_platform_branding: bool | None = None
+    storage_quota_mb: int | None = Field(default=None, ge=256, le=1048576)
+
+
+@super_admin_ops_router.patch("/tenants/{slug}")
+async def update_tenant_metadata_v1(
+    slug: str,
+    payload: TenantPatchRequest,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No tenant fields supplied.")
+    sets = []
+    params: dict[str, Any] = {"slug": slug.strip().lower()}
+    for k, v in data.items():
+        if k == "currency_code":
+            v = str(v).upper()
+        elif k == "custom_domain":
+            v = str(v).strip().lower() or None
+        sets.append(f"{k} = :{k}")
+        params[k] = v
+    sets.append("updated_at = NOW()")
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    UPDATE tenants
+                    SET {', '.join(sets)}
+                    WHERE LOWER(slug) = :slug
+                    RETURNING id::text AS id, slug, custom_domain, name_en, name_ar,
+                              institution_type, institution_sector, currency_code,
+                              hide_platform_branding, storage_quota_mb, status
+                    """
+                ),
+                params,
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (actor_label, tenant_id, action, resource_type, resource_id, new_values)
+                VALUES (:actor, CAST(:tid AS uuid), 'TENANT_UPDATED', 'tenants', :tid, CAST(:vals AS jsonb))
+                """
+            ),
+            {"actor": admin_label, "tid": row["id"], "vals": json.dumps(data)},
+        )
+        await ctrl_db.commit()
+    await invalidate_tenant_cache(row["slug"], row["custom_domain"])
+    return dict(row)
+
+
+@super_admin_ops_router.delete("/tenants/{slug}")
+async def archive_tenant_v1(
+    slug: str,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE tenants
+                    SET status = 'ARCHIVED', updated_at = NOW()
+                    WHERE LOWER(slug) = :slug
+                    RETURNING id::text AS id, slug, custom_domain, status
+                    """
+                ),
+                {"slug": slug.strip().lower()},
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (actor_label, tenant_id, action, resource_type, resource_id, new_values)
+                VALUES (:actor, CAST(:tid AS uuid), 'TENANT_ARCHIVED', 'tenants', :tid, '{"status":"ARCHIVED"}'::jsonb)
+                """
+            ),
+            {"actor": admin_label, "tid": row["id"]},
+        )
+        await ctrl_db.commit()
+    await invalidate_tenant_cache(row["slug"], row["custom_domain"])
+    return dict(row)
+
+
+class PlatformUserCreateRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    full_name_en: str = Field(..., min_length=2, max_length=255)
+    full_name_ar: str = Field(..., min_length=2, max_length=255)
+    phone: str | None = Field(default=None, max_length=50)
+    platform_role: str = Field(default="PLATFORM_SUPER_ADMIN", max_length=50)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class PlatformUserPatchRequest(BaseModel):
+    full_name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    full_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    phone: str | None = Field(default=None, max_length=50)
+    platform_role: str | None = Field(default=None, max_length=50)
+    is_active: bool | None = None
+    new_password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+@super_admin_ops_router.get("/users")
+async def list_platform_users(
+    _admin: str = Depends(require_platform_super_admin),
+) -> list[dict[str, Any]]:
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, email, phone, full_name_en, full_name_ar,
+                           platform_role, is_active, last_login_at, created_at
+                    FROM platform_users
+                    ORDER BY created_at DESC
+                    """
+                )
+            )
+        ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        for k in ("last_login_at", "created_at"):
+            if item.get(k) is not None and hasattr(item[k], "isoformat"):
+                item[k] = item[k].isoformat()
+        out.append(item)
+    return out
+
+
+@super_admin_ops_router.post("/users", status_code=status.HTTP_201_CREATED)
+async def create_platform_user(
+    payload: PlatformUserCreateRequest,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    try:
+        validate_strong_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    email_clean = payload.email.strip().lower()
+    async with ControlSessionLocal() as ctrl_db:
+        exists = (
+            await ctrl_db.execute(
+                text("SELECT 1 FROM platform_users WHERE LOWER(email) = :em LIMIT 1"),
+                {"em": email_clean},
+            )
+        ).first()
+        if exists:
+            raise HTTPException(status_code=409, detail="Platform user with this email already exists.")
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO platform_users (
+                        email, phone, password_hash, full_name_en, full_name_ar, platform_role, is_active
+                    )
+                    VALUES (:em, :ph, :pwd, :fen, :far, :role, TRUE)
+                    RETURNING id::text AS id, email, phone, full_name_en, full_name_ar, platform_role, is_active, created_at
+                    """
+                ),
+                {
+                    "em": email_clean,
+                    "ph": payload.phone.strip() if payload.phone else None,
+                    "pwd": hash_password(payload.password),
+                    "fen": payload.full_name_en.strip(),
+                    "far": payload.full_name_ar.strip(),
+                    "role": payload.platform_role.strip().upper(),
+                },
+            )
+        ).mappings().one()
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (actor_label, action, resource_type, resource_id, new_values)
+                VALUES (:actor, 'PLATFORM_USER_CREATED', 'platform_users', :uid, CAST(:vals AS jsonb))
+                """
+            ),
+            {"actor": admin_label, "uid": row["id"], "vals": json.dumps({"email": email_clean})},
+        )
+        await ctrl_db.commit()
+    res = dict(row)
+    if hasattr(res.get("created_at"), "isoformat"):
+        res["created_at"] = res["created_at"].isoformat()
+    return res
+
+
+@super_admin_ops_router.patch("/users/{user_id}")
+async def update_platform_user(
+    user_id: uuid.UUID,
+    payload: PlatformUserPatchRequest,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    sets: list[str] = []
+    params: dict[str, Any] = {"uid": str(user_id)}
+    if payload.full_name_en is not None:
+        sets.append("full_name_en = :fen")
+        params["fen"] = payload.full_name_en.strip()
+    if payload.full_name_ar is not None:
+        sets.append("full_name_ar = :far")
+        params["far"] = payload.full_name_ar.strip()
+    if payload.phone is not None:
+        sets.append("phone = :ph")
+        params["ph"] = payload.phone.strip() or None
+    if payload.platform_role is not None:
+        sets.append("platform_role = :role")
+        params["role"] = payload.platform_role.strip().upper()
+    if payload.is_active is not None:
+        sets.append("is_active = :act")
+        params["act"] = payload.is_active
+    if payload.new_password is not None:
+        try:
+            validate_strong_password(payload.new_password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        sets.append("password_hash = :pwd")
+        sets.append("password_changed_at = NOW()")
+        params["pwd"] = hash_password(payload.new_password)
+    if not sets:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets.append("updated_at = NOW()")
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    UPDATE platform_users
+                    SET {', '.join(sets)}
+                    WHERE id = CAST(:uid AS uuid)
+                    RETURNING id::text AS id, email, phone, full_name_en, full_name_ar, platform_role, is_active
+                    """
+                ),
+                params,
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Platform user not found.")
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (actor_label, action, resource_type, resource_id, new_values)
+                VALUES (:actor, 'PLATFORM_USER_UPDATED', 'platform_users', :uid, CAST(:vals AS jsonb))
+                """
+            ),
+            {"actor": admin_label, "uid": str(user_id), "vals": json.dumps({"email": row["email"]})},
+        )
+        await ctrl_db.commit()
+    return dict(row)
+
+
+@super_admin_ops_router.delete("/users/{user_id}")
+async def deactivate_platform_user(
+    user_id: uuid.UUID,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        active_cnt = int(
+            (await ctrl_db.execute(text("SELECT COUNT(*)::int FROM platform_users WHERE is_active = TRUE"))).scalar_one()
+            or 0
+        )
+        if active_cnt <= 1:
+            raise HTTPException(status_code=409, detail="Cannot deactivate the last active Platform Super Admin.")
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE platform_users
+                    SET is_active = FALSE, updated_at = NOW()
+                    WHERE id = CAST(:uid AS uuid)
+                    RETURNING id::text AS id, email, is_active
+                    """
+                ),
+                {"uid": str(user_id)},
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Platform user not found.")
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (actor_label, action, resource_type, resource_id, new_values)
+                VALUES (:actor, 'PLATFORM_USER_DEACTIVATED', 'platform_users', :uid, CAST(:vals AS jsonb))
+                """
+            ),
+            {"actor": admin_label, "uid": str(user_id), "vals": '{"is_active": false}'},
+        )
+        await ctrl_db.commit()
+    return dict(row)
 
 
 @super_admin_ops_router.get("/system-health")

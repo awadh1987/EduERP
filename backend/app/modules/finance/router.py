@@ -2589,6 +2589,7 @@ class BudgetLineCreatePayload(BaseModel):
     category: str = Field(default="OPERATING", max_length=50)
     cost_class: Literal["OPEX", "CAPEX"] = "OPEX"
     period_half: Literal["H1", "H2", "ANNUAL"] = "H1"
+    month_num: int = Field(default=1, ge=1, le=12)
     currency_code: str = Field(default="USD", min_length=3, max_length=3)
     planned_amount: float = Field(..., gt=0)
     line_description_en: str = Field(..., min_length=2, max_length=255)
@@ -2614,14 +2615,14 @@ async def create_budget_line(
                 """
                 INSERT INTO budget_lines (
                     academic_year_id, campus_id, gl_account_id, gl_code, category,
-                    cost_class, period_half, currency_code, fx_rate_used,
+                    cost_class, period_half, month_num, currency_code, fx_rate_used,
                     planned_amount, base_currency_amount, line_description_en, line_description_ar
                 )
                 VALUES (
                     CAST(:yid AS uuid), CAST(:cid AS uuid), CAST(:glid AS uuid), :gl_code, :cat,
-                    :cc, :ph, :cur, 1.0, :amt, :amt, :den, :dar
+                    :cc, :ph, :mnum, :cur, 1.0, :amt, :amt, :den, :dar
                 )
-                RETURNING id::text AS id, gl_code, cost_class, period_half, currency_code,
+                RETURNING id::text AS id, gl_code, cost_class, period_half, month_num, currency_code,
                           planned_amount::float AS planned_amount, line_description_en, line_description_ar
                 """
             ),
@@ -2633,6 +2634,7 @@ async def create_budget_line(
                 "cat": payload.category.strip(),
                 "cc": payload.cost_class,
                 "ph": payload.period_half,
+                "mnum": payload.month_num,
                 "cur": payload.currency_code.upper(),
                 "amt": payload.planned_amount,
                 "den": payload.line_description_en.strip(),
@@ -2642,3 +2644,227 @@ async def create_budget_line(
     ).mappings().one()
     await db.commit()
     return dict(row)
+
+
+class BudgetLinePatchPayload(BaseModel):
+    gl_code: str | None = Field(default=None, min_length=2, max_length=20)
+    cost_class: Literal["OPEX", "CAPEX"] | None = None
+    period_half: Literal["H1", "H2", "ANNUAL"] | None = None
+    planned_amount: float | None = Field(default=None, gt=0)
+    line_description_en: str | None = Field(default=None, min_length=2, max_length=255)
+    line_description_ar: str | None = Field(default=None, min_length=2, max_length=255)
+
+
+@finance_router.patch("/budgets/{budget_id}")
+async def update_budget_line(
+    budget_id: UUID,
+    payload: BudgetLinePatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = []
+    params: dict[str, Any] = {"bid": str(budget_id)}
+    for k, v in data.items():
+        sets.append(f"{k} = :{k}")
+        params[k] = v
+        if k == "planned_amount":
+            sets.append("base_currency_amount = :planned_amount")
+    sets.append("updated_at = NOW()")
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE budget_lines SET {', '.join(sets)}
+                WHERE id = CAST(:bid AS uuid)
+                RETURNING id::text AS id, gl_code, cost_class, period_half, planned_amount::float AS planned_amount,
+                          line_description_en, line_description_ar
+                """
+            ),
+            params,
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Budget line not found.")
+    await db.commit()
+    return dict(row)
+
+
+@finance_router.delete("/budgets/{budget_id}")
+async def delete_budget_line(
+    budget_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM budget_lines WHERE id = CAST(:bid AS uuid) RETURNING id::text"),
+        {"bid": str(budget_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Budget line not found.")
+    await db.commit()
+    return {"status": "deleted", "budget_id": str(budget_id)}
+
+
+class FeeStructurePatchPayload(BaseModel):
+    name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    amount: float | None = Field(default=None, ge=0)
+    is_mandatory: bool | None = None
+
+
+@finance_router.patch("/fee-structures/{fee_id}")
+async def update_fee_structure(
+    fee_id: UUID,
+    payload: FeeStructurePatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE fee_structures SET {', '.join(sets)} WHERE id = CAST(:fid AS uuid) RETURNING id::text AS id, name_en, name_ar, amount::float AS amount, is_mandatory"),
+            {**data, "fid": str(fee_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Fee structure not found.")
+    await db.commit()
+    return dict(row)
+
+
+@finance_router.delete("/fee-structures/{fee_id}")
+async def delete_fee_structure(
+    fee_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM fee_structures WHERE id = CAST(:fid AS uuid) RETURNING id::text"),
+        {"fid": str(fee_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Fee structure not found.")
+    await db.commit()
+    return {"status": "deleted", "fee_id": str(fee_id)}
+
+
+class ShareholderUpsertPayload(BaseModel):
+    partner_code: str = Field(..., min_length=2, max_length=30)
+    partner_name_en: str = Field(..., min_length=2, max_length=200)
+    partner_name_ar: str = Field(..., min_length=2, max_length=200)
+    ownership_pct: float = Field(..., ge=0, le=100)
+    capital_amount: float = Field(default=0.0, ge=0)
+    currency_code: str = Field(default="USD", min_length=3, max_length=3)
+    notes: str | None = None
+
+
+@finance_router.post("/equity/shareholders", status_code=status.HTTP_201_CREATED)
+async def create_shareholder(
+    payload: ShareholderUpsertPayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO shareholders_equity (
+                    partner_code, partner_name_en, partner_name_ar, role_type,
+                    shares_count, capital_amount, currency_code, fx_rate_used,
+                    ownership_pct, direction, status, gl_account_code, notes
+                )
+                VALUES (:pc, :en, :ar, 'FOUNDER', 100, :cap, :cur, 1.0, :pct, 'CONTRIBUTION', 'ACTIVE', '3100', :notes)
+                RETURNING id::text AS id, partner_code, partner_name_en, partner_name_ar,
+                          ownership_pct::float AS ownership_pct, capital_amount::float AS capital_amount, currency_code, status
+                """
+            ),
+            {
+                "pc": payload.partner_code.strip().upper(),
+                "en": payload.partner_name_en.strip(),
+                "ar": payload.partner_name_ar.strip(),
+                "cap": payload.capital_amount,
+                "cur": payload.currency_code.upper(),
+                "pct": payload.ownership_pct,
+                "notes": payload.notes,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+class ShareholderPatchPayload(BaseModel):
+    partner_name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    partner_name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    ownership_pct: float | None = Field(default=None, ge=0, le=100)
+    capital_amount: float | None = Field(default=None, ge=0)
+    currency_code: str | None = Field(default=None, min_length=3, max_length=3)
+    notes: str | None = None
+
+
+@finance_router.patch("/equity/shareholders/{entry_id}")
+async def update_shareholder(
+    entry_id: UUID,
+    payload: ShareholderPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sets: list[str] = []
+    params: dict[str, Any] = {"eid": str(entry_id)}
+    if payload.partner_name_en is not None:
+        sets.append("partner_name_en = :en")
+        params["en"] = payload.partner_name_en.strip()
+    if payload.partner_name_ar is not None:
+        sets.append("partner_name_ar = :ar")
+        params["ar"] = payload.partner_name_ar.strip()
+    if payload.ownership_pct is not None:
+        sets.append("ownership_pct = :pct")
+        params["pct"] = payload.ownership_pct
+    if payload.capital_amount is not None:
+        sets.append("capital_amount = :cap")
+        params["cap"] = payload.capital_amount
+    if payload.currency_code is not None:
+        sets.append("currency_code = :cur")
+        params["cur"] = payload.currency_code.upper()
+    if payload.notes is not None:
+        sets.append("notes = :notes")
+        params["notes"] = payload.notes
+    if not sets:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets.append("updated_at = NOW()")
+    row = (
+        await db.execute(
+            text(
+                f"UPDATE shareholders_equity SET {', '.join(sets)} WHERE id = CAST(:eid AS uuid) "
+                "RETURNING id::text AS id, partner_code, partner_name_en, partner_name_ar, "
+                "ownership_pct::float AS ownership_pct, capital_amount::float AS capital_amount, currency_code, status"
+            ),
+            params,
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Shareholder entry not found.")
+    await db.commit()
+    return dict(row)
+
+
+@finance_router.delete("/equity/shareholders/{entry_id}")
+async def delete_shareholder(
+    entry_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM shareholders_equity WHERE id = CAST(:eid AS uuid) RETURNING id::text"),
+        {"eid": str(entry_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Shareholder entry not found.")
+    await db.commit()
+    return {"status": "deleted", "entry_id": str(entry_id)}

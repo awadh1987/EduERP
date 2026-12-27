@@ -4,6 +4,7 @@ from __future__ import annotations
 import calendar
 import json
 import os
+import secrets
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -24,6 +25,7 @@ from app.core.sector_rules import (
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
+    hash_password,
     require_permission,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
@@ -51,9 +53,13 @@ hr_router = APIRouter(prefix="/api/v1/hr", tags=["HR & Payroll"])
 # Request Schemas
 # ------------------------------------------------------------------
 class StaffProfileCreate(BaseModel):
-    user_id: UUID
-    campus_id: UUID
-    employee_code: str = Field(..., min_length=2, max_length=40)
+    user_id: UUID | None = None
+    campus_id: UUID | None = None
+    employee_code: str | None = Field(default=None, min_length=2, max_length=40)
+    full_name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    full_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    email: str | None = Field(default=None, min_length=4, max_length=255)
+    phone: str | None = Field(default=None, max_length=50)
     designation_en: str = Field(..., min_length=2, max_length=100)
     designation_ar: str = Field(..., min_length=2, max_length=100)
     contract_type: Literal["FULL_TIME", "PART_TIME", "ADJUNCT", "CIVIL_SERVICE"] = "FULL_TIME"
@@ -65,7 +71,7 @@ class StaffProfileCreate(BaseModel):
     basic_salary: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     allowances_json: dict[str, Decimal] = Field(default_factory=dict)
     bank_iban: str | None = Field(default=None, max_length=64)
-    hire_date: date
+    hire_date: date | None = None
 
 
 class StaffAttendanceEntry(BaseModel):
@@ -95,7 +101,7 @@ class LeaveDecisionRequest(BaseModel):
 
 
 class PayrollGenerateRequest(BaseModel):
-    campus_id: UUID
+    campus_id: UUID | None = None
     period_month: date  # Normalized to first day of month (YYYY-MM-01)
     overtime_by_staff: dict[str, Decimal] = Field(default_factory=dict)
     extra_deductions_by_staff: dict[str, Decimal] = Field(default_factory=dict)
@@ -120,7 +126,13 @@ async def create_staff_profile(
     current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    assert_campus_access(current_user, payload.campus_id)
+    eff_campus_id = payload.campus_id
+    if eff_campus_id is None:
+        c_row = (await db.execute(text("SELECT id FROM campuses WHERE is_active = TRUE ORDER BY code LIMIT 1"))).first()
+        if not c_row:
+            raise HTTPException(status_code=400, detail="No active campus found.")
+        eff_campus_id = c_row[0]
+    assert_campus_access(current_user, eff_campus_id)
     await enforce_teacher_seat_limit(tenant.tenant_id, db, adding=1)
 
     if payload.contract_type == "CIVIL_SERVICE" and not payload.civil_service_grade:
@@ -128,6 +140,63 @@ async def create_staff_profile(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="civil_service_grade is required for CIVIL_SERVICE staff contracts.",
         )
+
+    eff_user_id = payload.user_id
+    if eff_user_id is None:
+        if not payload.email or not payload.full_name_en:
+            raise HTTPException(
+                status_code=422,
+                detail="Provide either user_id or (email + full_name_en) to create an employee.",
+            )
+        email_clean = payload.email.strip().lower()
+        existing_u = (
+            await db.execute(text("SELECT id FROM users WHERE LOWER(email) = :em LIMIT 1"), {"em": email_clean})
+        ).scalar_one_or_none()
+        if existing_u:
+            eff_user_id = existing_u
+        else:
+            uname = f"{email_clean.split('@')[0][:24]}_{secrets.token_hex(2)}"
+            new_u = (
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO users (username, email, phone, password_hash, full_name_en, full_name_ar, is_active)
+                        VALUES (:un, :em, :ph, :pw, :fen, :far, TRUE)
+                        RETURNING id
+                        """
+                    ),
+                    {
+                        "un": uname,
+                        "em": email_clean,
+                        "ph": payload.phone.strip() if payload.phone else None,
+                        "pw": hash_password(f"Staff#{secrets.token_hex(6)}1A!"),
+                        "fen": payload.full_name_en.strip(),
+                        "far": (payload.full_name_ar or payload.full_name_en).strip(),
+                    },
+                )
+            ).scalar_one()
+            eff_user_id = new_u
+            role_id = (
+                await db.execute(text("SELECT id FROM roles WHERE code = 'TEACHER' LIMIT 1"))
+            ).scalar_one_or_none()
+            if role_id:
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO user_role_assignments (user_id, role_id, campus_id)
+                        VALUES (:uid, :rid, :cid)
+                        ON CONFLICT DO NOTHING
+                        """
+                    ),
+                    {"uid": eff_user_id, "rid": role_id, "cid": eff_campus_id},
+                )
+
+    eff_code = (
+        payload.employee_code.strip().upper()
+        if payload.employee_code
+        else f"EMP-{date.today().year}-{secrets.token_hex(3).upper()}"
+    )
+    eff_hire_date = payload.hire_date or date.today()
 
     normalized_allowances = {
         k: float(quantize_money(v)) for k, v in payload.allowances_json.items() if quantize_money(v) >= Decimal("0.00")
@@ -140,12 +209,12 @@ async def create_staff_profile(
                 INSERT INTO staff_profiles (
                     user_id, campus_id, employee_code, designation_en, designation_ar,
                     contract_type, civil_service_grade, basic_salary, allowances_json,
-                    bank_iban, hire_date
+                    bank_iban, hire_date, max_weekly_periods
                 )
                 VALUES (
                     :user_id, :campus_id, :employee_code, :designation_en, :designation_ar,
                     :contract_type, :civil_service_grade, :basic_salary, CAST(:allowances AS jsonb),
-                    :bank_iban, :hire_date
+                    :bank_iban, :hire_date, :mwp
                 )
                 RETURNING id, user_id, campus_id, employee_code, designation_en, designation_ar,
                           contract_type, civil_service_grade, basic_salary, allowances_json,
@@ -153,9 +222,9 @@ async def create_staff_profile(
                 """
             ),
             {
-                "user_id": payload.user_id,
-                "campus_id": payload.campus_id,
-                "employee_code": payload.employee_code.strip().upper(),
+                "user_id": eff_user_id,
+                "campus_id": eff_campus_id,
+                "employee_code": eff_code,
                 "designation_en": payload.designation_en.strip(),
                 "designation_ar": payload.designation_ar.strip(),
                 "contract_type": payload.contract_type,
@@ -163,7 +232,8 @@ async def create_staff_profile(
                 "basic_salary": quantize_money(payload.basic_salary),
                 "allowances": json.dumps(normalized_allowances),
                 "bank_iban": payload.bank_iban,
-                "hire_date": payload.hire_date,
+                "hire_date": eff_hire_date,
+                "mwp": payload.max_weekly_periods,
             },
         )
     ).mappings().one()
@@ -187,13 +257,14 @@ async def create_staff_profile(
 async def list_staff_profiles(
     campus_id: UUID | None = Query(default=None),
     contract_type: str | None = Query(default=None),
+    include_inactive: bool = Query(default=False),
     current_user: AuthenticatedUser = Depends(require_permission("hr.staff.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
     if campus_id is not None:
         assert_campus_access(current_user, campus_id)
 
-    conditions = ["sp.is_active = TRUE"]
+    conditions = ["1 = 1"] if include_inactive else ["sp.is_active = TRUE"]
     params: dict[str, Any] = {}
     if campus_id is not None:
         conditions.append("sp.campus_id = :campus_id")
@@ -210,13 +281,14 @@ async def list_staff_profiles(
             text(
                 f"""
                 SELECT sp.id, sp.user_id, sp.campus_id, sp.employee_code,
-                       u.full_name_en, u.full_name_ar, u.email,
+                       u.full_name_en, u.full_name_ar, u.email, u.phone,
                        sp.designation_en, sp.designation_ar, sp.contract_type,
-                       sp.civil_service_grade, sp.basic_salary, sp.allowances_json, sp.hire_date
+                       sp.civil_service_grade, sp.basic_salary, sp.allowances_json,
+                       sp.bank_iban, sp.max_weekly_periods, sp.hire_date, sp.is_active
                 FROM staff_profiles sp
                 JOIN users u ON u.id = sp.user_id
                 WHERE {' AND '.join(conditions)}
-                ORDER BY sp.employee_code ASC
+                ORDER BY sp.is_active DESC, sp.employee_code ASC
                 """
             ),
             params,
@@ -232,13 +304,17 @@ async def list_staff_profiles(
             "full_name_en": r["full_name_en"],
             "full_name_ar": r["full_name_ar"],
             "email": r["email"],
+            "phone": r["phone"],
             "designation_en": r["designation_en"],
             "designation_ar": r["designation_ar"],
             "contract_type": r["contract_type"],
             "civil_service_grade": r["civil_service_grade"],
             "basic_salary": float(r["basic_salary"]),
             "allowances_json": r["allowances_json"],
+            "bank_iban": r["bank_iban"],
+            "max_weekly_periods": int(r["max_weekly_periods"] or 24),
             "hire_date": str(r["hire_date"]),
+            "is_active": bool(r["is_active"]),
         }
         for r in rows
     ]
@@ -410,7 +486,13 @@ async def generate_monthly_payroll_run(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Generates a monthly DRAFT payroll run factoring allowances, overtime, and unpaid leave/absences."""
-    assert_campus_access(current_user, payload.campus_id)
+    eff_campus_id = payload.campus_id
+    if eff_campus_id is None:
+        c_row = (await db.execute(text("SELECT id FROM campuses WHERE is_active = TRUE ORDER BY code LIMIT 1"))).first()
+        if not c_row:
+            raise HTTPException(status_code=400, detail="No active campus found.")
+        eff_campus_id = c_row[0]
+    assert_campus_access(current_user, eff_campus_id)
 
     period_start = payload.period_month.replace(day=1)
     days_in_month = calendar.monthrange(period_start.year, period_start.month)[1]
@@ -424,7 +506,7 @@ async def generate_monthly_payroll_run(
                 WHERE campus_id = :campus_id AND period_month = :period_month
                 """
             ),
-            {"campus_id": payload.campus_id, "period_month": period_start},
+            {"campus_id": eff_campus_id, "period_month": period_start},
         )
     ).mappings().first()
     if existing:
@@ -444,7 +526,7 @@ async def generate_monthly_payroll_run(
                 ORDER BY employee_code ASC
                 """
             ),
-            {"campus_id": payload.campus_id},
+            {"campus_id": eff_campus_id},
         )
     ).mappings().all()
     if not staff_rows:
@@ -463,7 +545,7 @@ async def generate_monthly_payroll_run(
                 """
             ),
             {
-                "campus_id": payload.campus_id,
+                "campus_id": eff_campus_id,
                 "period_month": period_start,
                 "created_by": current_user.user_id,
             },
@@ -1365,4 +1447,162 @@ async def list_payroll_runs(
             item["created_at"] = item["created_at"].isoformat()
         out.append(item)
     return out
+
+
+class StaffAmendPayload(BaseModel):
+    full_name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    full_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    phone: str | None = Field(default=None, max_length=50)
+    designation_en: str | None = Field(default=None, min_length=2, max_length=100)
+    designation_ar: str | None = Field(default=None, min_length=2, max_length=100)
+    contract_type: Literal["FULL_TIME", "PART_TIME", "ADJUNCT", "CIVIL_SERVICE"] | None = None
+    civil_service_grade: str | None = Field(default=None, max_length=30)
+    basic_salary: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    bank_iban: str | None = Field(default=None, max_length=64)
+    max_weekly_periods: int | None = Field(default=None, ge=1, le=60)
+    is_active: bool | None = None
+
+
+@hr_router.patch("/staff/{staff_id}")
+async def amend_staff_contract_and_profile(
+    staff_id: UUID,
+    payload: StaffAmendPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT id::text AS id, user_id::text AS user_id, campus_id FROM staff_profiles WHERE id = CAST(:sid AS uuid)"),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Staff profile not found.")
+    assert_campus_access(current_user, existing["campus_id"])
+
+    sp_sets: list[str] = []
+    sp_params: dict[str, Any] = {"sid": str(staff_id)}
+    for col in ("designation_en", "designation_ar", "contract_type", "civil_service_grade", "bank_iban", "max_weekly_periods", "is_active"):
+        val = getattr(payload, col)
+        if val is not None:
+            sp_sets.append(f"{col} = :{col}")
+            sp_params[col] = val.strip() if isinstance(val, str) else val
+    if payload.basic_salary is not None:
+        sp_sets.append("basic_salary = :basic_salary")
+        sp_params["basic_salary"] = quantize_money(payload.basic_salary)
+
+    if sp_sets:
+        await db.execute(text(f"UPDATE staff_profiles SET {', '.join(sp_sets)} WHERE id = CAST(:sid AS uuid)"), sp_params)
+
+    u_sets: list[str] = []
+    u_params: dict[str, Any] = {"uid": existing["user_id"]}
+    if payload.full_name_en is not None:
+        u_sets.append("full_name_en = :fen")
+        u_params["fen"] = payload.full_name_en.strip()
+    if payload.full_name_ar is not None:
+        u_sets.append("full_name_ar = :far")
+        u_params["far"] = payload.full_name_ar.strip()
+    if payload.phone is not None:
+        u_sets.append("phone = :ph")
+        u_params["ph"] = payload.phone.strip() or None
+    if u_sets and existing["user_id"]:
+        u_sets.append("updated_at = NOW()")
+        await db.execute(text(f"UPDATE users SET {', '.join(u_sets)} WHERE id = CAST(:uid AS uuid)"), u_params)
+
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT sp.id::text AS id, sp.employee_code, sp.designation_en, sp.designation_ar,
+                       sp.contract_type, sp.civil_service_grade, sp.basic_salary::float AS basic_salary,
+                       sp.bank_iban, sp.max_weekly_periods, sp.is_active,
+                       u.full_name_en, u.full_name_ar, u.email, u.phone
+                FROM staff_profiles sp
+                LEFT JOIN users u ON u.id = sp.user_id
+                WHERE sp.id = CAST(:sid AS uuid)
+                """
+            ),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@hr_router.delete("/staff/{staff_id}")
+async def deactivate_staff_profile(
+    staff_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT campus_id FROM staff_profiles WHERE id = CAST(:sid AS uuid)"),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Staff profile not found.")
+    assert_campus_access(current_user, existing["campus_id"])
+    await db.execute(
+        text("UPDATE staff_profiles SET is_active = FALSE WHERE id = CAST(:sid AS uuid)"),
+        {"sid": str(staff_id)},
+    )
+    await db.commit()
+    return {"status": "deactivated", "staff_id": str(staff_id)}
+
+
+@hr_router.delete("/staff/{staff_id}/documents/{document_id}")
+async def delete_staff_document(
+    staff_id: UUID,
+    document_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM staff_documents WHERE id = CAST(:did AS uuid) AND staff_id = CAST(:sid AS uuid) RETURNING id::text"),
+        {"did": str(document_id), "sid": str(staff_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Staff document not found.")
+    await db.commit()
+    return {"status": "deleted", "document_id": str(document_id)}
+
+
+@hr_router.delete("/leaves/{leave_id}")
+async def delete_staff_leave(
+    leave_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM staff_leaves WHERE id = CAST(:lid AS uuid) RETURNING id::text"),
+        {"lid": str(leave_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Leave request not found.")
+    await db.commit()
+    return {"status": "deleted", "leave_id": str(leave_id)}
+
+
+@hr_router.delete("/payroll/runs/{run_id}")
+async def delete_draft_payroll_run(
+    run_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("hr.payroll.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    row = (
+        await db.execute(
+            text("SELECT status FROM payroll_runs WHERE id = CAST(:rid AS uuid)"),
+            {"rid": str(run_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Payroll run not found.")
+    if row["status"] != "DRAFT":
+        raise HTTPException(status_code=409, detail="Only DRAFT payroll runs may be deleted.")
+    await db.execute(text("DELETE FROM payroll_items WHERE payroll_run_id = CAST(:rid AS uuid)"), {"rid": str(run_id)})
+    await db.execute(text("DELETE FROM payroll_runs WHERE id = CAST(:rid AS uuid)"), {"rid": str(run_id)})
+    await db.commit()
+    return {"status": "deleted", "run_id": str(run_id)}
 

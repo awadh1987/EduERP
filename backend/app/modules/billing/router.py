@@ -594,6 +594,65 @@ async def update_saas_plan(
     return _serialize_row(updated)
 
 
+@super_admin_billing_router.delete("/plans/{plan_id}")
+async def deactivate_saas_plan(
+    plan_id: UUID,
+    actor: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE saas_plans
+                    SET is_active = FALSE, updated_at = NOW()
+                    WHERE id = CAST(:pid AS uuid)
+                    RETURNING id::text AS id, code, is_active
+                    """
+                ),
+                {"pid": str(plan_id)},
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="SaaS plan not found.")
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (actor_label, action, resource_type, resource_id, new_values)
+                VALUES (:actor, 'SAAS_PLAN_DEACTIVATED', 'saas_plans', :pid, CAST(:vals AS jsonb))
+                """
+            ),
+            {"actor": actor, "pid": str(plan_id), "vals": '{"is_active": false}'},
+        )
+        await ctrl_db.commit()
+    return dict(row)
+
+
+@super_admin_billing_router.delete("/coupons/{coupon_id}")
+async def deactivate_saas_coupon(
+    coupon_id: UUID,
+    actor: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE saas_coupons
+                    SET is_active = FALSE
+                    WHERE id = CAST(:cid AS uuid)
+                    RETURNING id::text AS id, code, is_active
+                    """
+                ),
+                {"cid": str(coupon_id)},
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Coupon not found.")
+        await ctrl_db.commit()
+    return dict(row)
+
+
 @super_admin_billing_router.get(
     "/coupons",
     dependencies=[Depends(require_platform_super_admin)],

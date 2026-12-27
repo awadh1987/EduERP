@@ -1192,3 +1192,19 @@ async def list_remote_exam_submissions(
         )
     ).mappings().all()
     return [dict(r) for r in rows]
+
+
+@remote_exams_router.delete("/sessions/{session_id}")
+async def delete_remote_exam_session(
+    session_id: str,
+    _user: AuthenticatedUser = Depends(require_permission("remote_exams.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM remote_exam_sessions WHERE id = CAST(:sid AS uuid) RETURNING id::text"),
+        {"sid": session_id},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Remote exam session not found.")
+    await db.commit()
+    return {"status": "deleted", "session_id": session_id}

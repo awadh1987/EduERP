@@ -808,3 +808,81 @@ async def list_library_loans(
         )
     ).mappings().all()
     return [dict(r) for r in rows]
+
+
+class RoutePatchPayload(BaseModel):
+    route_code: str | None = Field(default=None, min_length=2, max_length=40)
+    name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    vehicle_plate: str | None = None
+    seat_capacity: int | None = Field(default=None, ge=1, le=200)
+    is_active: bool | None = None
+
+
+@operations_router.patch("/transport/routes/{route_id}")
+async def update_transport_route(
+    route_id: UUID,
+    payload: RoutePatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("operations.transport.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE transport_routes SET {', '.join(sets)} WHERE id = CAST(:rid AS uuid) RETURNING id::text AS id, route_code, name_en, name_ar, vehicle_plate, seat_capacity, is_active"),
+            {**data, "rid": str(route_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Route not found.")
+    await db.commit()
+    return dict(row)
+
+
+class InventoryItemPatchPayload(BaseModel):
+    name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    quantity_on_hand: int | None = Field(default=None, ge=0)
+    unit_price: float | None = Field(default=None, ge=0)
+
+
+@operations_router.patch("/inventory/items/{item_id}")
+async def update_inventory_item(
+    item_id: UUID,
+    payload: InventoryItemPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("operations.inventory.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE inventory_items SET {', '.join(sets)} WHERE id = CAST(:iid AS uuid) RETURNING id::text AS id, sku, name_en, name_ar, quantity_on_hand, unit_price::float AS unit_price"),
+            {**data, "iid": str(item_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Inventory item not found.")
+    await db.commit()
+    return dict(row)
+
+
+@operations_router.delete("/inventory/items/{item_id}")
+async def delete_inventory_item(
+    item_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("operations.inventory.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM inventory_items WHERE id = CAST(:iid AS uuid) RETURNING id::text"),
+        {"iid": str(item_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Inventory item not found.")
+    await db.commit()
+    return {"status": "deleted", "item_id": str(item_id)}

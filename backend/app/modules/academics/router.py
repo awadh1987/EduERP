@@ -248,7 +248,66 @@ async def create_academic_year(
             payload.model_dump(),
         )
     ).mappings().one()
+    await db.commit()
     return dict(row)
+
+
+class AcademicYearPatch(BaseModel):
+    code: str | None = Field(default=None, min_length=4, max_length=20)
+    name_en: str | None = Field(default=None, min_length=2, max_length=100)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=100)
+    start_date: date | None = None
+    end_date: date | None = None
+    is_current: bool | None = None
+
+
+@academics_router.patch("/years/{year_id}")
+async def update_academic_year(
+    year_id: UUID,
+    payload: AcademicYearPatch,
+    _user: AuthenticatedUser = Depends(require_permission("academics.structure.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    if payload.is_current:
+        await db.execute(text("UPDATE academic_years SET is_current = FALSE WHERE is_current = TRUE"))
+    sets: list[str] = []
+    params: dict[str, Any] = {"yid": str(year_id)}
+    for col in ("code", "name_en", "name_ar", "start_date", "end_date", "is_current"):
+        val = getattr(payload, col)
+        if val is not None:
+            sets.append(f"{col} = :{col}")
+            params[col] = val.strip() if isinstance(val, str) else val
+    if not sets:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    row = (
+        await db.execute(
+            text(
+                f"UPDATE academic_years SET {', '.join(sets)} WHERE id = CAST(:yid AS uuid) "
+                "RETURNING id::text AS id, code, name_en, name_ar, start_date, end_date, is_current"
+            ),
+            params,
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Academic year not found.")
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.delete("/years/{year_id}")
+async def delete_academic_year(
+    year_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("academics.structure.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM academic_years WHERE id = CAST(:yid AS uuid) AND is_current = FALSE RETURNING id::text"),
+        {"yid": str(year_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=409, detail="Cannot delete current or non-existent academic year.")
+    await db.commit()
+    return {"status": "deleted", "year_id": str(year_id)}
 
 
 @academics_router.get("/terms")
@@ -1316,3 +1375,218 @@ async def delete_timetable_slot(
         raise HTTPException(status_code=404, detail="Timetable slot not found.")
     await db.commit()
     return {"status": "deleted", "slot_id": str(slot_id)}
+
+
+class ProgramPatchPayload(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=40)
+    name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    stage_code: str | None = None
+
+
+@academics_router.patch("/programs/{program_id}")
+async def update_program(
+    program_id: UUID,
+    payload: ProgramPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("academics.programs.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE programs_or_grades SET {', '.join(sets)} WHERE id = CAST(:pid AS uuid) RETURNING id::text AS id, code, name_en, name_ar, stage_code"),
+            {**data, "pid": str(program_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Program/grade not found.")
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.delete("/programs/{program_id}")
+async def delete_program(
+    program_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("academics.programs.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM programs_or_grades WHERE id = CAST(:pid AS uuid) RETURNING id::text"),
+        {"pid": str(program_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Program/grade not found.")
+    await db.commit()
+    return {"status": "deleted", "program_id": str(program_id)}
+
+
+class SectionPatchPayload(BaseModel):
+    name_en: str | None = Field(default=None, min_length=1, max_length=120)
+    name_ar: str | None = Field(default=None, min_length=1, max_length=120)
+    capacity: int | None = Field(default=None, ge=1, le=500)
+    gender_scope: str | None = None
+
+
+@academics_router.patch("/sections/{section_id}")
+async def update_section(
+    section_id: UUID,
+    payload: SectionPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("academics.sections.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE sections SET {', '.join(sets)} WHERE id = CAST(:sid AS uuid) RETURNING id::text AS id, name_en, name_ar, capacity, gender_scope"),
+            {**data, "sid": str(section_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Section not found.")
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.delete("/sections/{section_id}")
+async def delete_section(
+    section_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("academics.sections.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM sections WHERE id = CAST(:sid AS uuid) RETURNING id::text"),
+        {"sid": str(section_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Section not found.")
+    await db.commit()
+    return {"status": "deleted", "section_id": str(section_id)}
+
+
+class SubjectPatchPayload(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=40)
+    name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    credit_hours: float | None = Field(default=None, ge=0.0, le=30.0)
+
+
+@academics_router.patch("/subjects/{subject_id}")
+async def update_subject(
+    subject_id: UUID,
+    payload: SubjectPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("academics.subjects.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE subjects_courses SET {', '.join(sets)} WHERE id = CAST(:sid AS uuid) RETURNING id::text AS id, code, name_en, name_ar"),
+            {**data, "sid": str(subject_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Subject not found.")
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.delete("/subjects/{subject_id}")
+async def delete_subject(
+    subject_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("academics.subjects.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM subjects_courses WHERE id = CAST(:sid AS uuid) RETURNING id::text"),
+        {"sid": str(subject_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Subject not found.")
+    await db.commit()
+    return {"status": "deleted", "subject_id": str(subject_id)}
+
+
+class ExamPatchPayload(BaseModel):
+    title_en: str | None = Field(default=None, min_length=2, max_length=200)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    max_marks: float | None = Field(default=None, gt=0)
+    weight_percent: float | None = Field(default=None, ge=0, le=100)
+    exam_date: date | None = None
+
+
+@academics_router.patch("/exams/{exam_id}")
+async def update_exam(
+    exam_id: UUID,
+    payload: ExamPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("academics.exams.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE exams SET {', '.join(sets)} WHERE id = CAST(:eid AS uuid) RETURNING id::text AS id, title_en, title_ar, max_marks::float AS max_marks, exam_date::text AS exam_date"),
+            {**data, "eid": str(exam_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Exam not found.")
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.delete("/exams/{exam_id}")
+async def delete_exam(
+    exam_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("academics.exams.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM exams WHERE id = CAST(:eid AS uuid) RETURNING id::text"),
+        {"eid": str(exam_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Exam not found.")
+    await db.commit()
+    return {"status": "deleted", "exam_id": str(exam_id)}
+
+
+class TimetableSlotPatchPayload(BaseModel):
+    day_of_week: int | None = Field(default=None, ge=0, le=6)
+    start_time: str | None = None
+    end_time: str | None = None
+    room_code: str | None = None
+
+
+@academics_router.patch("/timetable/slots/{slot_id}")
+async def update_timetable_slot(
+    slot_id: UUID,
+    payload: TimetableSlotPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("academics.timetable.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE timetable_slots SET {', '.join(sets)} WHERE id = CAST(:sid AS uuid) RETURNING id::text AS id, day_of_week, start_time::text AS start_time, end_time::text AS end_time, room_code"),
+            {**data, "sid": str(slot_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Timetable slot not found.")
+    await db.commit()
+    return dict(row)

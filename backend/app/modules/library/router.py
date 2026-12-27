@@ -406,3 +406,64 @@ async def list_library_fines(
             item["created_at"] = item["created_at"].isoformat()
         out.append(item)
     return out
+
+
+class LibraryCollectionPatchPayload(BaseModel):
+    name_en: str | None = Field(default=None, min_length=2, max_length=200)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=200)
+    is_active: bool | None = None
+
+
+@library_router.patch("/collections/{collection_id}")
+async def update_library_collection(
+    collection_id: str,
+    payload: LibraryCollectionPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("operations.library.manage")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    data = payload.model_dump(exclude_none=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+    sets = [f"{k} = :{k}" for k in data]
+    row = (
+        await db.execute(
+            text(f"UPDATE library_collections SET {', '.join(sets)} WHERE id = CAST(:cid AS uuid) RETURNING id::text AS id, code, name_en, name_ar, is_active"),
+            {**data, "cid": collection_id},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Library collection not found.")
+    await db.commit()
+    return dict(row)
+
+
+@library_router.delete("/collections/{collection_id}")
+async def delete_library_collection(
+    collection_id: str,
+    _user: AuthenticatedUser = Depends(require_permission("operations.library.manage")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM library_collections WHERE id = CAST(:cid AS uuid) RETURNING id::text"),
+        {"cid": collection_id},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Library collection not found.")
+    await db.commit()
+    return {"status": "deleted", "collection_id": collection_id}
+
+
+@library_router.delete("/items/{item_id}")
+async def delete_library_item(
+    item_id: str,
+    _user: AuthenticatedUser = Depends(require_permission("operations.library.manage")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM library_items WHERE id = CAST(:iid AS uuid) RETURNING id::text"),
+        {"iid": item_id},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Library item not found.")
+    await db.commit()
+    return {"status": "deleted", "item_id": item_id}
