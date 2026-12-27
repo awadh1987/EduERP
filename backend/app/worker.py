@@ -120,6 +120,11 @@ celery_app.conf.update(
             "schedule": crontab(hour=1, minute=15),
             "kwargs": {"past_due_grace_days": 7, "read_only_grace_days": 7},
         },
+        "monthly-ifrs15-tuition-revenue-recognition": {
+            "task": "app.worker.run_monthly_tuition_revenue_recognition",
+            "schedule": crontab(day_of_month="1", hour=2, minute=0),
+            "kwargs": {"dry_run": False},
+        },
     },
 )
 
@@ -2114,3 +2119,45 @@ from app.modules.onboarding.service import (  # noqa: E402
 def provision_self_registered_tenant(registration_token: str) -> dict[str, Any]:
     """Async Celery provisioning task for verified public self-registered school tenants."""
     return _run_async(_provision_self_registered_tenant_async(registration_token))
+
+
+# ------------------------------------------------------------------
+# Monthly IFRS 15 Tuition Revenue Recognition Task (Phase 1)
+# ------------------------------------------------------------------
+@celery_app.task(name="app.worker.run_monthly_tuition_revenue_recognition")
+def run_monthly_tuition_revenue_recognition(
+    period_month: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Amortizes Unearned Tuition (2100) -> Tuition Revenue (4100) + Contra-Revenue (4190) across active tenants."""
+    from app.modules.finance.tuition_router import execute_tuition_revenue_recognition
+
+    async def _run() -> dict[str, Any]:
+        today = date.today()
+        eff_month = period_month or today.strftime("%Y-%m")
+        tenants = await _load_active_tenants()
+        results: list[dict[str, Any]] = []
+        for tenant in tenants:
+            try:
+                session_maker = get_tenant_sessionmaker(tenant)
+                async with session_maker() as db:
+                    campuses = (await db.execute(text("SELECT id FROM campuses"))).scalars().all()
+                    campus_runs = []
+                    for cid in campuses:
+                        res = await execute_tuition_revenue_recognition(
+                            db,
+                            campus_id=cid,
+                            period_month=eff_month,
+                            base_currency=(tenant.currency_code or "USD").upper(),
+                            dry_run=dry_run,
+                        )
+                        campus_runs.append(res)
+                    if not dry_run:
+                        await db.commit()
+                    results.append({"tenant_slug": tenant.slug, "period_month": eff_month, "runs": campus_runs})
+            except Exception as exc:
+                logger.exception("[IFRS15 REVREC WORKER] Failed tenant=%s: %s", tenant.slug, exc)
+                results.append({"tenant_slug": tenant.slug, "error": str(exc)[:300]})
+        return {"period_month": eff_month, "dry_run": dry_run, "tenants_processed": len(tenants), "results": results}
+
+    return _run_async(_run())

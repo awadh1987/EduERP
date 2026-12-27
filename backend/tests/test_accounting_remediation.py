@@ -359,13 +359,16 @@ class TestSchemaAndSecurityContracts(unittest.TestCase):
 
     def test_frontend_api_contracts_remediated(self) -> None:
         dash_src = (REPO_ROOT / "frontend/src/components/dashboard/SchoolAdminDashboard.tsx").read_text(encoding="utf-8")
+        hub_src = (REPO_ROOT / "frontend/src/components/dashboard/FinanceTuitionHub.tsx").read_text(encoding="utf-8")
         portal_src = (REPO_ROOT / "frontend/src/components/portal/ParentStudentPortal.tsx").read_text(encoding="utf-8")
 
-        self.assertIn('decision === "VERIFIED" ? "APPROVE" : "REJECT"', dash_src)
+        self.assertIn("FinanceTuitionHub", dash_src)
+        self.assertIn('decision: "APPROVE" | "REJECT"', hub_src)
+        self.assertIn("/api/v1/finance/receipts/${receiptId}/verify", hub_src)
         self.assertIn("/api/v1/finance/custodian-clearing/", dash_src)
         self.assertNotIn("• GET /api/v1/finance/reports/budget-vs-actual", dash_src)
 
-        self.assertIn("/api/v1/finance/portal/bank-transfer", portal_src)
+        self.assertIn("/api/v1/finance/tuition/portal/bank-transfer", portal_src)
         self.assertIn("external_reference", portal_src)
         self.assertIn('"Idempotency-Key"', portal_src)
 

@@ -48,6 +48,7 @@ from app.modules.curricula.router import curricula_router
 from app.modules.documents.router import documents_router
 from app.modules.finance.router import finance_router
 from app.modules.finance.subledgers_router import subledgers_router
+from app.modules.finance.tuition_router import tuition_router
 from app.modules.hr.router import hr_router
 from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
@@ -199,6 +200,7 @@ app.include_router(media_pipeline_router)
 app.include_router(finance_router)
 app.include_router(finance_payment_gateways_router)
 app.include_router(subledgers_router)
+app.include_router(tuition_router)
 app.include_router(hr_router)
 app.include_router(hr_payouts_router)
 app.include_router(library_router)

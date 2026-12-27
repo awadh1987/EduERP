@@ -58,6 +58,10 @@ ReferenceType = Literal[
     "REVERSAL",
     "FX_REVAL",
     "MANUAL",
+    "CREDIT_NOTE",
+    "REVENUE_RECOGNITION",
+    "LATE_FEE",
+    "ADVANCE",
 ]
 
 # Standard Chart of Accounts codes seeded by backend/seed_tenant.py & migrations 0004 / 0017
@@ -849,8 +853,18 @@ async def post_invoice_journal(
     fx_rate_used: Decimal | None = Decimal("1.000000"),
     base_currency: str = DEFAULT_BASE_CURRENCY,
     idempotency_key: str | None = None,
+    defer_revenue: bool = True,
 ) -> dict[str, Any] | None:
-    """Posts invoice recognition to GL, differentiating Private tuition vs. Public Ministry grants."""
+    """Posts student invoice recognition to GL under IFRS 15 (ACC-C04).
+
+    - Private deferred tuition (``defer_revenue=True``): posts DR 1200 Student Tuition Receivable (net)
+      / CR 2100 Unearned Tuition Revenue (net). Zero premature P&L revenue on invoice issue date;
+      gross tuition (4100) and contra-revenue discounts (4190) are recognized proportionally during
+      monthly IFRS 15 Revenue Recognition Runs.
+    - Non-deferred point-in-time fees (books/uniforms/registration) or Ministry Grants:
+      DR 1200/1210 (net) + DR 4190 Tuition Discounts Contra-Revenue (discount) / CR revenue (gross).
+      Discounts NEVER hit 5100 operating expense.
+    """
     gross = quantize_money(gross_amount)
     discount = quantize_money(discount_amount)
     net = quantize_money(net_amount)
@@ -862,20 +876,28 @@ async def post_invoice_journal(
     receivable_account = (
         ACCOUNT_MINISTRY_GRANT_RECEIVABLE if is_grant else ACCOUNT_TUITION_RECEIVABLE
     )
-    revenue_account = revenue_account_code or (
-        ACCOUNT_GOVT_GRANTS_REVENUE if is_grant else ACCOUNT_TUITION_REVENUE
-    )
 
     lines: list[JournalLineInput] = []
-    if net > Decimal("0.00"):
+    if defer_revenue and not is_grant:
+        if net <= Decimal("0.00"):
+            return None
         lines.append(JournalLineInput(account_code=receivable_account, debit=net))
-    if discount > Decimal("0.00"):
-        lines.append(
-            JournalLineInput(
-                account_code=ACCOUNT_SCHOLARSHIP_DISCOUNT_EXPENSE, debit=discount
-            )
+        lines.append(JournalLineInput(account_code=ACCOUNT_UNEARNED_TUITION, credit=net))
+        desc = f"Defer Student Tuition Invoice {invoice_no} (IFRS 15 Contract Liability)"
+    else:
+        revenue_account = revenue_account_code or (
+            ACCOUNT_GOVT_GRANTS_REVENUE if is_grant else ACCOUNT_TUITION_REVENUE
         )
-    lines.append(JournalLineInput(account_code=revenue_account, credit=gross))
+        if net > Decimal("0.00"):
+            lines.append(JournalLineInput(account_code=receivable_account, debit=net))
+        if discount > Decimal("0.00"):
+            lines.append(
+                JournalLineInput(
+                    account_code=ACCOUNT_SCHOLARSHIP_CONTRA_REVENUE, debit=discount
+                )
+            )
+        lines.append(JournalLineInput(account_code=revenue_account, credit=gross))
+        desc = f"Recognize {'Ministry Grant' if is_grant else 'Student Invoice'} {invoice_no}"
 
     return await post_journal_entry(
         db,
@@ -883,7 +905,7 @@ async def post_invoice_journal(
         entry_date=entry_date,
         reference_type="GRANT" if is_grant else "INVOICE",
         reference_id=invoice_id,
-        description=f"Recognize {'Ministry Grant' if is_grant else 'Student Invoice'} {invoice_no}",
+        description=desc,
         lines=lines,
         created_by=created_by,
         entry_prefix="INV-JE",
@@ -891,6 +913,193 @@ async def post_invoice_journal(
         fx_rate_used=fx_rate_used,
         base_currency=base_currency,
         idempotency_key=idempotency_key,
+    )
+
+
+async def post_tuition_revenue_recognition_journal(
+    db: AsyncSession,
+    *,
+    campus_id: UUID,
+    run_id: UUID,
+    period_month: str,
+    entry_date: date,
+    gross_recognized: Decimal,
+    discount_recognized: Decimal,
+    net_recognized: Decimal,
+    created_by: UUID | str | None = None,
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Posts IFRS 15 monthly amortization of Unearned Tuition (2100) into Tuition Revenue (4100)
+    with Discounts recognized as Contra-Revenue (4190):
+      DR 2100 Unearned Tuition Revenue (net_recognized)
+      DR 4190 Scholarships & Discounts Contra-Revenue (discount_recognized, if > 0)
+      CR 4100 Tuition Fee Revenue (gross_recognized)
+    """
+    gross = quantize_money(gross_recognized)
+    disc = quantize_money(discount_recognized)
+    net = quantize_money(net_recognized)
+    if net + disc != gross:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Revenue recognition imbalance: net ({net}) + discount ({disc}) != gross ({gross}).",
+        )
+    if gross <= Decimal("0.00"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Revenue recognition gross amount must be positive.",
+        )
+
+    lines: list[JournalLineInput] = []
+    if net > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=ACCOUNT_UNEARNED_TUITION, debit=net))
+    if disc > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=ACCOUNT_SCHOLARSHIP_CONTRA_REVENUE, debit=disc))
+    lines.append(JournalLineInput(account_code=ACCOUNT_TUITION_REVENUE, credit=gross))
+
+    return await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=entry_date,
+        reference_type="REVENUE_RECOGNITION",
+        reference_id=run_id,
+        description=f"IFRS 15 Tuition Revenue Recognition for {period_month}",
+        lines=lines,
+        created_by=created_by,
+        entry_prefix="REVREC-JE",
+        currency_code=base_currency,
+        fx_rate_used=Decimal("1.000000"),
+        base_currency=base_currency,
+        idempotency_key=idempotency_key or f"revrec:{campus_id}:{period_month}",
+    )
+
+
+async def post_credit_note_journal(
+    db: AsyncSession,
+    *,
+    campus_id: UUID,
+    credit_note_id: UUID,
+    credit_note_no: str,
+    entry_date: date,
+    unearned_debit: Decimal,
+    revenue_debit: Decimal,
+    ar_credit: Decimal,
+    advance_credit: Decimal,
+    created_by: UUID | str | None = None,
+    currency_code: str = DEFAULT_BASE_CURRENCY,
+    fx_rate_used: Decimal = Decimal("1.000000"),
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Posts a student Credit Note reversing Unearned (2100) / Revenue (4100) against AR (1200)
+    and/or creating a refundable credit balance in 2320 when the invoice was already paid.
+    """
+    u_dr = quantize_money(unearned_debit)
+    r_dr = quantize_money(revenue_debit)
+    ar_cr = quantize_money(ar_credit)
+    adv_cr = quantize_money(advance_credit)
+    lines: list[JournalLineInput] = []
+    if u_dr > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=ACCOUNT_UNEARNED_TUITION, debit=u_dr))
+    if r_dr > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=ACCOUNT_TUITION_REVENUE, debit=r_dr))
+    if ar_cr > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=ACCOUNT_TUITION_RECEIVABLE, credit=ar_cr))
+    if adv_cr > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=ACCOUNT_UNALLOCATED_RECEIPTS, credit=adv_cr))
+
+    return await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=entry_date,
+        reference_type="CREDIT_NOTE",
+        reference_id=credit_note_id,
+        description=f"Student Credit Note {credit_note_no}",
+        lines=lines,
+        created_by=created_by,
+        entry_prefix="CN-JE",
+        currency_code=currency_code,
+        fx_rate_used=fx_rate_used,
+        base_currency=base_currency,
+        idempotency_key=idempotency_key or f"cn:{credit_note_id}",
+    )
+
+
+async def post_student_refund_journal(
+    db: AsyncSession,
+    *,
+    campus_id: UUID,
+    refund_id: UUID,
+    refund_no: str,
+    entry_date: date,
+    amount: Decimal,
+    refund_method: str,
+    created_by: UUID | str | None = None,
+    approved_by: UUID | str | None = None,
+    currency_code: str = DEFAULT_BASE_CURRENCY,
+    fx_rate_used: Decimal = Decimal("1.000000"),
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Posts Student Refund disbursement clearing refundable credit (DR 2320 / CR Cash or Bank)."""
+    amt = quantize_money(amount)
+    asset_acc = PAYMENT_METHOD_ASSET_ACCOUNT.get(refund_method, ACCOUNT_BANK_CURRENT)
+    lines = [
+        JournalLineInput(account_code=ACCOUNT_UNALLOCATED_RECEIPTS, debit=amt),
+        JournalLineInput(account_code=asset_acc, credit=amt),
+    ]
+    return await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=entry_date,
+        reference_type="REFUND",
+        reference_id=refund_id,
+        description=f"Student Refund {refund_no} via {refund_method}",
+        lines=lines,
+        created_by=created_by,
+        approved_by=approved_by,
+        entry_prefix="RFD-JE",
+        currency_code=currency_code,
+        fx_rate_used=fx_rate_used,
+        base_currency=base_currency,
+        idempotency_key=idempotency_key or f"refund:{refund_id}",
+    )
+
+
+async def post_late_fee_journal(
+    db: AsyncSession,
+    *,
+    campus_id: UUID,
+    installment_id: UUID,
+    invoice_no: str,
+    entry_date: date,
+    amount: Decimal,
+    created_by: UUID | str | None = None,
+    currency_code: str = DEFAULT_BASE_CURRENCY,
+    fx_rate_used: Decimal = Decimal("1.000000"),
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Posts late fee accrual on an overdue installment (DR 1200 AR / CR 4100 Tuition Revenue)."""
+    amt = quantize_money(amount)
+    lines = [
+        JournalLineInput(account_code=ACCOUNT_TUITION_RECEIVABLE, debit=amt),
+        JournalLineInput(account_code=ACCOUNT_TUITION_REVENUE, credit=amt),
+    ]
+    return await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=entry_date,
+        reference_type="LATE_FEE",
+        reference_id=installment_id,
+        description=f"Late Fee Accrual on Invoice {invoice_no}",
+        lines=lines,
+        created_by=created_by,
+        entry_prefix="LATE-JE",
+        currency_code=currency_code,
+        fx_rate_used=fx_rate_used,
+        base_currency=base_currency,
+        idempotency_key=idempotency_key or f"latefee:{installment_id}",
     )
 
 
@@ -1626,7 +1835,7 @@ async def compute_ar_aging(
     norm_base = base_currency.upper()
     conditions = [
         "si.status IN ('ISSUED', 'UNPAID', 'PARTIALLY_PAID', 'PARTIAL', 'OVERDUE')",
-        "(si.net_amount - si.paid_amount) > 0",
+        "(si.net_amount - si.paid_amount - COALESCE(si.credited_amount, 0.00)) > 0",
     ]
     params: dict[str, Any] = {"as_of_date": effective_date}
     _apply_campus_filter(
@@ -1645,7 +1854,7 @@ async def compute_ar_aging(
                     s.full_name_ar,
                     si.funding_source,
                     si.due_date,
-                    (si.net_amount - si.paid_amount) AS open_amount,
+                    (si.net_amount - si.paid_amount - COALESCE(si.credited_amount, 0.00)) AS open_amount,
                     COALESCE(si.currency_code, :default_base) AS currency_code,
                     COALESCE(si.fx_rate_used, 1.000000) AS fx_rate_used
                 FROM student_invoices si

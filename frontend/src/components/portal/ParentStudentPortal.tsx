@@ -146,10 +146,42 @@ export default function ParentStudentPortal() {
 
   // Bank transfer receipt form
   const [selectedInvoiceId, setSelectedInvoiceId] = useState("");
+  const [selectedInstallmentId, setSelectedInstallmentId] = useState("");
   const [bankRef, setBankRef] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
   const [selectedGateway, setSelectedGateway] = useState("");
   const [proofFile, setProofFile] = useState<File | null>(null);
+  const [portalSchedule, setPortalSchedule] = useState<{
+    currency_code: string;
+    total_invoiced: number;
+    total_paid: number;
+    total_credited: number;
+    advance_credit_balance: number;
+    closing_ar_balance: number;
+    itemized_lines: Array<{
+      id: string;
+      invoice_no: string;
+      fee_category: string;
+      description_en: string;
+      description_ar: string;
+      line_total: number;
+      currency_code: string;
+    }>;
+    installments: Array<{
+      id: string;
+      invoice_id: string;
+      invoice_no: string;
+      currency_code: string;
+      installment_no: number;
+      label_en: string;
+      label_ar: string;
+      due_date: string;
+      amount: number;
+      paid_amount: number;
+      remaining_amount: number;
+      status: string;
+    }>;
+  } | null>(null);
 
   // Teacher payout form
   const [payoutMethod, setPayoutMethod] = useState<"BANK_TRANSFER_WPS" | "MOBILE_WALLET" | "CASH">("BANK_TRANSFER_WPS");
@@ -218,6 +250,23 @@ export default function ParentStudentPortal() {
   const activeChild = data?.children.find((c) => c.id === activeChildId) || data?.children[0] || null;
   const isStaff = Boolean(data?.user.roles?.some((r) => !["PARENT", "STUDENT"].includes(r)));
 
+  const loadPortalSchedule = useCallback(async () => {
+    if (!activeChild?.id || portalTab !== "fees") return;
+    try {
+      const res = await clientApiFetch<typeof portalSchedule>(
+        `/api/v1/finance/tuition/portal/students/${activeChild.id}/schedule`,
+        { locale },
+      );
+      setPortalSchedule(res);
+    } catch {
+      setPortalSchedule(null);
+    }
+  }, [activeChild?.id, portalTab, locale]);
+
+  useEffect(() => {
+    loadPortalSchedule();
+  }, [loadPortalSchedule]);
+
   async function handleUploadBankReceipt(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedInvoiceId || !bankRef.trim() || !transferAmount) return;
@@ -229,13 +278,14 @@ export default function ParentStudentPortal() {
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const receipt = await clientApiFetch<{ receipt_id?: string; id?: string }>(
-        "/api/v1/finance/portal/bank-transfer",
+        "/api/v1/finance/tuition/portal/bank-transfer",
         {
           method: "POST",
           locale,
           headers: { "Idempotency-Key": idempotencyKey },
           body: JSON.stringify({
             invoice_id: selectedInvoiceId,
+            installment_id: selectedInstallmentId || null,
             amount: Number(transferAmount),
             external_reference: bankRef.trim(),
             currency_code: activeChild?.invoices.find((i) => i.id === selectedInvoiceId)?.currency_code || data?.currency_code || "USD",
@@ -256,6 +306,7 @@ export default function ParentStudentPortal() {
       setProofFile(null);
       setNotice(isAr ? "تم إرسال إيصال التحويل البنكي للمراجعة بنجاح." : "Bank transfer receipt submitted for verification.");
       await loadOverview();
+      await loadPortalSchedule();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to submit bank transfer.");
     }
@@ -267,7 +318,8 @@ export default function ParentStudentPortal() {
     setErrorMsg(null);
     const inv = activeChild.invoices.find((i) => i.id === selectedInvoiceId);
     if (!inv) return;
-    const due = Math.max(0, inv.total_amount - inv.paid_amount);
+    const entered = Number(transferAmount);
+    const due = entered > 0 ? entered : Math.max(0, inv.total_amount - inv.paid_amount);
     try {
       const res = await createStudentOnlineCheckoutApi(
         {
@@ -542,86 +594,260 @@ export default function ParentStudentPortal() {
             )}
 
             {portalTab === "fees" && (
-              <div className="grid gap-6 lg:grid-cols-2">
-                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                  <h2 className="text-sm font-bold">{isAr ? "كشف الرسوم والفواتير" : "Tuition Invoices"}</h2>
-                  {!activeChild || activeChild.invoices.length === 0 ? (
-                    <div className="mt-4 text-xs text-slate-500">
-                      {isAr ? "لا توجد فواتير رسوم مستحقة حالياً." : "No tuition invoices issued yet."}
-                    </div>
-                  ) : (
-                    <div className="mt-4 space-y-2 text-xs">
-                      {activeChild.invoices.map((inv) => (
-                        <div key={inv.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
-                          <div>
-                            <div className="font-mono font-bold">{inv.invoice_no}</div>
-                            <div className="text-slate-500">{inv.status} · Due: {inv.due_date || "—"}</div>
-                          </div>
-                          <div className="text-end font-mono font-bold">
-                            {inv.paid_amount} / {inv.total_amount} {inv.currency_code}
+              <div className="space-y-6">
+                {/* Summary + Statement Exports */}
+                {activeChild && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                    <div className="flex flex-wrap gap-6 text-xs">
+                      <div>
+                        <div className="text-slate-500">{isAr ? "إجمالي الرسوم" : "Total Billed"}</div>
+                        <div className="font-mono text-sm font-bold">
+                          {(portalSchedule?.total_invoiced ?? 0).toFixed(2)} {portalSchedule?.currency_code || data?.currency_code || "USD"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-500">{isAr ? "المدفوع" : "Paid"}</div>
+                        <div className="font-mono text-sm font-bold text-emerald-700">
+                          {(portalSchedule?.total_paid ?? 0).toFixed(2)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-500">{isAr ? "المتبقي المستحق" : "Balance Due"}</div>
+                        <div className="font-mono text-sm font-bold text-indigo-600">
+                          {(portalSchedule?.closing_ar_balance ?? 0).toFixed(2)}
+                        </div>
+                      </div>
+                      {(portalSchedule?.advance_credit_balance ?? 0) > 0 && (
+                        <div>
+                          <div className="text-slate-500">{isAr ? "رصيد دائن مقدم" : "Advance Credit"}</div>
+                          <div className="font-mono text-sm font-bold text-emerald-600">
+                            {portalSchedule?.advance_credit_balance.toFixed(2)}
                           </div>
                         </div>
-                      ))}
+                      )}
                     </div>
-                  )}
-                </div>
-
-                <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                  <h2 className="text-sm font-bold">{isAr ? "رفع إيصال حوالة أو الدفع الإلكتروني" : "Upload Bank Transfer Slip or Pay Online"}</h2>
-                  {!activeChild || activeChild.invoices.length === 0 ? (
-                    <div className="text-xs text-slate-500">
-                      {isAr ? "اختر فاتورة مستحقة عند صدورها." : "No invoices available for payment."}
-                    </div>
-                  ) : (
-                    <form onSubmit={handleUploadBankReceipt} className="space-y-3 text-xs">
-                      <select
-                        value={selectedInvoiceId}
-                        onChange={(e) => setSelectedInvoiceId(e.target.value)}
-                        className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <a
+                        href={`/api/v1/finance/tuition/students/${activeChild.id}/statement/export?format=pdf&lang=${locale}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100"
                       >
-                        {activeChild.invoices.map((inv) => (
-                          <option key={inv.id} value={inv.id}>
-                            {inv.invoice_no} ({inv.total_amount - inv.paid_amount} {inv.currency_code} due)
-                          </option>
+                        {isAr ? "تحميل كشف الحساب (PDF)" : "Statement (PDF)"}
+                      </a>
+                      <a
+                        href={`/api/v1/finance/tuition/students/${activeChild.id}/statement/export?format=csv&lang=${locale}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg border px-3 py-1.5 font-semibold hover:bg-slate-50"
+                      >
+                        {isAr ? "كشف الحساب (CSV)" : "Statement (CSV)"}
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {/* Multi-Part Installment Schedule */}
+                {portalSchedule && portalSchedule.installments.length > 0 && (
+                  <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">
+                      {isAr ? "جدول الأقساط الدراسية متعددة الدفعات" : "Multi-Part Installment Schedule"}
+                    </h2>
+                    <div className="mt-3 overflow-x-auto text-xs">
+                      <table className="w-full text-start">
+                        <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                          <tr>
+                            <th className="px-2.5 py-2">#</th>
+                            <th className="px-2.5 py-2">{isAr ? "القسط" : "Installment"}</th>
+                            <th className="px-2.5 py-2">{isAr ? "الاستحقاق" : "Due Date"}</th>
+                            <th className="px-2.5 py-2">{isAr ? "المبلغ" : "Amount"}</th>
+                            <th className="px-2.5 py-2">{isAr ? "المدفوع" : "Paid"}</th>
+                            <th className="px-2.5 py-2">{isAr ? "المتبقي" : "Due"}</th>
+                            <th className="px-2.5 py-2">{isAr ? "الحالة" : "Status"}</th>
+                            <th className="px-2.5 py-2">{isAr ? "إجراء" : "Action"}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y dark:divide-white/5">
+                          {portalSchedule.installments.map((inst) => (
+                            <tr key={inst.id}>
+                              <td className="px-2.5 py-2 font-mono">{inst.installment_no}</td>
+                              <td className="px-2.5 py-2 font-semibold">{isAr ? inst.label_ar : inst.label_en}</td>
+                              <td className="px-2.5 py-2 font-mono">{inst.due_date}</td>
+                              <td className="px-2.5 py-2 font-mono">{inst.amount.toFixed(2)} {inst.currency_code}</td>
+                              <td className="px-2.5 py-2 font-mono text-emerald-700">{inst.paid_amount.toFixed(2)}</td>
+                              <td className="px-2.5 py-2 font-mono font-bold">{inst.remaining_amount.toFixed(2)}</td>
+                              <td className="px-2.5 py-2">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                    inst.status === "PAID"
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : inst.status === "PARTIALLY_PAID"
+                                        ? "bg-amber-100 text-amber-800"
+                                        : inst.status === "OVERDUE"
+                                          ? "bg-rose-100 text-rose-800"
+                                          : "bg-slate-100 text-slate-700"
+                                  }`}
+                                >
+                                  {inst.status}
+                                </span>
+                              </td>
+                              <td className="px-2.5 py-2">
+                                {inst.status !== "PAID" && (
+                                  <div className="flex gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedInvoiceId(inst.invoice_id);
+                                        setSelectedInstallmentId(inst.id);
+                                        setTransferAmount(String(inst.remaining_amount));
+                                      }}
+                                      className="rounded bg-indigo-600 px-2.5 py-1 font-bold text-white"
+                                    >
+                                      {isAr ? "سداد القسط" : "Pay Full"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedInvoiceId(inst.invoice_id);
+                                        setSelectedInstallmentId(inst.id);
+                                        setTransferAmount(String(Number((inst.remaining_amount / 2).toFixed(2))));
+                                      }}
+                                      className="rounded border px-2 py-1 font-semibold"
+                                    >
+                                      {isAr ? "دفعة جزئية" : "Partial"}
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">{isAr ? "تفاصيل الرسوم والفواتير" : "Itemized Tuition & Invoices"}</h2>
+                    {portalSchedule && portalSchedule.itemized_lines.length > 0 && (
+                      <div className="space-y-1.5 border-b pb-3 text-xs dark:border-white/10">
+                        {portalSchedule.itemized_lines.map((ln) => (
+                          <div key={ln.id} className="flex items-center justify-between">
+                            <span>{isAr ? ln.description_ar : ln.description_en}</span>
+                            <span className="font-mono font-semibold">{ln.line_total.toFixed(2)} {ln.currency_code}</span>
+                          </div>
                         ))}
-                      </select>
-                      <input
-                        required
-                        type="number"
-                        step="0.01"
-                        value={transferAmount}
-                        onChange={(e) => setTransferAmount(e.target.value)}
-                        placeholder={isAr ? "المبلغ المحوّل" : "Transfer Amount"}
-                        className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
-                      />
-                      <input
-                        required
-                        value={bankRef}
-                        onChange={(e) => setBankRef(e.target.value)}
-                        placeholder={isAr ? "رقم المرجع البنكي / الحوالة" : "Bank Reference / Wire Number"}
-                        className="w-full rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
-                      />
-                      <input
-                        type="file"
-                        accept="image/*,application/pdf"
-                        onChange={(e) => setProofFile(e.target.files?.[0] || null)}
-                        className="w-full text-xs"
-                      />
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="submit"
-                          className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:opacity-90"
-                        >
-                          {isAr ? "إرسال إيصال الحوالة" : "Submit Bank Transfer Receipt"}
-                        </button>
-                        {data && data.payment_gateways.length > 0 && (
-                          <NextActionButton variant="secondary" onAction={handleOnlineCheckout}>
-                            {isAr ? `دفع إلكتروني (${selectedGateway})` : `Pay Online (${selectedGateway})`}
-                          </NextActionButton>
-                        )}
                       </div>
-                    </form>
-                  )}
+                    )}
+                    {!activeChild || activeChild.invoices.length === 0 ? (
+                      <div className="text-xs text-slate-500">
+                        {isAr ? "لا توجد فواتير رسوم مستحقة حالياً." : "No tuition invoices issued yet."}
+                      </div>
+                    ) : (
+                      <div className="space-y-2 text-xs">
+                        {activeChild.invoices.map((inv) => (
+                          <div key={inv.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
+                            <div>
+                              <div className="font-mono font-bold">{inv.invoice_no}</div>
+                              <div className="text-slate-500">{inv.status} · Due: {inv.due_date || "—"}</div>
+                            </div>
+                            <div className="text-end font-mono font-bold">
+                              {inv.paid_amount} / {inv.total_amount} {inv.currency_code}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">
+                      {isAr ? "سداد قسط / رفع إيصال حوالة بنكية أو دفع إلكتروني" : "Pay Installment / Upload Bank Slip or Pay Online"}
+                    </h2>
+                    {!activeChild || activeChild.invoices.length === 0 ? (
+                      <div className="text-xs text-slate-500">
+                        {isAr ? "اختر فاتورة مستحقة عند صدورها." : "No invoices available for payment."}
+                      </div>
+                    ) : (
+                      <form onSubmit={handleUploadBankReceipt} className="space-y-3 text-xs">
+                        <select
+                          value={selectedInvoiceId}
+                          onChange={(e) => {
+                            setSelectedInvoiceId(e.target.value);
+                            setSelectedInstallmentId("");
+                          }}
+                          className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                        >
+                          {activeChild.invoices.map((inv) => (
+                            <option key={inv.id} value={inv.id}>
+                              {inv.invoice_no} ({inv.total_amount - inv.paid_amount} {inv.currency_code} due)
+                            </option>
+                          ))}
+                        </select>
+                        {portalSchedule && portalSchedule.installments.some((i) => i.status !== "PAID") && (
+                          <select
+                            value={selectedInstallmentId}
+                            onChange={(e) => {
+                              const id = e.target.value;
+                              setSelectedInstallmentId(id);
+                              const m = portalSchedule.installments.find((x) => x.id === id);
+                              if (m) {
+                                setSelectedInvoiceId(m.invoice_id);
+                                setTransferAmount(String(m.remaining_amount));
+                              }
+                            }}
+                            className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                          >
+                            <option value="">{isAr ? "توزيع تلقائي على أقدم قسط" : "Auto-allocate to oldest unpaid installment"}</option>
+                            {portalSchedule.installments
+                              .filter((i) => i.status !== "PAID")
+                              .map((inst) => (
+                                <option key={inst.id} value={inst.id}>
+                                  #{inst.installment_no} {isAr ? inst.label_ar : inst.label_en} — {inst.remaining_amount.toFixed(2)} ({inst.due_date})
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                        <input
+                          required
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={transferAmount}
+                          onChange={(e) => setTransferAmount(e.target.value)}
+                          placeholder={isAr ? "المبلغ (كامل القسط أو دفعة جزئية)" : "Amount (Full installment or custom partial)"}
+                          className="w-full rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
+                        />
+                        <input
+                          required
+                          value={bankRef}
+                          onChange={(e) => setBankRef(e.target.value)}
+                          placeholder={isAr ? "رقم المرجع البنكي / الحوالة" : "Bank Reference / Wire Number"}
+                          className="w-full rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
+                        />
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf"
+                          onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="submit"
+                            className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:opacity-90"
+                          >
+                            {isAr ? "إرسال إيصال الحوالة" : "Submit Bank Transfer Slip"}
+                          </button>
+                          {data && data.payment_gateways.length > 0 && (
+                            <NextActionButton variant="secondary" onAction={handleOnlineCheckout}>
+                              {isAr ? `دفع إلكتروني (${selectedGateway})` : `Pay Online (${selectedGateway})`}
+                            </NextActionButton>
+                          )}
+                        </div>
+                      </form>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

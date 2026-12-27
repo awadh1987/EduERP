@@ -12,6 +12,7 @@ import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMoti
 import TenantBillingInfraHub, {
   NextTenantBillingStatusBanner,
 } from "@/components/dashboard/TenantBillingInfraHub";
+import FinanceTuitionHub from "@/components/dashboard/FinanceTuitionHub";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -150,19 +151,7 @@ export default function SchoolAdminDashboard({
     guardian_email: "",
   });
 
-  // 2. Finance & Receipts + Fee Structures + Invoices CRUD state
-  const [financeTab, setFinanceTab] = useState<"receipts" | "fees" | "invoices" | "journals">("receipts");
-  const [receipts, setReceipts] = useState<Array<Record<string, unknown>>>([]);
-  const [feeStructures, setFeeStructures] = useState<Array<Record<string, unknown>>>([]);
-  const [invoices, setInvoices] = useState<Array<Record<string, unknown>>>([]);
-  const [journals, setJournals] = useState<Array<Record<string, unknown>>>([]);
-  const [studentsForFinance, setStudentsForFinance] = useState<Array<Record<string, unknown>>>([]);
-  const [financeSearch, setFinanceSearch] = useState("");
-  const [feeModalOpen, setFeeModalOpen] = useState(false);
-  const [editingFee, setEditingFee] = useState<Record<string, unknown> | null>(null);
-  const [feeForm, setFeeForm] = useState({ fee_category: "TUITION", name_en: "", name_ar: "", amount: 500, is_mandatory: true });
-  const [invModalOpen, setInvModalOpen] = useState(false);
-  const [invForm, setInvForm] = useState({ student_id: "", gross_amount: 500, due_date: new Date().toISOString().slice(0, 10) });
+  // 2. Finance module state is encapsulated in FinanceTuitionHub
 
   // 3. Budget vs Actual CRUD state
   const [budgetLines, setBudgetLines] = useState<Array<Record<string, unknown>>>([]);
@@ -241,20 +230,6 @@ export default function SchoolAdminDashboard({
   // 9. Backups state
   const [backups, setBackups] = useState<Array<{ bundle_name: string; size_mb: number; created_at_utc?: string; tier?: string }>>([]);
 
-  const resolveCampusYear = useCallback(async () => {
-    let cid = activeCampusId || undefined;
-    let yid = activeYearId || undefined;
-    if (!cid) {
-      const c = await clientApiFetch<Array<{ id: string }>>("/api/v1/campuses", { locale }).catch(() => []);
-      if (Array.isArray(c) && c[0]?.id) cid = String(c[0].id);
-    }
-    if (!yid) {
-      const y = await clientApiFetch<Array<{ id: string; is_current?: boolean }>>("/api/v1/academics/years", { locale }).catch(() => []);
-      if (Array.isArray(y) && y.length > 0) yid = String((y.find((x) => x.is_current) || y[0]).id);
-    }
-    return { cid, yid };
-  }, [activeCampusId, activeYearId, locale]);
-
   const refreshApprovalsCount = useCallback(async () => {
     try {
       const res = await clientApiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
@@ -289,25 +264,6 @@ export default function SchoolAdminDashboard({
         setErrorMsg(err instanceof Error ? err.message : "Failed to load admissions.");
       } finally {
         setLoadingApps(false);
-      }
-    } else if (activeModule === "finance") {
-      try {
-        const [rcp, fees, inv, jr, stu] = await Promise.all([
-          clientApiFetch<Array<Record<string, unknown>>>("/api/v1/finance/receipts", { locale }).catch(() => []),
-          clientApiFetch<Array<Record<string, unknown>>>("/api/v1/finance/fee-structures", { locale }).catch(() => []),
-          clientApiFetch<Array<Record<string, unknown>>>("/api/v1/finance/invoices", { locale }).catch(() => []),
-          clientApiFetch<Array<Record<string, unknown>>>("/api/v1/finance/journals", { locale }).catch(() => []),
-          clientApiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>("/api/v1/sis/students", { locale }).catch(() => []),
-        ]);
-        setReceipts(Array.isArray(rcp) ? rcp : []);
-        setFeeStructures(Array.isArray(fees) ? fees : []);
-        setInvoices(Array.isArray(inv) ? inv : []);
-        setJournals(Array.isArray(jr) ? jr : []);
-        const sList = Array.isArray(stu) ? stu : stu.items || [];
-        setStudentsForFinance(sList);
-        if (sList[0]?.id) setInvForm((f) => (f.student_id ? f : { ...f, student_id: String(sList[0].id) }));
-      } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to load finance data.");
       }
     } else if (activeModule === "budget_vs_actual") {
       try {
@@ -468,100 +424,6 @@ export default function SchoolAdminDashboard({
       await loadActiveModuleData();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to approve application.");
-    }
-  }
-
-  // Finance CRUD
-  async function handleVerifyReceipt(receiptId: string, decision: "VERIFIED" | "REJECTED") {
-    setNotice(null);
-    setErrorMsg(null);
-    const apiDecision = decision === "VERIFIED" ? "APPROVE" : "REJECT";
-    try {
-      await clientApiFetch(`/api/v1/finance/receipts/${receiptId}/verify`, {
-        method: "PATCH",
-        locale,
-        body: JSON.stringify({ decision: apiDecision }),
-      });
-      setNotice(
-        decision === "VERIFIED"
-          ? isAr
-            ? "تم اعتماد الإيصال وترحيل القيد المحاسبي المزدوج إلى دفتر الأستاذ العام."
-            : "Receipt verified and balanced double-entry GL journal posted."
-          : isAr
-            ? "تم رفض الإيصال."
-            : "Receipt rejected.",
-      );
-      await loadActiveModuleData();
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Receipt verification failed.");
-    }
-  }
-
-  async function handleSaveFeeStructure() {
-    setModalBusy(true);
-    setModalErr(null);
-    try {
-      if (editingFee) {
-        await clientApiFetch(`/api/v1/finance/fee-structures/${String(editingFee.id)}`, {
-          method: "PATCH",
-          locale,
-          body: JSON.stringify({
-            name_en: feeForm.name_en.trim(),
-            name_ar: feeForm.name_ar.trim(),
-            amount: Number(feeForm.amount),
-            is_mandatory: feeForm.is_mandatory,
-          }),
-        });
-        setNotice(isAr ? "تم تحديث خطة الرسوم." : "Fee structure updated.");
-      } else {
-        const { cid, yid } = await resolveCampusYear();
-        await clientApiFetch("/api/v1/finance/fee-structures", {
-          method: "POST",
-          locale,
-          body: JSON.stringify({
-            campus_id: cid,
-            academic_year_id: yid,
-            fee_category: feeForm.fee_category,
-            name_en: feeForm.name_en.trim(),
-            name_ar: feeForm.name_ar.trim(),
-            amount: Number(feeForm.amount),
-            is_mandatory: feeForm.is_mandatory,
-          }),
-        });
-        setNotice(isAr ? "تم إنشاء خطة الرسوم وحفظها." : "Fee structure created.");
-      }
-      setFeeModalOpen(false);
-      await loadActiveModuleData();
-    } catch (err: unknown) {
-      setModalErr(err instanceof Error ? err.message : "Failed to save fee structure.");
-    } finally {
-      setModalBusy(false);
-    }
-  }
-
-  async function handleIssueInvoice() {
-    setModalBusy(true);
-    setModalErr(null);
-    try {
-      const { cid, yid } = await resolveCampusYear();
-      await clientApiFetch("/api/v1/finance/invoices", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          student_id: invForm.student_id,
-          campus_id: cid,
-          academic_year_id: yid,
-          gross_amount: Number(invForm.gross_amount),
-          due_date: invForm.due_date,
-        }),
-      });
-      setInvModalOpen(false);
-      setNotice(isAr ? "تم إصدار الفاتورة للطالب." : "Student invoice issued.");
-      await loadActiveModuleData();
-    } catch (err: unknown) {
-      setModalErr(err instanceof Error ? err.message : "Failed to issue invoice.");
-    } finally {
-      setModalBusy(false);
     }
   }
 
@@ -897,7 +759,7 @@ export default function SchoolAdminDashboard({
           }
         />
 
-        <main className="flex-1 space-y-5 p-4 sm:p-6">
+        <main className="relative z-0 flex-1 space-y-5 p-4 pt-5 sm:p-6 sm:pt-6">
           <NextTenantBillingStatusBanner
             status={billingStatus}
             onOpenBilling={() => setActiveModule("billing_infra")}
@@ -1044,151 +906,9 @@ export default function SchoolAdminDashboard({
           {activeModule === "approvals" && <LiveApprovalsPanel mode="inbox" onApprovalsChanged={refreshApprovalsCount} />}
           {activeModule === "approval_workflows" && <LiveApprovalsPanel mode="workflows" />}
 
-          {/* 13. Finance & Receipts + Fee Structures + Invoices CRUD */}
+          {/* 13. Finance & Tuition Pricing, Multi-Part Installments, AR & IFRS 15 Hub */}
           {activeModule === "finance" && (
-            <div className="space-y-4 text-xs">
-              <div className="flex flex-wrap gap-2">
-                {(
-                  [
-                    ["receipts", `Receipts (${receipts.length})`, `سندات القبض (${receipts.length})`],
-                    ["fees", `Fee Structures (${feeStructures.length})`, `خطط الرسوم (${feeStructures.length})`],
-                    ["invoices", `Invoices (${invoices.length})`, `فواتير الطلاب (${invoices.length})`],
-                    ["journals", `GL Journals (${journals.length})`, `قيود اليومية (${journals.length})`],
-                  ] as const
-                ).map(([id, en, ar]) => (
-                  <button key={id} type="button" onClick={() => setFinanceTab(id)} className={`rounded-lg px-3.5 py-2 font-bold ${financeTab === id ? "bg-indigo-600 text-white" : "border bg-white text-slate-700"}`}>
-                    {isAr ? ar : en}
-                  </button>
-                ))}
-              </div>
-
-              {financeTab === "receipts" && (
-                <>
-                  <CrudToolbar isAr={isAr} title={isAr ? "سندات القبض والتحقق البنكي" : "Payment Receipts & GL Verification"} totalCount={receipts.length} search={financeSearch} onSearchChange={setFinanceSearch} onRefresh={loadActiveModuleData} />
-                  {receipts.length === 0 ? (
-                    <CrudEmptyState isAr={isAr} titleAr="لا توجد إيصالات دفع مسجلة" titleEn="No payment receipts recorded yet" />
-                  ) : (
-                    <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
-                      <table className="w-full text-start">
-                        <thead className="border-b bg-slate-50 dark:bg-slate-800">
-                          <tr>
-                            <th className="px-3 py-2.5">{isAr ? "رقم الإيصال" : "Receipt No"}</th>
-                            <th className="px-3 py-2.5">{isAr ? "الطالب" : "Student"}</th>
-                            <th className="px-3 py-2.5">{isAr ? "المبلغ" : "Amount"}</th>
-                            <th className="px-3 py-2.5">{isAr ? "الطريقة / المرجع" : "Method / Ref"}</th>
-                            <th className="px-3 py-2.5">{isAr ? "الحالة" : "Status"}</th>
-                            <th className="px-3 py-2.5">{isAr ? "إجراء" : "Action"}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y dark:divide-white/5">
-                          {receipts.filter((r) => !financeSearch.trim() || JSON.stringify(r).toLowerCase().includes(financeSearch.toLowerCase())).map((r) => (
-                            <tr key={String(r.id)}>
-                              <td className="px-3 py-2 font-mono font-bold">{String(r.receipt_no)}</td>
-                              <td className="px-3 py-2">{String(isAr ? r.student_name_ar : r.student_name_en) || "—"}</td>
-                              <td className="px-3 py-2 font-mono font-bold">{String(r.amount)} {String(r.currency_code || "")}</td>
-                              <td className="px-3 py-2">{String(r.payment_method)} · {String(r.external_reference || "—")}</td>
-                              <td className="px-3 py-2 font-bold">{String(r.verification_status)}</td>
-                              <td className="px-3 py-2 flex gap-2">
-                                {String(r.verification_status) === "PENDING_VERIFICATION" && (
-                                  <>
-                                    <button type="button" onClick={() => handleVerifyReceipt(String(r.id), "VERIFIED")} className="rounded bg-emerald-600 px-2.5 py-1 font-bold text-white">
-                                      {isAr ? "اعتماد وترحيل GL" : "Verify & Post GL"}
-                                    </button>
-                                    <button type="button" onClick={() => handleVerifyReceipt(String(r.id), "REJECTED")} className="rounded bg-rose-600 px-2.5 py-1 font-bold text-white">
-                                      {isAr ? "رفض" : "Reject"}
-                                    </button>
-                                  </>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </>
-              )}
-
-              {financeTab === "fees" && (
-                <>
-                  <CrudToolbar
-                    isAr={isAr}
-                    title={isAr ? "خطط وهياكل الرسوم الدراسية" : "Fee Structures & Plans"}
-                    totalCount={feeStructures.length}
-                    addLabelAr="إضافة خطة رسوم"
-                    addLabelEn="Add Fee Structure"
-                    onAdd={() => {
-                      setEditingFee(null);
-                      setModalErr(null);
-                      setFeeForm({ fee_category: "TUITION", name_en: "", name_ar: "", amount: 500, is_mandatory: true });
-                      setFeeModalOpen(true);
-                    }}
-                    onRefresh={loadActiveModuleData}
-                  />
-                  {feeStructures.length === 0 ? (
-                    <CrudEmptyState isAr={isAr} titleAr="لا توجد خطط رسوم بعد" titleEn="No fee structures configured" onAdd={() => { setEditingFee(null); setFeeModalOpen(true); }} />
-                  ) : (
-                    <div className="grid gap-3 md:grid-cols-2">
-                      {feeStructures.map((fs) => (
-                        <div key={String(fs.id)} className="flex items-center justify-between rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                          <div>
-                            <div className="font-bold">{String(isAr ? fs.name_ar : fs.name_en)}</div>
-                            <div className="font-mono text-slate-500">{String(fs.fee_category)} · {String(fs.amount)}</div>
-                          </div>
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingFee(fs);
-                                setFeeForm({ fee_category: String(fs.fee_category || "TUITION"), name_en: String(fs.name_en || ""), name_ar: String(fs.name_ar || ""), amount: Number(fs.amount) || 0, is_mandatory: Boolean(fs.is_mandatory) });
-                                setFeeModalOpen(true);
-                              }}
-                              className="rounded border px-2.5 py-1 font-semibold"
-                            >
-                              {isAr ? "تعديل" : "Edit"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeletingItem({ url: `/api/v1/finance/fee-structures/${String(fs.id)}`, label: String(isAr ? fs.name_ar : fs.name_en) })}
-                              className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700"
-                            >
-                              {isAr ? "حذف" : "Delete"}
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {financeTab === "invoices" && (
-                <>
-                  <CrudToolbar isAr={isAr} title={isAr ? "فواتير الطلاب" : "Student Invoices"} totalCount={invoices.length} addLabelAr="إصدار فاتورة" addLabelEn="Issue Invoice" onAdd={() => { setModalErr(null); setInvModalOpen(true); }} onRefresh={loadActiveModuleData} />
-                  {invoices.length === 0 ? (
-                    <CrudEmptyState isAr={isAr} titleAr="لا توجد فواتير صادرة" titleEn="No student invoices issued yet" onAdd={() => setInvModalOpen(true)} />
-                  ) : (
-                    <div className="space-y-2">
-                      {invoices.map((inv) => (
-                        <div key={String(inv.id)} className="flex justify-between rounded-xl border bg-white p-3.5 dark:border-white/10 dark:bg-slate-900">
-                          <span className="font-mono font-bold">{String(inv.invoice_no)}</span>
-                          <span>{String(inv.net_amount)} {String(inv.currency_code)} · <strong>{String(inv.status)}</strong></span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {financeTab === "journals" && (
-                <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                  <div className="font-bold">{isAr ? `قيود دفتر الأستاذ العام (${journals.length})` : `General Ledger Journals (${journals.length})`}</div>
-                  {journals.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد قيود يومية بعد." : "No GL journal entries posted yet."}</p> : (
-                    <ul className="mt-2 space-y-1.5">{journals.map((j) => <li key={String(j.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(j.entry_no)}</strong> — {String(j.description || j.reference_type)} ({String(j.status)})</li>)}</ul>
-                  )}
-                </div>
-              )}
-            </div>
+            <FinanceTuitionHub activeCampusId={activeCampusId} activeYearId={activeYearId} />
           )}
 
           {/* 14. Budget vs Actual CRUD */}
@@ -1596,37 +1316,6 @@ export default function SchoolAdminDashboard({
           )}
           <input value={appForm.guardian_name_en} onChange={(e) => setAppForm({ ...appForm, guardian_name_en: e.target.value })} placeholder="Guardian Name (EN)" className="rounded-lg border px-3 py-2" />
           <input value={appForm.guardian_phone} onChange={(e) => setAppForm({ ...appForm, guardian_phone: e.target.value })} placeholder="Guardian Phone" className="rounded-lg border px-3 py-2 font-mono" />
-        </div>
-      </CrudModal>
-
-      <CrudModal open={feeModalOpen} isAr={isAr} title={editingFee ? (isAr ? "تعديل خطة الرسوم" : "Edit Fee Structure") : isAr ? "إضافة خطة رسوم" : "Add Fee Structure"} onClose={() => setFeeModalOpen(false)} onSubmit={handleSaveFeeStructure} busy={modalBusy} error={modalErr}>
-        <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <select disabled={Boolean(editingFee)} value={feeForm.fee_category} onChange={(e) => setFeeForm({ ...feeForm, fee_category: e.target.value })} className="rounded-lg border px-3 py-2 disabled:bg-slate-100">
-            <option value="TUITION">TUITION</option>
-            <option value="TRANSPORT">TRANSPORT</option>
-            <option value="BOOKS">BOOKS</option>
-            <option value="UNIFORM">UNIFORM</option>
-            <option value="LAB">LAB</option>
-            <option value="EXAM">EXAM</option>
-          </select>
-          <input required type="number" min={0} step="0.01" value={feeForm.amount} onChange={(e) => setFeeForm({ ...feeForm, amount: Number(e.target.value) })} placeholder="Amount" className="rounded-lg border px-3 py-2 font-mono" />
-          <input required value={feeForm.name_en} onChange={(e) => setFeeForm({ ...feeForm, name_en: e.target.value })} placeholder="Fee Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={feeForm.name_ar} onChange={(e) => setFeeForm({ ...feeForm, name_ar: e.target.value })} placeholder="اسم الرسوم (عربي)" className="rounded-lg border px-3 py-2" />
-          <label className="flex items-center gap-2 sm:col-span-2">
-            <input type="checkbox" checked={feeForm.is_mandatory} onChange={(e) => setFeeForm({ ...feeForm, is_mandatory: e.target.checked })} />
-            <span>{isAr ? "رسوم إلزامية" : "Mandatory Fee"}</span>
-          </label>
-        </div>
-      </CrudModal>
-
-      <CrudModal open={invModalOpen} isAr={isAr} title={isAr ? "إصدار فاتورة طالب" : "Issue Student Invoice"} onClose={() => setInvModalOpen(false)} onSubmit={handleIssueInvoice} busy={modalBusy} error={modalErr}>
-        <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <select required value={invForm.student_id} onChange={(e) => setInvForm({ ...invForm, student_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
-            <option value="">{isAr ? "اختر الطالب..." : "Select Student..."}</option>
-            {studentsForFinance.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.full_name_ar : s.full_name_en)}</option>)}
-          </select>
-          <input required type="number" min={1} step="0.01" value={invForm.gross_amount} onChange={(e) => setInvForm({ ...invForm, gross_amount: Number(e.target.value) })} placeholder="Gross Amount" className="rounded-lg border px-3 py-2 font-mono" />
-          <input required type="date" value={invForm.due_date} onChange={(e) => setInvForm({ ...invForm, due_date: e.target.value })} className="rounded-lg border px-3 py-2" />
         </div>
       </CrudModal>
 

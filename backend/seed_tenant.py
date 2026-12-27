@@ -574,6 +574,49 @@ async def seed_tenant_database(
             {"ay": str(ay_id)},
         )
 
+        # Seed default multi-part installment plan templates (Annual / 3-Term / 10-Month)
+        await conn.execute(
+            text(
+                """
+                INSERT INTO installment_plan_templates (
+                    campus_id, academic_year_id, code, name_en, name_ar, plan_type,
+                    parts_count, late_fee_amount, late_fee_grace_days, schedule_spec_json, is_default
+                )
+                VALUES
+                    (
+                        CAST(:cid AS uuid), CAST(:ay AS uuid), 'PLAN-ANNUAL-1',
+                        'Annual Lump Sum (1 Payment)', 'دفعة سنوية كاملة (قسط واحد)', 'ANNUAL',
+                        1, 0.00, 14, CAST(:spec_annual AS jsonb), FALSE
+                    ),
+                    (
+                        CAST(:cid AS uuid), CAST(:ay AS uuid), 'PLAN-TERMLY-3',
+                        '3-Term Installment Plan (40% / 30% / 30%)', 'خطة 3 أقساط فصلية (40% / 30% / 30%)', 'TERMLY',
+                        3, 25.00, 7, CAST(:spec_termly AS jsonb), TRUE
+                    ),
+                    (
+                        CAST(:cid AS uuid), CAST(:ay AS uuid), 'PLAN-MONTHLY-10',
+                        '10 Monthly Installments', 'خطة 10 أقساط شهرية', 'MONTHLY',
+                        10, 10.00, 5, CAST(:spec_monthly AS jsonb), FALSE
+                    )
+                ON CONFLICT (code) DO NOTHING
+                """
+            ),
+            {
+                "cid": str(campus_id),
+                "ay": str(ay_id),
+                "spec_annual": json.dumps([{"part_no": 1, "label_en": "Annual Tuition", "label_ar": "الرسوم السنوية الكاملة", "percentage": 100, "offset_days": 0}]),
+                "spec_termly": json.dumps([
+                    {"part_no": 1, "label_en": "Term 1 Installment", "label_ar": "قسط الفصل الأول", "percentage": 40, "offset_days": 0},
+                    {"part_no": 2, "label_en": "Term 2 Installment", "label_ar": "قسط الفصل الثاني", "percentage": 30, "offset_days": 90},
+                    {"part_no": 3, "label_en": "Term 3 Installment", "label_ar": "قسط الفصل الثالث", "percentage": 30, "offset_days": 180},
+                ]),
+                "spec_monthly": json.dumps([
+                    {"part_no": i, "label_en": f"Month {i}", "label_ar": f"القسط الشهري {i}", "percentage": 10, "offset_days": 30 * (i - 1)}
+                    for i in range(1, 11)
+                ]),
+            },
+        )
+
         # Seed all 23 canonical grades/programs and 35 separated grade/section entries (Pre-0 -> PhD)
         grade_id_by_code: dict[str, str] = {}
         for g in CANONICAL_23_GRADES:

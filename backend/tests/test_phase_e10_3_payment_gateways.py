@@ -226,7 +226,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0017_accounting_phase0_controls"])
+        self.assertEqual(tenant_heads, ["0018_phase1_tuition_installments_ifrs15"])
+        self.assertEqual(
+            tenant_revs["0018_phase1_tuition_installments_ifrs15"],
+            "0017_accounting_phase0_controls",
+        )
         self.assertEqual(
             tenant_revs["0017_accounting_phase0_controls"],
             "0016_tenant_payment_gateways_and_payouts",
