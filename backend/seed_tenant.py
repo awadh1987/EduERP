@@ -487,6 +487,52 @@ async def seed_tenant_database(
                 },
             )
 
+        # Seed default Document & Print Branding row (Phase A — Migration 0021)
+        has_doc_branding_tbl = (
+            await conn.execute(
+                text("SELECT to_regclass('public.tenant_document_branding') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_doc_branding_tbl:
+            existing_doc_brand = (
+                await conn.execute(
+                    text("SELECT id::text FROM tenant_document_branding WHERE campus_id IS NULL LIMIT 1")
+                )
+            ).scalar_one_or_none()
+            if not existing_doc_brand:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO tenant_document_branding (
+                            campus_id,
+                            principal_title_en,
+                            principal_title_ar,
+                            accountant_title_en,
+                            accountant_title_ar,
+                            footer_note_en,
+                            footer_note_ar,
+                            watermark_enabled,
+                            paper_size
+                        )
+                        VALUES (
+                            NULL,
+                            'School Principal',
+                            'مدير المدرسة',
+                            'Chief Accountant',
+                            'المحاسب المالي',
+                            :footer_en,
+                            :footer_ar,
+                            FALSE,
+                            'A4'
+                        )
+                        """
+                    ),
+                    {
+                        "footer_en": f"Official institutional document issued by {name_en}. Verify authenticity by scanning the QR code.",
+                        "footer_ar": f"وثيقة رسمية صادرة عن {name_ar}. يمكن التحقق من صحتها بمسح رمز الاستجابة السريعة (QR).",
+                    },
+                )
+
         code_to_id: dict[str, str] = {}
         for code, acc_en, acc_ar, acc_type, parent_code in BILINGUAL_CHART_OF_ACCOUNTS:
             parent_id = code_to_id.get(parent_code) if parent_code else None

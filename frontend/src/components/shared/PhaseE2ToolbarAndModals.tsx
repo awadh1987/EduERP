@@ -4,15 +4,11 @@ import React, { useEffect, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { NextAICopilotDrawer } from "@/components/shared/NextAICopilotDrawer";
+import { BulkImportExportWizard } from "@/components/shared/BulkImportExportWizard";
 import {
   NextMyProfileDrawer,
   NextThemeSwitcher,
 } from "@/components/shared/PhaseE73ThemeAndPrimitives";
-import {
-  bulkExportEntitiesApi,
-  bulkImportEntitiesApi,
-  type BulkEntityType,
-} from "@/lib/phaseE2Api";
 
 export interface CampusOption {
   id: string;
@@ -562,145 +558,20 @@ export function NextPersistentTopbar({
 export function NextBulkImportExportModal({
   isOpen,
   onClose,
+  activeCampusId,
+  activeYearId,
 }: {
   isOpen: boolean;
   onClose: () => void;
+  activeCampusId?: string;
+  activeYearId?: string;
 }) {
-  const { isAr, dir, locale } = useLocale();
-  const [entityType, setEntityType] = useState<BulkEntityType>("STUDENTS");
-  const [rawJson, setRawJson] = useState("[]");
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  if (!isOpen) return null;
-
-  async function runImport(dryRun: boolean) {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    let parsed: Array<Record<string, unknown>>;
-    try {
-      parsed = JSON.parse(rawJson);
-      if (!Array.isArray(parsed)) throw new Error("Input must be a JSON array of records.");
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Invalid JSON array.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await bulkImportEntitiesApi({
-        entity_type: entityType,
-        file_format: "JSON",
-        mode: dryRun ? "DRY_RUN" : "COMMIT",
-        raw_content: JSON.stringify(parsed),
-      });
-      const anyRes = res as { status?: string; total_rows?: number; valid_rows?: number; error_count?: number; errors?: unknown[] };
-      setStatusMsg(
-        isAr
-          ? `حالة العملية: ${anyRes.status || "OK"} — إجمالي: ${anyRes.total_rows ?? parsed.length}، صالح: ${anyRes.valid_rows ?? 0}، أخطاء: ${anyRes.error_count ?? anyRes.errors?.length ?? 0}`
-          : `Status: ${anyRes.status || "OK"} — Total: ${anyRes.total_rows ?? parsed.length}, Valid: ${anyRes.valid_rows ?? 0}, Errors: ${anyRes.error_count ?? anyRes.errors?.length ?? 0}`,
-      );
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Import failed.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function runExport(fmt: "CSV" | "JSON" | "XLSX") {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setBusy(true);
-    try {
-      const res = await bulkExportEntitiesApi({
-        entity_type: entityType,
-        export_format: fmt,
-        rows: [],
-      });
-      const content = typeof res.content === "string" ? res.content : JSON.stringify(res, null, 2);
-      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${entityType}-export.${fmt.toLowerCase()}`;
-      a.click();
-      URL.revokeObjectURL(url);
-      const rowCount = (res as { row_count?: number }).row_count ?? 0;
-      setStatusMsg(
-        isAr
-          ? `تم تصدير ${rowCount} سجل بصيغة ${fmt}.`
-          : `Exported ${rowCount} live records as ${fmt}.`,
-      );
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Export failed.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
-    <div dir={dir} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" onClick={onClose}>
-      <div
-        className="w-full max-w-xl space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold">{isAr ? "استيراد وتصدير جماعي للبيانات" : "Bulk Import & Live DB Export"}</h2>
-          <button type="button" onClick={onClose} className="text-xs font-bold text-slate-500">✕</button>
-        </div>
-
-        {statusMsg && <div className="rounded-lg bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">{statusMsg}</div>}
-        {errorMsg && <div className="rounded-lg bg-rose-50 p-3 text-xs font-semibold text-rose-800">{errorMsg}</div>}
-
-        <div className="space-y-3 text-xs">
-          <select
-            value={entityType}
-            onChange={(e) => setEntityType(e.target.value as BulkEntityType)}
-            className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
-          >
-            <option value="STUDENTS">{isAr ? "الطلاب (Students)" : "Students"}</option>
-            <option value="STAFF">{isAr ? "الموظفون (Staff)" : "Staff"}</option>
-            <option value="FEES">{isAr ? "الفواتير والرسوم (Fees)" : "Fees / Invoices"}</option>
-            <option value="GRADES">{isAr ? "الدرجات (Grades)" : "Grades"}</option>
-            <option value="GUARDIANS">{isAr ? "أولياء الأمور (Guardians)" : "Guardians"}</option>
-            <option value="TIMETABLES">{isAr ? "الجدول الدراسي (Timetables)" : "Timetables"}</option>
-          </select>
-
-          <div>
-            <div className="mb-1 font-semibold">{isAr ? "تصدير مباشر من PostgreSQL:" : "Live Export from PostgreSQL:"}</div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy} onClick={() => runExport("CSV")} className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white">
-                Export CSV
-              </button>
-              <button type="button" disabled={busy} onClick={() => runExport("JSON")} className="rounded-lg border px-3 py-1.5 font-bold">
-                Export JSON
-              </button>
-              <button type="button" disabled={busy} onClick={() => runExport("XLSX")} className="rounded-lg border px-3 py-1.5 font-bold">
-                Export XLSX
-              </button>
-            </div>
-          </div>
-
-          <div className="border-t pt-3 dark:border-slate-800">
-            <div className="mb-1 font-semibold">{isAr ? "استيراد بيانات JSON (فحص أولي أو اعتماد):" : "Bulk JSON Import (Dry-Run or Commit):"}</div>
-            <textarea
-              rows={5}
-              dir="ltr"
-              value={rawJson}
-              onChange={(e) => setRawJson(e.target.value)}
-              className="w-full rounded-lg border p-2 font-mono text-xs dark:bg-slate-950"
-            />
-            <div className="mt-2 flex gap-2">
-              <button type="button" disabled={busy} onClick={() => runImport(true)} className="rounded-lg border px-3 py-1.5 font-bold">
-                {isAr ? "فحص أولي (Dry Run)" : "Validate (Dry Run)"}
-              </button>
-              <button type="button" disabled={busy} onClick={() => runImport(false)} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white">
-                {isAr ? "اعتماد الاستيراد" : "Commit Import"}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+    <BulkImportExportWizard
+      isOpen={isOpen}
+      onClose={onClose}
+      activeCampusId={activeCampusId}
+      activeYearId={activeYearId}
+    />
   );
 }

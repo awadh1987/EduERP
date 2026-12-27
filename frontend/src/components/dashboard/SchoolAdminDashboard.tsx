@@ -195,7 +195,7 @@ export default function SchoolAdminDashboard({
     notes: "",
   });
 
-  // 5. Branding form
+  // 5. Branding & Document Print Branding forms
   const [brandForm, setBrandForm] = useState({
     brand_name_en: brand.brand_name_en,
     brand_name_ar: brand.brand_name_ar,
@@ -204,6 +204,23 @@ export default function SchoolAdminDashboard({
     accent_color: brand.accent_color,
     hide_platform_branding: brand.hide_platform_branding,
   });
+  const [docBrandForm, setDocBrandForm] = useState({
+    official_stamp_url: brand.official_stamp_url || "",
+    principal_signature_url: brand.principal_signature_url || "",
+    principal_title_en: "School Principal",
+    principal_title_ar: "مدير المدرسة",
+    accountant_signature_url: "",
+    accountant_title_en: "Chief Accountant",
+    accountant_title_ar: "المحاسب المالي",
+    footer_note_en: "",
+    footer_note_ar: "",
+    license_ministry_no: "",
+    watermark_enabled: false,
+    watermark_text_en: "",
+    watermark_text_ar: "",
+    paper_size: "A4" as "A4" | "LETTER",
+  });
+  const [previewingSamplePdf, setPreviewingSamplePdf] = useState(false);
 
   // 6. CMS form
   const [cmsData, setCmsData] = useState<SchoolLandingData | null>(effectiveLanding || null);
@@ -295,6 +312,27 @@ export default function SchoolAdminDashboard({
       } catch (err: unknown) {
         setErrorMsg(err instanceof Error ? err.message : "Failed to load equity ledger.");
       }
+    } else if (activeModule === "branding") {
+      clientApiFetch<Record<string, unknown>>("/api/v1/branding/document-settings", { locale })
+        .then((d) => {
+          setDocBrandForm({
+            official_stamp_url: String(d.official_stamp_url || ""),
+            principal_signature_url: String(d.principal_signature_url || ""),
+            principal_title_en: String(d.principal_title_en || "School Principal"),
+            principal_title_ar: String(d.principal_title_ar || "مدير المدرسة"),
+            accountant_signature_url: String(d.accountant_signature_url || ""),
+            accountant_title_en: String(d.accountant_title_en || "Chief Accountant"),
+            accountant_title_ar: String(d.accountant_title_ar || "المحاسب المالي"),
+            footer_note_en: String(d.footer_note_en || ""),
+            footer_note_ar: String(d.footer_note_ar || ""),
+            license_ministry_no: String(d.license_ministry_no || ""),
+            watermark_enabled: Boolean(d.watermark_enabled),
+            watermark_text_en: String(d.watermark_text_en || ""),
+            watermark_text_ar: String(d.watermark_text_ar || ""),
+            paper_size: String(d.paper_size || "A4") === "LETTER" ? "LETTER" : "A4",
+          });
+        })
+        .catch(() => {});
     } else if (activeModule === "cms") {
       clientApiFetch<SchoolLandingData>("/api/v1/cms/landing-page", { locale })
         .then((lp) => {
@@ -549,17 +587,88 @@ export default function SchoolAdminDashboard({
     }
   }
 
-  async function handleUploadBrandAsset(assetType: "logo-light" | "logo-dark" | "favicon" | "touch-icon", file: File | null) {
+  async function handleUploadBrandAsset(
+    assetType: "logo-light" | "logo-dark" | "favicon" | "touch-icon" | "stamp" | "signature" | "accountant-signature",
+    file: File | null,
+  ) {
     if (!file) return;
     setNotice(null);
     setErrorMsg(null);
     const fd = new FormData();
     fd.append("file", file);
     try {
-      const res = await clientApiFetch<{ public_url?: string }>(`/api/v1/branding/assets/${assetType}`, { method: "POST", locale, body: fd });
-      setNotice(isAr ? `تم رفع الملف وحفظه: ${res.public_url || assetType}` : `Asset uploaded: ${res.public_url || assetType}`);
+      const res = await clientApiFetch<{ url?: string; public_url?: string }>(`/api/v1/branding/assets/${assetType}`, { method: "POST", locale, body: fd });
+      const uploadedUrl = res.url || res.public_url || "";
+      if (assetType === "stamp" && uploadedUrl) {
+        setDocBrandForm((prev) => ({ ...prev, official_stamp_url: uploadedUrl }));
+      } else if (assetType === "signature" && uploadedUrl) {
+        setDocBrandForm((prev) => ({ ...prev, principal_signature_url: uploadedUrl }));
+      } else if (assetType === "accountant-signature" && uploadedUrl) {
+        setDocBrandForm((prev) => ({ ...prev, accountant_signature_url: uploadedUrl }));
+      }
+      setNotice(isAr ? `تم رفع الملف وحفظه: ${uploadedUrl || assetType}` : `Asset uploaded: ${uploadedUrl || assetType}`);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Brand asset upload failed.");
+    }
+  }
+
+  async function handleSaveDocumentBranding(e: React.FormEvent) {
+    e.preventDefault();
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await clientApiFetch("/api/v1/branding/document-settings", {
+        method: "PUT",
+        locale,
+        body: JSON.stringify({
+          principal_title_en: docBrandForm.principal_title_en.trim() || "School Principal",
+          principal_title_ar: docBrandForm.principal_title_ar.trim() || "مدير المدرسة",
+          accountant_title_en: docBrandForm.accountant_title_en.trim() || "Chief Accountant",
+          accountant_title_ar: docBrandForm.accountant_title_ar.trim() || "المحاسب المالي",
+          footer_note_en: docBrandForm.footer_note_en.trim() || null,
+          footer_note_ar: docBrandForm.footer_note_ar.trim() || null,
+          license_ministry_no: docBrandForm.license_ministry_no.trim() || null,
+          watermark_enabled: docBrandForm.watermark_enabled,
+          watermark_text_en: docBrandForm.watermark_text_en.trim() || null,
+          watermark_text_ar: docBrandForm.watermark_text_ar.trim() || null,
+          paper_size: docBrandForm.paper_size,
+        }),
+      });
+      setNotice(isAr ? "تم حفظ إعدادات هوية الطباعة والوثائق الرسمية بنجاح." : "Document & print branding settings saved.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save document branding settings.");
+    }
+  }
+
+  async function handlePreviewSamplePdf() {
+    setPreviewingSamplePdf(true);
+    setErrorMsg(null);
+    try {
+      const qs = new URLSearchParams({ locale });
+      if (activeCampusId) qs.set("campus_id", activeCampusId);
+      const res = await fetch(`/api/v1/branding/document-settings/sample-pdf?${qs.toString()}`, {
+        credentials: "include",
+        headers: {
+          "Accept-Language": locale,
+          "X-Requested-With": "school-erp-web",
+        },
+      });
+      if (!res.ok) {
+        throw new Error(`Sample PDF generation failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      const token = res.headers.get("X-Document-Verification-Token");
+      setNotice(
+        isAr
+          ? `تم توليد نموذج PDF رسمي موثّق${token ? ` (رمز التحقق: ${token})` : ""}.`
+          : `Sample branded PDF opened${token ? ` (QR Token: ${token})` : ""}.`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to preview sample branded PDF.");
+    } finally {
+      setPreviewingSamplePdf(false);
     }
   }
 
@@ -1115,43 +1224,214 @@ export default function SchoolAdminDashboard({
             <TenantBillingInfraHub subscriptionStatus={billingStatus} onSubscriptionStatusChange={setBillingStatus} />
           )}
 
-          {/* 23. Branding & Colors */}
+          {/* 23. Branding & Colors + Document & Print Branding */}
           {activeModule === "branding" && (
-            <form onSubmit={handleSaveBranding} className="space-y-4 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <input value={brandForm.brand_name_en} onChange={(e) => setBrandForm({ ...brandForm, brand_name_en: e.target.value })} placeholder="School Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-                <input dir="rtl" value={brandForm.brand_name_ar} onChange={(e) => setBrandForm({ ...brandForm, brand_name_ar: e.target.value })} placeholder="اسم المدرسة (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <label className="flex items-center justify-between rounded-lg border px-3 py-2">
-                  <span>Primary</span>
-                  <input type="color" value={brandForm.primary_color} onChange={(e) => setBrandForm({ ...brandForm, primary_color: e.target.value })} />
-                </label>
-                <label className="flex items-center justify-between rounded-lg border px-3 py-2">
-                  <span>Secondary</span>
-                  <input type="color" value={brandForm.secondary_color} onChange={(e) => setBrandForm({ ...brandForm, secondary_color: e.target.value })} />
-                </label>
-                <label className="flex items-center justify-between rounded-lg border px-3 py-2">
-                  <span>Accent</span>
-                  <input type="color" value={brandForm.accent_color} onChange={(e) => setBrandForm({ ...brandForm, accent_color: e.target.value })} />
-                </label>
-              </div>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={brandForm.hide_platform_branding} onChange={(e) => setBrandForm({ ...brandForm, hide_platform_branding: e.target.checked })} />
-                <span>{isAr ? "إخفاء علامة المنصة (الهوية البيضاء)" : "Hide platform branding (White-Label)"}</span>
-              </label>
-              <div className="grid gap-3 sm:grid-cols-4">
-                {(["logo-light", "logo-dark", "favicon", "touch-icon"] as const).map((slot) => (
-                  <label key={slot} className="cursor-pointer rounded-lg border border-dashed p-3 text-center">
-                    <div className="font-bold">{slot}</div>
-                    <input type="file" accept="image/*" onChange={(e) => void handleUploadBrandAsset(slot, e.target.files?.[0] || null)} className="hidden" />
+            <div className="space-y-6">
+              <form onSubmit={handleSaveBranding} className="space-y-4 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+                <div className="text-sm font-extrabold">{isAr ? "الهوية البصرية والألوان والشعارات" : "Visual Identity, Colors & Logos"}</div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input value={brandForm.brand_name_en} onChange={(e) => setBrandForm({ ...brandForm, brand_name_en: e.target.value })} placeholder="School Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <input dir="rtl" value={brandForm.brand_name_ar} onChange={(e) => setBrandForm({ ...brandForm, brand_name_ar: e.target.value })} placeholder="اسم المدرسة (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+                    <span>Primary</span>
+                    <input type="color" value={brandForm.primary_color} onChange={(e) => setBrandForm({ ...brandForm, primary_color: e.target.value })} />
                   </label>
-                ))}
-              </div>
-              <button type="submit" className="rounded-lg bg-indigo-600 px-5 py-2 font-bold text-white">
-                {isAr ? "حفظ الهوية والألوان" : "Save Branding & Colors"}
-              </button>
-            </form>
+                  <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+                    <span>Secondary</span>
+                    <input type="color" value={brandForm.secondary_color} onChange={(e) => setBrandForm({ ...brandForm, secondary_color: e.target.value })} />
+                  </label>
+                  <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+                    <span>Accent</span>
+                    <input type="color" value={brandForm.accent_color} onChange={(e) => setBrandForm({ ...brandForm, accent_color: e.target.value })} />
+                  </label>
+                </div>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={brandForm.hide_platform_branding} onChange={(e) => setBrandForm({ ...brandForm, hide_platform_branding: e.target.checked })} />
+                  <span>{isAr ? "إخفاء علامة المنصة (الهوية البيضاء)" : "Hide platform branding (White-Label)"}</span>
+                </label>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  {(["logo-light", "logo-dark", "favicon", "touch-icon"] as const).map((slot) => (
+                    <label key={slot} className="cursor-pointer rounded-lg border border-dashed p-3 text-center hover:border-indigo-500">
+                      <div className="font-bold">{slot}</div>
+                      <input type="file" accept="image/*" onChange={(e) => void handleUploadBrandAsset(slot, e.target.files?.[0] || null)} className="hidden" />
+                    </label>
+                  ))}
+                </div>
+                <button type="submit" className="rounded-lg bg-indigo-600 px-5 py-2 font-bold text-white hover:bg-indigo-700">
+                  {isAr ? "حفظ الهوية والألوان" : "Save Branding & Colors"}
+                </button>
+              </form>
+
+              {/* Document & Print Branding Studio (Phase A) */}
+              <form onSubmit={handleSaveDocumentBranding} className="space-y-4 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 dark:border-white/10">
+                  <div>
+                    <div className="text-sm font-extrabold">{isAr ? "هوية الوثائق والطباعة الرسمية (PDF & QR)" : "Document & Print Branding (PDF & QR)"}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {isAr
+                        ? "تُطبق تلقائياً على جميع الشهادات والفواتير وكشوف الدرجات وتقارير التصدير الرسمية."
+                        : "Automatically applied to all official certificates, receipts, report cards, and branded PDF exports."}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={previewingSamplePdf}
+                    onClick={() => void handlePreviewSamplePdf()}
+                    className="rounded-lg border border-indigo-600 bg-indigo-50 px-4 py-2 font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-950/40 dark:text-indigo-200"
+                  >
+                    {previewingSamplePdf
+                      ? isAr ? "جاري التوليد..." : "Rendering PDF..."
+                      : isAr ? "معاينة نموذج PDF رسمي ↗" : "Preview Sample Branded PDF ↗"}
+                  </button>
+                </div>
+
+                {/* Official Stamp & Signatures Upload */}
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {[
+                    {
+                      slot: "stamp" as const,
+                      labelAr: "رفع الختم الرسمي للمدرسة",
+                      labelEn: "Upload Official School Stamp",
+                      url: docBrandForm.official_stamp_url,
+                    },
+                    {
+                      slot: "signature" as const,
+                      labelAr: "رفع توقيع المدير",
+                      labelEn: "Upload Principal Signature",
+                      url: docBrandForm.principal_signature_url,
+                    },
+                    {
+                      slot: "accountant-signature" as const,
+                      labelAr: "رفع توقيع المحاسب المالي",
+                      labelEn: "Upload Accountant Signature",
+                      url: docBrandForm.accountant_signature_url,
+                    },
+                  ].map((item) => (
+                    <label
+                      key={item.slot}
+                      className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 p-4 text-center hover:border-indigo-500 dark:border-slate-700"
+                    >
+                      {item.url ? (
+                        <img
+                          src={item.url}
+                          alt={item.slot}
+                          className="h-14 max-w-full object-contain"
+                        />
+                      ) : (
+                        <div className="text-[11px] text-slate-400">{isAr ? "PNG / SVG شفاف" : "Transparent PNG / SVG"}</div>
+                      )}
+                      <div className="font-bold text-slate-800 dark:text-slate-100">
+                        {isAr ? item.labelAr : item.labelEn}
+                      </div>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        onChange={(e) => void handleUploadBrandAsset(item.slot, e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                {/* Signatory Titles & License */}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input
+                    value={docBrandForm.principal_title_en}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, principal_title_en: e.target.value })}
+                    placeholder="Principal Signatory Title (EN)"
+                    className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  />
+                  <input
+                    dir="rtl"
+                    value={docBrandForm.principal_title_ar}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, principal_title_ar: e.target.value })}
+                    placeholder="المسمى الوظيفي للمدير (عربي)"
+                    className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  />
+                  <input
+                    value={docBrandForm.accountant_title_en}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, accountant_title_en: e.target.value })}
+                    placeholder="Accountant Signatory Title (EN)"
+                    className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  />
+                  <input
+                    dir="rtl"
+                    value={docBrandForm.accountant_title_ar}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, accountant_title_ar: e.target.value })}
+                    placeholder="المسمى الوظيفي للمحاسب (عربي)"
+                    className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  />
+                  <input
+                    value={docBrandForm.license_ministry_no}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, license_ministry_no: e.target.value })}
+                    placeholder={isAr ? "رقم الترخيص / الوزارة (مثال: MOE-2026-441)" : "Ministry / License Number (e.g. MOE-2026-441)"}
+                    className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
+                  />
+                  <select
+                    value={docBrandForm.paper_size}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, paper_size: e.target.value as "A4" | "LETTER" })}
+                    className="rounded-lg border px-3 py-2 font-semibold dark:bg-slate-950"
+                  >
+                    <option value="A4">{isAr ? "مقاس الورق: A4 (قياسي)" : "Paper Size: A4 (ISO Standard)"}</option>
+                    <option value="LETTER">{isAr ? "مقاس الورق: US Letter" : "Paper Size: US Letter"}</option>
+                  </select>
+                </div>
+
+                {/* Official Footer Notes */}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <textarea
+                    rows={2}
+                    value={docBrandForm.footer_note_en}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, footer_note_en: e.target.value })}
+                    placeholder="Official Document Footer Note (EN)"
+                    className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  />
+                  <textarea
+                    rows={2}
+                    dir="rtl"
+                    value={docBrandForm.footer_note_ar}
+                    onChange={(e) => setDocBrandForm({ ...docBrandForm, footer_note_ar: e.target.value })}
+                    placeholder="نص التذييل الرسمي للوثائق المطبوعة (عربي)"
+                    className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  />
+                </div>
+
+                {/* Watermark Toggle & Optional Text */}
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                  <label className="flex items-center gap-2 font-bold">
+                    <input
+                      type="checkbox"
+                      checked={docBrandForm.watermark_enabled}
+                      onChange={(e) => setDocBrandForm({ ...docBrandForm, watermark_enabled: e.target.checked })}
+                    />
+                    <span>{isAr ? "تفعيل العلامة المائية الخلفية في الوثائق المطبوعة (Watermark)" : "Enable diagonal institutional watermark on printed PDFs"}</span>
+                  </label>
+                  {docBrandForm.watermark_enabled && (
+                    <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                      <input
+                        value={docBrandForm.watermark_text_en}
+                        onChange={(e) => setDocBrandForm({ ...docBrandForm, watermark_text_en: e.target.value })}
+                        placeholder="Watermark Text (EN, optional)"
+                        className="rounded-lg border bg-white px-3 py-1.5 dark:bg-slate-900"
+                      />
+                      <input
+                        dir="rtl"
+                        value={docBrandForm.watermark_text_ar}
+                        onChange={(e) => setDocBrandForm({ ...docBrandForm, watermark_text_ar: e.target.value })}
+                        placeholder="نص العلامة المائية (عربي - اختياري)"
+                        className="rounded-lg border bg-white px-3 py-1.5 dark:bg-slate-900"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <button type="submit" className="rounded-lg bg-emerald-600 px-5 py-2 font-bold text-white hover:bg-emerald-700">
+                  {isAr ? "حفظ إعدادات الطباعة والوثائق" : "Save Document & Print Branding"}
+                </button>
+              </form>
+            </div>
           )}
 
           {/* 24. Website CMS & Landing Motion Studio */}
@@ -1383,7 +1663,12 @@ export default function SchoolAdminDashboard({
       </CrudModal>
 
       <ConfirmDeleteModal open={Boolean(deletingItem)} isAr={isAr} itemLabel={deletingItem?.label || ""} busy={modalBusy} onCancel={() => setDeletingItem(null)} onConfirm={handleConfirmDelete} />
-      <NextBulkImportExportModal isOpen={importModalOpen} onClose={() => setImportModalOpen(false)} />
+      <NextBulkImportExportModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        activeCampusId={activeCampusId}
+        activeYearId={activeYearId}
+      />
     </div>
   );
 }

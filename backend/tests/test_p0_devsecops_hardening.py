@@ -198,7 +198,7 @@ class TestProtectedRouteRbacAndPathConfinement(unittest.TestCase):
 
     def test_branding_router_enforces_rbac_and_path_confinement(self) -> None:
         src = (BACKEND_ROOT / "app/modules/branding/branding_router.py").read_text(encoding="utf-8")
-        self.assertEqual(src.count('require_permission("admin.branding.write")'), 2)
+        self.assertGreaterEqual(src.count('require_permission("admin.branding.write")'), 3)
         self.assertIn(".is_relative_to(", src)
 
     def test_cms_router_enforces_rbac_extension_allowlist_and_key_guard(self) -> None:

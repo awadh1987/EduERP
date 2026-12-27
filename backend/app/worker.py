@@ -2161,3 +2161,55 @@ def run_monthly_tuition_revenue_recognition(
         return {"period_month": eff_month, "dry_run": dry_run, "tenants_processed": len(tenants), "results": results}
 
     return _run_async(_run())
+
+
+# ------------------------------------------------------------------
+# Async Large Bulk Import Commit Task (>300 Rows) — Phase A
+# ------------------------------------------------------------------
+@celery_app.task(name="app.worker.execute_bulk_import_commit_job")
+def execute_bulk_import_commit_job(
+    tenant_slug: str,
+    job_id: str,
+    actor_user_id: str | None = None,
+    mode: str = "all_or_nothing",
+) -> dict[str, Any]:
+    """Commits a large (>300 rows) previewed bulk import job asynchronously inside the tenant DB."""
+    from app.modules.documents.bulk_router import execute_bulk_commit_job
+
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants(slug_filter=tenant_slug)
+        if not tenants:
+            return {"tenant_slug": tenant_slug, "job_id": job_id, "status": "FAILED", "error": "Tenant not found."}
+        tenant = tenants[0]
+        session_maker = get_tenant_sessionmaker(tenant)
+        async with session_maker() as db:
+            try:
+                return await execute_bulk_commit_job(
+                    db,
+                    tenant_slug=tenant.slug,
+                    job_id=job_id,
+                    actor_user_id=actor_user_id,
+                    mode=mode,
+                )
+            except Exception as exc:
+                logger.exception("[BULK IMPORT WORKER] Failed tenant=%s job=%s: %s", tenant.slug, job_id, exc)
+                await db.rollback()
+                await db.execute(
+                    text(
+                        """
+                        UPDATE bulk_import_jobs
+                        SET status = 'FAILED',
+                            errors_json = errors_json || CAST(:err AS jsonb),
+                            completed_at = NOW()
+                        WHERE id = CAST(:jid AS uuid)
+                        """
+                    ),
+                    {
+                        "jid": job_id,
+                        "err": json.dumps([{"message_en": str(exc)[:400]}], ensure_ascii=False),
+                    },
+                )
+                await db.commit()
+                return {"tenant_slug": tenant.slug, "job_id": job_id, "status": "FAILED", "error": str(exc)[:400]}
+
+    return _run_async(_run())

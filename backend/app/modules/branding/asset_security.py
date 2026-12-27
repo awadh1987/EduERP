@@ -82,6 +82,8 @@ TENANT_BRANDING_ASSET_COLUMNS: dict[str, str] = {
     "login-banner": "login_banner_url",
     "stamp": "official_stamp_url",
     "signature": "principal_signature_url",
+    "principal-signature": "principal_signature_url",
+    "accountant-signature": "accountant_signature_url",
 }
 
 

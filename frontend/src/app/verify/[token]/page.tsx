@@ -9,13 +9,20 @@ import { publicVerifyDocumentApi } from "@/lib/phaseE2Api";
 interface PublicDocumentVerificationResult {
   valid?: boolean;
   reason?: string;
+  is_revoked?: boolean;
+  token?: string;
   document_no?: string;
   doc_type?: string;
+  title?: string;
   title_ar?: string;
   title_en?: string;
+  issued_to?: string | null;
   status?: string;
   issued_at?: string | null;
+  sha256_hash?: string | null;
   pdf_sha256_prefix?: string | null;
+  campus_name_en?: string | null;
+  campus_name_ar?: string | null;
   school_slug?: string | null;
 }
 
@@ -108,24 +115,39 @@ export default function PublicDocumentVerifyPage() {
                     ? "✕ وثيقة غير صالحة أو ملغاة"
                     : "✕ Invalid, Revoked, or Unrecognized Document"}
               </div>
-              {result?.document_no && (
+              {(result?.document_no || result?.token) && (
                 <div className="grid gap-3 text-xs sm:grid-cols-2">
                   <div className="rounded-lg bg-slate-50 p-3">
                     <div className="text-slate-500">{isAr ? "رقم الوثيقة" : "Document No"}</div>
-                    <div className="mt-1 font-mono font-bold">{result.document_no}</div>
+                    <div className="mt-1 font-mono font-bold">{result.document_no || result.token}</div>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3">
-                    <div className="text-slate-500">{isAr ? "الحالة" : "Status"}</div>
-                    <div className="mt-1 font-bold">{result.status}</div>
+                    <div className="text-slate-500">{isAr ? "نوع الوثيقة / الحالة" : "Type / Status"}</div>
+                    <div className="mt-1 font-bold">
+                      {result.doc_type ? `${result.doc_type} · ` : ""}
+                      {result.status}
+                    </div>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3">
                     <div className="text-slate-500">{isAr ? "العنوان" : "Title"}</div>
-                    <div className="mt-1 font-bold">{isAr ? result.title_ar : result.title_en}</div>
+                    <div className="mt-1 font-bold">{isAr ? result.title_ar || result.title : result.title_en || result.title}</div>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3">
                     <div className="text-slate-500">SHA-256</div>
-                    <div className="mt-1 font-mono font-bold">{result.pdf_sha256_prefix || "-"}</div>
+                    <div className="mt-1 font-mono font-bold">{result.pdf_sha256_prefix || result.sha256_hash?.slice(0, 16) || "-"}</div>
                   </div>
+                  {result.issued_to && (
+                    <div className="rounded-lg bg-slate-50 p-3">
+                      <div className="text-slate-500">{isAr ? "صادرة إلى" : "Issued To"}</div>
+                      <div className="mt-1 font-bold">{result.issued_to}</div>
+                    </div>
+                  )}
+                  {(result.campus_name_ar || result.campus_name_en) && (
+                    <div className="rounded-lg bg-slate-50 p-3">
+                      <div className="text-slate-500">{isAr ? "الفرع" : "Campus"}</div>
+                      <div className="mt-1 font-bold">{isAr ? result.campus_name_ar || result.campus_name_en : result.campus_name_en || result.campus_name_ar}</div>
+                    </div>
+                  )}
                 </div>
               )}
             </>

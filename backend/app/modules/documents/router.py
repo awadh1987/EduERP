@@ -865,6 +865,54 @@ async def public_verify_document_qr(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Public unauthenticated QR verification endpoint exposing ONLY minimal authenticity fields."""
+    cleaned_token = token.strip()
+
+    # 1. Check Phase A unified `document_verifications` ledger first
+    has_verif_tbl = (
+        await db.execute(text("SELECT to_regclass('public.document_verifications') IS NOT NULL"))
+    ).scalar_one()
+    if has_verif_tbl:
+        vrow = (
+            await db.execute(
+                text(
+                    """
+                    SELECT dv.token, dv.doc_type, dv.entity_id::text, dv.campus_id::text,
+                           dv.section_id::text, dv.title, dv.title_ar, dv.issued_to,
+                           dv.issued_at, dv.sha256_hash, dv.metadata_json, dv.is_revoked,
+                           c.name_en AS campus_name_en, c.name_ar AS campus_name_ar
+                    FROM document_verifications dv
+                    LEFT JOIN campuses c ON c.id = dv.campus_id
+                    WHERE dv.token = :token
+                    LIMIT 1
+                    """
+                ),
+                {"token": cleaned_token},
+            )
+        ).mappings().first()
+        if vrow:
+            meta = dict(vrow["metadata_json"] or {})
+            is_revoked = bool(vrow["is_revoked"])
+            return {
+                "valid": not is_revoked,
+                "reason": "REVOKED" if is_revoked else None,
+                "is_revoked": is_revoked,
+                "token": vrow["token"],
+                "document_no": meta.get("document_no") or vrow["token"],
+                "doc_type": vrow["doc_type"],
+                "title": vrow["title"],
+                "title_en": vrow["title"],
+                "title_ar": vrow["title_ar"] or vrow["title"],
+                "issued_to": vrow["issued_to"],
+                "status": "REVOKED" if is_revoked else "ISSUED",
+                "issued_at": vrow["issued_at"].isoformat() if vrow["issued_at"] else None,
+                "sha256_hash": vrow["sha256_hash"],
+                "pdf_sha256_prefix": (vrow["sha256_hash"] or "")[:16],
+                "campus_name_en": vrow["campus_name_en"] or meta.get("campus_name_en"),
+                "campus_name_ar": vrow["campus_name_ar"] or meta.get("campus_name_ar"),
+                "school_slug": tenant.slug,
+            }
+
+    # 2. Fallback to legacy `document_records` lifecycle table
     row = (
         await db.execute(
             text(
@@ -876,7 +924,7 @@ async def public_verify_document_qr(
                 LIMIT 1
                 """
             ),
-            {"token": token.strip()},
+            {"token": cleaned_token},
         )
     ).mappings().first()
 
@@ -884,7 +932,7 @@ async def public_verify_document_qr(
         return {
             "valid": False,
             "reason": "NOT_FOUND",
-            "token": token.strip(),
+            "token": cleaned_token,
         }
 
     sig_valid = verify_document_qr_token(
@@ -904,6 +952,37 @@ async def public_verify_document_qr(
         "issued_at": row["issued_at"].isoformat() if row["issued_at"] else None,
         "pdf_sha256_prefix": (row["pdf_sha256"] or "")[:16],
         "school_slug": tenant.slug,
+    }
+
+
+@documents_router.post("/verifications/{token}/revoke")
+async def revoke_document_verification(
+    token: str,
+    db: AsyncSession = Depends(get_tenant_db),
+    user: AuthenticatedUser = Depends(require_permission("academics.documents.write")),
+) -> dict[str, Any]:
+    """Revokes a cryptographic verification token so subsequent QR scans flag it as revoked."""
+    updated = (
+        await db.execute(
+            text(
+                """
+                UPDATE document_verifications
+                SET is_revoked = TRUE, revoked_at = NOW(), revoked_by = CAST(:uid AS uuid)
+                WHERE token = :token
+                RETURNING token, doc_type, is_revoked, revoked_at
+                """
+            ),
+            {"token": token.strip(), "uid": user.user_id},
+        )
+    ).mappings().first()
+    if not updated:
+        raise HTTPException(status_code=404, detail="Verification token not found.")
+    await db.commit()
+    return {
+        "token": updated["token"],
+        "doc_type": updated["doc_type"],
+        "is_revoked": updated["is_revoked"],
+        "revoked_at": updated["revoked_at"].isoformat() if updated["revoked_at"] else None,
     }
 
 

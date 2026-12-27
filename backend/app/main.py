@@ -45,6 +45,7 @@ from app.modules.branding.branding_router import branding_router, platform_brand
 from app.modules.campus_life.router import campus_life_router
 from app.modules.communications.communications_service import comms_router
 from app.modules.curricula.router import curricula_router
+from app.modules.documents.bulk_router import bulk_documents_router
 from app.modules.documents.router import documents_router
 from app.modules.finance.cash_bank_router import cash_bank_router
 from app.modules.finance.core_accounting_router import core_accounting_router
@@ -198,6 +199,7 @@ app.include_router(remote_exams_router)
 app.include_router(attendance_router)
 app.include_router(lms_router)
 app.include_router(documents_router)
+app.include_router(bulk_documents_router)
 app.include_router(media_pipeline_router)
 app.include_router(finance_router)
 app.include_router(finance_payment_gateways_router)

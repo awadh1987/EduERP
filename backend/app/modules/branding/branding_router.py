@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -98,6 +98,21 @@ class BrandingUpdateRequest(BaseModel):
     support_email: str | None = None
     support_phone: str | None = None
     hide_platform_branding: bool | None = None
+
+
+class DocumentBrandingUpdateRequest(BaseModel):
+    campus_id: str | None = None
+    principal_title_en: str = Field(default="School Principal", min_length=2, max_length=160)
+    principal_title_ar: str = Field(default="مدير المدرسة", min_length=2, max_length=160)
+    accountant_title_en: str = Field(default="Chief Accountant", min_length=2, max_length=160)
+    accountant_title_ar: str = Field(default="المحاسب المالي", min_length=2, max_length=160)
+    footer_note_en: str | None = Field(default=None, max_length=1000)
+    footer_note_ar: str | None = Field(default=None, max_length=1000)
+    license_ministry_no: str | None = Field(default=None, max_length=120)
+    watermark_enabled: bool = False
+    watermark_text_en: str | None = Field(default=None, max_length=120)
+    watermark_text_ar: str | None = Field(default=None, max_length=120)
+    paper_size: str = Field(default="A4", pattern="^(A4|LETTER)$")
 
 
 async def _load_platform_branding() -> dict[str, Any]:
@@ -432,19 +447,42 @@ async def upload_brand_asset(
 
     raw_bytes = await file.read()
 
-    existing_row = (
-        await db.execute(
-            text(
-                f"""
-                SELECT {column_name} AS old_url
-                FROM school_branding_settings
-                WHERE campus_id IS NULL
-                LIMIT 1
-                """
+    doc_branding_only_cols = {"accountant_signature_url"}
+    doc_branding_synced_cols = {
+        "official_stamp_url",
+        "principal_signature_url",
+        "accountant_signature_url",
+    }
+
+    old_url = None
+    if column_name in doc_branding_only_cols:
+        existing_row = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT {column_name} AS old_url
+                    FROM tenant_document_branding
+                    WHERE campus_id IS NULL
+                    LIMIT 1
+                    """
+                )
             )
-        )
-    ).mappings().first()
-    old_url = existing_row["old_url"] if existing_row else None
+        ).mappings().first()
+        old_url = existing_row["old_url"] if existing_row else None
+    else:
+        existing_row = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT {column_name} AS old_url
+                    FROM school_branding_settings
+                    WHERE campus_id IS NULL
+                    LIMIT 1
+                    """
+                )
+            )
+        ).mappings().first()
+        old_url = existing_row["old_url"] if existing_row else None
 
     try:
         public_url, saved_path, cleaned_old = store_confined_media_asset(
@@ -470,18 +508,51 @@ async def upload_brand_asset(
         )
         raise HTTPException(status_code=code, detail=str(exc)) from exc
 
-    await db.execute(
-        text(
-            f"""
-            UPDATE school_branding_settings
-            SET {column_name} = :url, updated_at = NOW()
-            WHERE campus_id IS NULL
-            """
-        ),
-        {"url": public_url},
-    )
+    if column_name not in doc_branding_only_cols:
+        await db.execute(
+            text(
+                f"""
+                UPDATE school_branding_settings
+                SET {column_name} = :url, updated_at = NOW()
+                WHERE campus_id IS NULL
+                """
+            ),
+            {"url": public_url},
+        )
 
-    # Sync ALL 7 tenant branding asset URLs to control plane tenants.branding_config
+    if column_name in doc_branding_synced_cols:
+        has_doc_tbl = (
+            await db.execute(text("SELECT to_regclass('public.tenant_document_branding') IS NOT NULL"))
+        ).scalar_one()
+        if has_doc_tbl:
+            existing_doc_id = (
+                await db.execute(
+                    text("SELECT id::text FROM tenant_document_branding WHERE campus_id IS NULL LIMIT 1")
+                )
+            ).scalar_one_or_none()
+            if existing_doc_id:
+                await db.execute(
+                    text(
+                        f"""
+                        UPDATE tenant_document_branding
+                        SET {column_name} = :url, updated_at = NOW()
+                        WHERE id = CAST(:id AS uuid)
+                        """
+                    ),
+                    {"url": public_url, "id": existing_doc_id},
+                )
+            else:
+                await db.execute(
+                    text(
+                        f"""
+                        INSERT INTO tenant_document_branding (campus_id, {column_name})
+                        VALUES (NULL, :url)
+                        """
+                    ),
+                    {"url": public_url},
+                )
+
+    # Sync tenant branding asset URL to control plane tenants.branding_config
     async with ControlSessionLocal() as ctrl_db:
         await ctrl_db.execute(
             text(
@@ -507,8 +578,320 @@ async def upload_brand_asset(
         "tenant_slug": tenant.slug,
         "asset_type": normalized_type,
         "url": public_url,
+        "public_url": public_url,
         "previous_file_cleaned": cleaned_old,
     }
+
+
+@branding_router.get("/document-settings")
+async def get_document_branding_settings(
+    campus_id: str | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+    _user: AuthenticatedUser = Depends(require_permission("admin.branding.read")),
+) -> dict[str, Any]:
+    """Returns Document & Print Branding settings (stamp, signatures, titles, footer, license, watermark, paper size)."""
+    row = None
+    if campus_id:
+        row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text, campus_id::text, official_stamp_url,
+                           principal_signature_url, principal_title_en, principal_title_ar,
+                           accountant_signature_url, accountant_title_en, accountant_title_ar,
+                           footer_note_en, footer_note_ar, license_ministry_no,
+                           watermark_enabled, watermark_text_en, watermark_text_ar,
+                           paper_size, updated_at
+                    FROM tenant_document_branding
+                    WHERE campus_id = CAST(:cid AS uuid) OR campus_id IS NULL
+                    ORDER BY (campus_id IS NOT NULL) DESC
+                    LIMIT 1
+                    """
+                ),
+                {"cid": campus_id},
+            )
+        ).mappings().first()
+    else:
+        row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text, campus_id::text, official_stamp_url,
+                           principal_signature_url, principal_title_en, principal_title_ar,
+                           accountant_signature_url, accountant_title_en, accountant_title_ar,
+                           footer_note_en, footer_note_ar, license_ministry_no,
+                           watermark_enabled, watermark_text_en, watermark_text_ar,
+                           paper_size, updated_at
+                    FROM tenant_document_branding
+                    WHERE campus_id IS NULL
+                    LIMIT 1
+                    """
+                )
+            )
+        ).mappings().first()
+
+    if not row:
+        return {
+            "slug": tenant.slug,
+            "campus_id": campus_id,
+            "official_stamp_url": None,
+            "principal_signature_url": None,
+            "principal_title_en": "School Principal",
+            "principal_title_ar": "مدير المدرسة",
+            "accountant_signature_url": None,
+            "accountant_title_en": "Chief Accountant",
+            "accountant_title_ar": "المحاسب المالي",
+            "footer_note_en": "",
+            "footer_note_ar": "",
+            "license_ministry_no": "",
+            "watermark_enabled": False,
+            "watermark_text_en": "",
+            "watermark_text_ar": "",
+            "paper_size": "A4",
+        }
+    out = dict(row)
+    if out.get("updated_at") is not None and hasattr(out["updated_at"], "isoformat"):
+        out["updated_at"] = out["updated_at"].isoformat()
+    return {"slug": tenant.slug, **out}
+
+
+@branding_router.put("/document-settings")
+async def update_document_branding_settings(
+    payload: DocumentBrandingUpdateRequest,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+    user: AuthenticatedUser = Depends(require_permission("admin.branding.write")),
+) -> dict[str, Any]:
+    """Creates or updates Document & Print Branding settings in `tenant_document_branding`."""
+    if payload.campus_id:
+        existing_id = (
+            await db.execute(
+                text(
+                    "SELECT id::text FROM tenant_document_branding WHERE campus_id = CAST(:cid AS uuid) LIMIT 1"
+                ),
+                {"cid": payload.campus_id},
+            )
+        ).scalar_one_or_none()
+    else:
+        existing_id = (
+            await db.execute(
+                text("SELECT id::text FROM tenant_document_branding WHERE campus_id IS NULL LIMIT 1")
+            )
+        ).scalar_one_or_none()
+
+    params = {
+        "cid": payload.campus_id,
+        "principal_title_en": payload.principal_title_en.strip(),
+        "principal_title_ar": payload.principal_title_ar.strip(),
+        "accountant_title_en": payload.accountant_title_en.strip(),
+        "accountant_title_ar": payload.accountant_title_ar.strip(),
+        "footer_note_en": (payload.footer_note_en or "").strip() or None,
+        "footer_note_ar": (payload.footer_note_ar or "").strip() or None,
+        "license_ministry_no": (payload.license_ministry_no or "").strip() or None,
+        "watermark_enabled": bool(payload.watermark_enabled),
+        "watermark_text_en": (payload.watermark_text_en or "").strip() or None,
+        "watermark_text_ar": (payload.watermark_text_ar or "").strip() or None,
+        "paper_size": payload.paper_size,
+        "uid": user.user_id,
+    }
+
+    if existing_id:
+        params["id"] = existing_id
+        updated = (
+            await db.execute(
+                text(
+                    """
+                    UPDATE tenant_document_branding
+                    SET principal_title_en = :principal_title_en,
+                        principal_title_ar = :principal_title_ar,
+                        accountant_title_en = :accountant_title_en,
+                        accountant_title_ar = :accountant_title_ar,
+                        footer_note_en = :footer_note_en,
+                        footer_note_ar = :footer_note_ar,
+                        license_ministry_no = :license_ministry_no,
+                        watermark_enabled = :watermark_enabled,
+                        watermark_text_en = :watermark_text_en,
+                        watermark_text_ar = :watermark_text_ar,
+                        paper_size = :paper_size,
+                        updated_by = CAST(:uid AS uuid),
+                        updated_at = NOW()
+                    WHERE id = CAST(:id AS uuid)
+                    RETURNING id::text, campus_id::text, official_stamp_url,
+                              principal_signature_url, principal_title_en, principal_title_ar,
+                              accountant_signature_url, accountant_title_en, accountant_title_ar,
+                              footer_note_en, footer_note_ar, license_ministry_no,
+                              watermark_enabled, watermark_text_en, watermark_text_ar,
+                              paper_size, updated_at
+                    """
+                ),
+                params,
+            )
+        ).mappings().one()
+    else:
+        updated = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO tenant_document_branding (
+                        campus_id, principal_title_en, principal_title_ar,
+                        accountant_title_en, accountant_title_ar,
+                        footer_note_en, footer_note_ar, license_ministry_no,
+                        watermark_enabled, watermark_text_en, watermark_text_ar,
+                        paper_size, updated_by
+                    )
+                    VALUES (
+                        CAST(:cid AS uuid), :principal_title_en, :principal_title_ar,
+                        :accountant_title_en, :accountant_title_ar,
+                        :footer_note_en, :footer_note_ar, :license_ministry_no,
+                        :watermark_enabled, :watermark_text_en, :watermark_text_ar,
+                        :paper_size, CAST(:uid AS uuid)
+                    )
+                    RETURNING id::text, campus_id::text, official_stamp_url,
+                              principal_signature_url, principal_title_en, principal_title_ar,
+                              accountant_signature_url, accountant_title_en, accountant_title_ar,
+                              footer_note_en, footer_note_ar, license_ministry_no,
+                              watermark_enabled, watermark_text_en, watermark_text_ar,
+                              paper_size, updated_at
+                    """
+                ),
+                params,
+            )
+        ).mappings().one()
+
+    # Keep global report_footer_* on school_branding_settings synchronized when campus_id is NULL
+    if not payload.campus_id:
+        await db.execute(
+            text(
+                """
+                UPDATE school_branding_settings
+                SET report_footer_en = :footer_note_en,
+                    report_footer_ar = :footer_note_ar,
+                    updated_at = NOW()
+                WHERE campus_id IS NULL
+                """
+            ),
+            {
+                "footer_note_en": params["footer_note_en"],
+                "footer_note_ar": params["footer_note_ar"],
+            },
+        )
+
+    await db.commit()
+    res = dict(updated)
+    if res.get("updated_at") is not None and hasattr(res["updated_at"], "isoformat"):
+        res["updated_at"] = res["updated_at"].isoformat()
+    return {"status": "updated", "document_branding": res}
+
+
+@branding_router.get("/document-settings/sample-pdf")
+async def preview_sample_branded_pdf(
+    request: Request,
+    locale: str | None = Query(default=None, pattern="^(ar|en)$"),
+    campus_id: str | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+    user: AuthenticatedUser = Depends(require_permission("admin.branding.read")),
+) -> Response:
+    """Renders a live Tenant-Branded Sample Official PDF with active stamp, signatures & QR token."""
+    from app.modules.documents.pdf_engine import render_branded_pdf
+
+    eff_locale = locale or getattr(request.state, "locale", "ar")
+    is_ar = eff_locale == "ar"
+    rendered = await render_branded_pdf(
+        db=db,
+        tenant=tenant,
+        doc_type="BRANDING_SAMPLE",
+        title_en="Official Institutional Document Preview",
+        title_ar="معاينة الوثيقة الرسمية المعتمدة",
+        subtitle_en="Print Branding, Official Stamp, Signatures & QR Verification Sample",
+        subtitle_ar="نموذج معاينة الهوية الطباعية والختم والتوقيعات والتحقق الرقمي QR",
+        locale=eff_locale,
+        branding_scope="tenant",
+        issued_to=user.full_name_ar if is_ar else user.full_name_en,
+        document_no="SAMPLE-PDF-001",
+        campus_id=campus_id or (user.campus_ids[0] if user.campus_ids else None),
+        key_values=[
+            ("المُصدر" if is_ar else "Prepared By", user.full_name_ar if is_ar else user.full_name_en),
+            ("رمز المدرسة" if is_ar else "Tenant Code", tenant.slug),
+            ("العملة الافتراضية" if is_ar else "Currency", tenant.currency_code),
+            ("القطاع" if is_ar else "Institution Sector", tenant.institution_sector),
+        ],
+        summary_cards=[
+            {"label": "نوع الوثيقة" if is_ar else "Document Type", "value": "OFFICIAL"},
+            {"label": "التحقق الرقمي" if is_ar else "QR Verification", "value": "SHA-256"},
+            {"label": "الختم والتوقيع" if is_ar else "Stamp & Sign", "value": "ACTIVE"},
+        ],
+        table_columns=(
+            ["البند", "الوصف", "الحالة"] if is_ar else ["Item", "Description", "Status"]
+        ),
+        table_rows=(
+            [
+                ["الهوية البصرية", "الشعار والألوان الرسمية للمؤسسة", "مفعّل"],
+                ["الختم والتوقيعات", "ختم المدرسة وتوقيع المدير والمحاسب", "مفعّل"],
+                ["رمز التحقق QR", "ربط مباشر بسجل التحقق المشفر", "مفعّل"],
+            ]
+            if is_ar
+            else [
+                ["Institutional Identity", "Active school logo, bilingual title & brand palette", "Active"],
+                ["Stamp & Signatures", "Official stamp, Principal & Accountant signature blocks", "Active"],
+                ["QR Verification", "Cryptographic SHA-256 record linked to /verify/{token}", "Active"],
+            ]
+        ),
+        include_signatures=True,
+        show_accountant_signature=True,
+        record_verification=True,
+        created_by=user.user_id,
+    )
+    return Response(
+        content=rendered.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{rendered.filename}"',
+            "X-Document-Verification-Token": rendered.verification_token or "",
+            "X-Document-SHA256": rendered.sha256_hash,
+        },
+    )
+
+
+@platform_branding_router.get("/api/v1/super-admin/platform-branding/sample-pdf")
+async def preview_platform_sample_pdf(
+    request: Request,
+    locale: str | None = Query(default=None, pattern="^(ar|en)$"),
+    actor: str = Depends(require_platform_super_admin),
+) -> Response:
+    """Renders a Platform-Branded PDF strictly using Control Plane branding (zero tenant bleed)."""
+    from app.modules.documents.pdf_engine import render_branded_pdf
+
+    eff_locale = locale or getattr(request.state, "locale", "ar")
+    is_ar = eff_locale == "ar"
+    rendered = await render_branded_pdf(
+        db=None,
+        tenant=None,
+        doc_type="PLATFORM_NOTICE",
+        title_en="Platform Official Statement Preview",
+        title_ar="معاينة الوثيقة الرسمية لمنصة سحابة التعليم المدرسي",
+        locale=eff_locale,
+        branding_scope="platform",
+        issued_to=actor,
+        document_no="PLATFORM-SAMPLE-001",
+        key_values=[
+            ("النطاق" if is_ar else "Scope", "Platform Control Plane"),
+            ("المشرف" if is_ar else "Operator", actor),
+        ],
+        include_signatures=True,
+        show_accountant_signature=True,
+        record_verification=True,
+    )
+    return Response(
+        content=rendered.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{rendered.filename}"',
+            "X-Branding-Scope": "platform",
+            "X-Document-SHA256": rendered.sha256_hash,
+        },
+    )
 
 
 # ------------------------------------------------------------------
