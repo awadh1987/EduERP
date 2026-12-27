@@ -31,7 +31,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.sector_rules import resolve_invoice_funding_source
+from app.core.sector_rules import (
+    get_sector_institution_policy,
+    resolve_invoice_funding_source,
+)
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
@@ -2469,6 +2472,28 @@ async def apply_late_fees_to_overdue_installments(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     assert_campus_access(current_user, payload.campus_id)
+
+    # Respect 2D Sector Policy & institution_workspace_settings.allow_late_fees
+    policy = get_sector_institution_policy(tenant.institution_type, tenant.institution_sector)
+    allow_late = policy.allow_commercial_late_fees
+    has_ws = (
+        await db.execute(text("SELECT to_regclass('public.institution_workspace_settings') IS NOT NULL"))
+    ).scalar_one()
+    if has_ws:
+        ws_allow = (
+            await db.execute(text("SELECT allow_late_fees FROM institution_workspace_settings LIMIT 1"))
+        ).scalar_one_or_none()
+        if ws_allow is not None:
+            allow_late = bool(ws_allow)
+    if not allow_late:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "[LATE_FEES_DISABLED_BY_POLICY] Commercial late-fee accrual is disabled for this "
+                "institution/sector policy. Enable 'allow_late_fees' in Institution Workspace Settings to override."
+            ),
+        )
+
     as_of = payload.as_of_date or date.today()
     cutoff = as_of - timedelta(days=payload.grace_days)
     base_currency = (tenant.currency_code or "USD").upper()

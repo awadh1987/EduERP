@@ -225,9 +225,20 @@ export default function SchoolSelfRegistrationWizard() {
 
   useEffect(() => {
     let active = true;
-    const urlPlan =
-      typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("plan") : null;
-    if (urlPlan) setPlanCode(urlPlan.toUpperCase());
+    if (typeof window !== "undefined") {
+      const qs = new URLSearchParams(window.location.search);
+      const urlPlan = qs.get("plan");
+      if (urlPlan) setPlanCode(urlPlan.toUpperCase());
+      const urlSlug = qs.get("slug");
+      if (urlSlug) {
+        const cleaned = urlSlug
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-]/g, "")
+          .slice(0, 63);
+        if (cleaned) setSlug(cleaned);
+      }
+    }
 
     fetchPublicOnboardingCatalogApi(locale)
       .then((catalog) => {

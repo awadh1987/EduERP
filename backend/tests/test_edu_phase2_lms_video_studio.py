@@ -335,6 +335,7 @@ class TestEduPhase2LmsLiveVideoStudioIntegration(unittest.TestCase):
                     "0025_edu_phase3_exams_ai_proctoring_gradebook",
                     "0026_edu_phase4_library_and_textbooks_inventory",
                     "0027_sector_institution_workspace_settings",
+                    "0028_phase_s2_nursery_care_and_group_ops",
                 },
             )
             trig_count = int(

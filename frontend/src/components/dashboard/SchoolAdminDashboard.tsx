@@ -4,7 +4,16 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch, type SchoolLandingData } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
-import { getInstitutionTerms } from "@/lib/institutionTerms";
+import {
+  getInstitutionTerms,
+  getSectorInstitutionPolicyClient,
+  SECTOR_CATALOG,
+  type CanonicalSectorType,
+  type SectorInstitutionPolicy,
+} from "@/lib/institutionTerms";
+import AppropriationsGrantsPanel from "@/components/dashboard/AppropriationsGrantsPanel";
+import NurseryCareLogPanel from "@/components/dashboard/NurseryCareLogPanel";
+import GroupExecutiveOverviewPanel from "@/components/dashboard/GroupExecutiveOverviewPanel";
 import {
   NextBulkImportExportModal,
   NextPersistentTopbar,
@@ -54,11 +63,13 @@ import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
 import type { NextSubscriptionStatus } from "@/lib/phaseE10CommercialApi";
 
 type ModuleId =
+  | "group_executive"
   | "admissions"
   | "students"
   | "academic_grades"
   | "subjects_studio"
   | "attendance"
+  | "nursery_care"
   | "timetable"
   | "gradebook"
   | "curricula"
@@ -96,20 +107,23 @@ const MODULE_NAV: Array<{
   group: "academic" | "finance_ops" | "platform";
   label_en: string;
   label_ar: string;
+  moduleKey?: string;
 }> = [
+  { id: "group_executive", group: "academic", label_en: "Group HQ Cross-Campus Overview", label_ar: "النظرة التنفيذية الموحدة للفروع", moduleKey: "group_consolidation" },
   { id: "admissions", group: "academic", label_en: "Admissions & Registration", label_ar: "القبول والتسجيل" },
   { id: "students", group: "academic", label_en: "Student Affairs", label_ar: "شؤون الطلاب" },
   { id: "academic_grades", group: "academic", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
   { id: "subjects_studio", group: "academic", label_en: "Subjects Studio", label_ar: "استوديو المواد الدراسية" },
   { id: "attendance", group: "academic", label_en: "Attendance", label_ar: "الحضور والغياب" },
+  { id: "nursery_care", group: "academic", label_en: "Daily Care & Pickup Log", label_ar: "سجل الرعاية اليومي والاستلام", moduleKey: "nursery_care_log" },
   { id: "timetable", group: "academic", label_en: "Timetable", label_ar: "الجدول الدراسي" },
   { id: "gradebook", group: "academic", label_en: "Gradebook", label_ar: "سجل الدرجات" },
   { id: "curricula", group: "academic", label_en: "Curriculum Studio", label_ar: "استوديو المناهج العلمية" },
-  { id: "remote_exams", group: "academic", label_en: "Online Exams & Proctoring", label_ar: "الاختبارات عن بُعد والمراقبة" },
-  { id: "online_learning", group: "academic", label_en: "LMS Course Studio", label_ar: "استوديو المقررات (LMS)" },
-  { id: "live_classrooms", group: "academic", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة" },
-  { id: "video_studio", group: "academic", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط" },
-  { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني" },
+  { id: "remote_exams", group: "academic", label_en: "Online Exams & Proctoring", label_ar: "الاختبارات عن بُعد والمراقبة", moduleKey: "remote_exams" },
+  { id: "online_learning", group: "academic", label_en: "LMS Course Studio", label_ar: "استوديو المقررات (LMS)", moduleKey: "lms" },
+  { id: "live_classrooms", group: "academic", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة", moduleKey: "lms" },
+  { id: "video_studio", group: "academic", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط", moduleKey: "lms" },
+  { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني", moduleKey: "lms" },
   { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
   { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
   { id: "finance_gl", group: "finance_ops", label_en: "General Ledger & Reports", label_ar: "المحاسبة العامة والتقارير" },
@@ -120,11 +134,11 @@ const MODULE_NAV: Array<{
   { id: "budget_vs_actual", group: "finance_ops", label_en: "Budget vs. Actual", label_ar: "الميزانية مقابل الفعلي" },
   { id: "shareholders_equity", group: "finance_ops", label_en: "Partners & Equity", label_ar: "الشركاء وحقوق الملكية" },
   { id: "hr_payroll", group: "finance_ops", label_en: "HR & Payroll", label_ar: "الموارد والرواتب" },
-  { id: "transport", group: "finance_ops", label_en: "School Transport", label_ar: "النقل المدرسي" },
-  { id: "library_inventory", group: "finance_ops", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية" },
-  { id: "inventory_textbooks", group: "finance_ops", label_en: "Inventory & Textbooks Studio", label_ar: "استوديو المخزون والكتب المدرسية" },
+  { id: "transport", group: "finance_ops", label_en: "School Transport", label_ar: "النقل المدرسي", moduleKey: "transport" },
+  { id: "library_inventory", group: "finance_ops", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية", moduleKey: "library" },
+  { id: "inventory_textbooks", group: "finance_ops", label_en: "Inventory & Textbooks Studio", label_ar: "استوديو المخزون والكتب المدرسية", moduleKey: "textbook_kits" },
   { id: "health_counseling", group: "finance_ops", label_en: "Clinic & Counseling", label_ar: "العيادة والإرشاد" },
-  { id: "canteen_wallet", group: "finance_ops", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف" },
+  { id: "canteen_wallet", group: "finance_ops", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف", moduleKey: "canteen_wallet" },
   { id: "campus_life_hub", group: "finance_ops", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
   { id: "institution_policy", group: "platform", label_en: "Institution, Sector & Modules", label_ar: "إعدادات المنشأة والقطاع والوحدات" },
   { id: "billing_infra", group: "platform", label_en: "Billing & Infrastructure", label_ar: "الفوترة والبنية التحتية" },
@@ -159,12 +173,24 @@ export default function SchoolAdminDashboard({
   const [activeCampusId, setActiveCampusId] = useState("");
   const [activeYearId, setActiveYearId] = useState("");
   const [institutionType, setInstitutionType] = useState<string>(brand.institution_type || "K12_SCHOOL");
+  const [sectorType, setSectorType] = useState<CanonicalSectorType>("PRIVATE");
+  const [tenantCurrency, setTenantCurrency] = useState<string>("USD");
+  const [tenantPolicy, setTenantPolicy] = useState<SectorInstitutionPolicy>(() =>
+    getSectorInstitutionPolicyClient(brand.institution_type || "K12_SCHOOL", "PRIVATE"),
+  );
+  const [enabledModules, setEnabledModules] = useState<Record<string, boolean>>(() =>
+    getSectorInstitutionPolicyClient(brand.institution_type || "K12_SCHOOL", "PRIVATE").default_enabled_modules,
+  );
   const [billingStatus, setBillingStatus] = useState<NextSubscriptionStatus>("ACTIVE");
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
 
   const termsAr = useMemo(() => getInstitutionTerms(institutionType, "ar"), [institutionType]);
   const termsEn = useMemo(() => getInstitutionTerms(institutionType, "en"), [institutionType]);
   const terms = isAr ? termsAr : termsEn;
+  const sectorMeta = useMemo(
+    () => SECTOR_CATALOG.find((s) => s.code === sectorType) || SECTOR_CATALOG[0],
+    [sectorType],
+  );
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -297,6 +323,33 @@ export default function SchoolAdminDashboard({
     }
   }, [locale]);
 
+  const loadBootstrapPolicy = useCallback(async () => {
+    try {
+      const res = await clientApiFetch<{
+        institution_type?: string;
+        sector_type?: CanonicalSectorType;
+        institution_sector?: CanonicalSectorType;
+        currency_code?: string;
+        policy?: SectorInstitutionPolicy;
+        enabled_modules?: Record<string, boolean>;
+      }>("/api/v1/tenant/bootstrap", { locale });
+      const inst = res?.institution_type || brand.institution_type || "K12_SCHOOL";
+      const sec = (res?.sector_type || res?.institution_sector || "PRIVATE") as CanonicalSectorType;
+      setInstitutionType(inst);
+      setSectorType(sec);
+      if (res?.currency_code) setTenantCurrency(res.currency_code);
+      const fallbackPolicy = getSectorInstitutionPolicyClient(inst, sec);
+      setTenantPolicy(res?.policy ? { ...fallbackPolicy, ...res.policy } : fallbackPolicy);
+      if (res?.enabled_modules && typeof res.enabled_modules === "object") {
+        setEnabledModules(res.enabled_modules);
+      } else if (res?.policy?.default_enabled_modules) {
+        setEnabledModules(res.policy.default_enabled_modules);
+      }
+    } catch {
+      // keep defaults
+    }
+  }, [locale, brand.institution_type]);
+
   useEffect(() => {
     refreshApprovalsCount();
     clientApiFetch<{ entitlements?: { status?: NextSubscriptionStatus } }>("/api/v1/billing/subscription", { locale })
@@ -304,12 +357,8 @@ export default function SchoolAdminDashboard({
         if (res?.entitlements?.status) setBillingStatus(res.entitlements.status);
       })
       .catch(() => {});
-    clientApiFetch<{ institution_type?: string }>("/api/v1/tenant/bootstrap", { locale })
-      .then((res) => {
-        if (res?.institution_type) setInstitutionType(res.institution_type);
-      })
-      .catch(() => {});
-  }, [locale, refreshApprovalsCount]);
+    void loadBootstrapPolicy();
+  }, [locale, refreshApprovalsCount, loadBootstrapPolicy]);
 
   const loadActiveModuleData = useCallback(async () => {
     setErrorMsg(null);
@@ -332,15 +381,17 @@ export default function SchoolAdminDashboard({
         setErrorMsg(err instanceof Error ? err.message : "Failed to load budget vs. actual report.");
       }
     } else if (activeModule === "shareholders_equity") {
-      try {
-        const res = await clientApiFetch<{
-          shareholders?: Array<Record<string, unknown>>;
-          custodian_clearing?: Array<Record<string, unknown>>;
-        }>("/api/v1/finance/equity", { locale });
-        setShareholders(Array.isArray(res.shareholders) ? res.shareholders : []);
-        setCustodians(Array.isArray(res.custodian_clearing) ? res.custodian_clearing : []);
-      } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to load equity ledger.");
+      if (tenantPolicy.equity_module_mode === "SHAREHOLDERS_EQUITY") {
+        try {
+          const res = await clientApiFetch<{
+            shareholders?: Array<Record<string, unknown>>;
+            custodian_clearing?: Array<Record<string, unknown>>;
+          }>("/api/v1/finance/equity", { locale });
+          setShareholders(Array.isArray(res.shareholders) ? res.shareholders : []);
+          setCustodians(Array.isArray(res.custodian_clearing) ? res.custodian_clearing : []);
+        } catch (err: unknown) {
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load equity ledger.");
+        }
       }
     } else if (activeModule === "branding") {
       clientApiFetch<Record<string, unknown>>("/api/v1/branding/document-settings", { locale })
@@ -844,27 +895,86 @@ export default function SchoolAdminDashboard({
     return templates.filter((t) => !q || JSON.stringify(t).toLowerCase().includes(q));
   }, [templates, tplSearch]);
 
+  const visibleModuleNav = useMemo(() => {
+    return MODULE_NAV.filter((m) => {
+      // Always keep Institution, Sector & Modules settings accessible so Tenant Admins can re-enable modules
+      if (m.id === "institution_policy") return true;
+      if (m.id === "shareholders_equity") {
+        const eqMode = tenantPolicy.equity_module_mode;
+        if (eqMode === "GOVERNMENT_APPROPRIATIONS") {
+          return enabledModules.government_appropriations !== false;
+        }
+        if (eqMode === "ENDOWMENTS_AND_DONORS") {
+          return enabledModules.donor_funds !== false;
+        }
+        return enabledModules.shareholders_equity !== false;
+      }
+      if (m.moduleKey) {
+        // Specialized opt-in modules default false unless explicitly enabled
+        if (m.moduleKey === "nursery_care_log" || m.moduleKey === "group_consolidation") {
+          return enabledModules[m.moduleKey] === true;
+        }
+        return enabledModules[m.moduleKey] !== false;
+      }
+      return true;
+    });
+  }, [enabledModules, tenantPolicy.equity_module_mode]);
+
   const navLabelFor = useCallback(
     (m: (typeof MODULE_NAV)[number], lang: "ar" | "en") => {
       if (m.id === "academic_grades") {
         return lang === "ar" ? termsAr.academicUnits : termsEn.academicUnits;
       }
+      if (m.id === "shareholders_equity") {
+        if (tenantPolicy.equity_module_mode === "GOVERNMENT_APPROPRIATIONS") {
+          return lang === "ar" ? "الاعتمادات والمخصصات الحكومية" : "Government Appropriations";
+        }
+        if (tenantPolicy.equity_module_mode === "ENDOWMENTS_AND_DONORS") {
+          return lang === "ar" ? "الأوقاف والمنح وكفالة الطلاب" : "Endowments & Donor Grants";
+        }
+      }
+      if (m.id === "finance") {
+        if (tenantPolicy.tuition_billing_mode === "STATUTORY_AND_SUBSIDY") {
+          return lang === "ar" ? "الرسوم النظامية والمنح" : "Statutory Fees & Subsidies";
+        }
+        if (tenantPolicy.tuition_billing_mode === "COHORT_PER_COURSE") {
+          return lang === "ar" ? "رسوم الدورات والبرامج" : "Course & Cohort Fees";
+        }
+        if (tenantPolicy.tuition_billing_mode === "MONTHLY_SUBSCRIPTION") {
+          return lang === "ar" ? "الاشتراكات الشهرية والإيصالات" : "Monthly Subscriptions & Receipts";
+        }
+        if (tenantPolicy.tuition_billing_mode === "CREDIT_HOUR_AND_PROGRAM") {
+          return lang === "ar" ? "الرسوم الجامعية والساعات" : "Tuition & Credit-Hour Fees";
+        }
+      }
+      if (m.id === "gradebook" && (enabledModules.credit_hour_registration || institutionType === "COLLEGE_UNIVERSITY")) {
+        return lang === "ar" ? "سجل الدرجات والساعات المعتمدة" : "Gradebook & Credit Transcripts";
+      }
       return lang === "ar" ? m.label_ar : m.label_en;
     },
-    [termsAr.academicUnits, termsEn.academicUnits],
+    [
+      termsAr.academicUnits,
+      termsEn.academicUnits,
+      tenantPolicy.equity_module_mode,
+      tenantPolicy.tuition_billing_mode,
+      enabledModules.credit_hour_registration,
+      institutionType,
+    ],
   );
 
-  const currentNav = MODULE_NAV.find((m) => m.id === activeModule) || MODULE_NAV[0];
+  const currentNav = visibleModuleNav.find((m) => m.id === activeModule) || visibleModuleNav[0] || MODULE_NAV[0];
   const sidebarContent = (
     <div className="flex h-full flex-col overflow-y-auto bg-white p-4 dark:bg-slate-900">
       <div className="mb-4 border-b pb-3 dark:border-white/10">
         <div className="text-sm font-bold" style={{ color: "var(--brand-primary)" }}>
           {isAr ? brand.brand_name_ar : brand.brand_name_en}
         </div>
-        <div className="mt-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-          {terms.entityTypeLabel}
+        <div className="mt-1.5 inline-flex flex-wrap items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/60 dark:text-indigo-200">
+          <span>{terms.entityTypeLabel}</span>
+          <span>•</span>
+          <span>{isAr ? sectorMeta.short_ar : sectorMeta.short_en}</span>
         </div>
-        <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
+        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-500">
           <Link href="/" target="_blank" className="hover:underline">
             {terms.publicSiteLabel} ↗
           </Link>
@@ -875,43 +985,53 @@ export default function SchoolAdminDashboard({
         </div>
       </div>
 
-      {(["academic", "finance_ops", "platform"] as const).map((grp) => (
-        <div key={grp} className="mb-4">
-          <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            {grp === "academic"
-              ? isAr ? "الشؤون الأكاديمية" : "Academic"
-              : grp === "finance_ops"
-                ? isAr ? "المالية والعمليات" : "Finance & Operations"
-                : isAr ? "المنصة والإعدادات" : "Platform & Site"}
+      {(["academic", "finance_ops", "platform"] as const).map((grp) => {
+        const grpItems = visibleModuleNav.filter((m) => m.group === grp);
+        if (grpItems.length === 0) return null;
+        return (
+          <div key={grp} className="mb-4">
+            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              {grp === "academic"
+                ? isAr
+                  ? `الشؤون الأكاديمية — ${terms.academicUnits}`
+                  : `Academic · ${terms.academicUnits}`
+                : grp === "finance_ops"
+                  ? isAr
+                    ? "المالية والعمليات"
+                    : "Finance & Operations"
+                  : isAr
+                    ? "المنصة والإعدادات"
+                    : "Platform & Site"}
+            </div>
+            <div className="space-y-0.5">
+              {grpItems.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveModule(m.id);
+                    setNotice(null);
+                    setErrorMsg(null);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition ${
+                    activeModule === m.id
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <span>{navLabelFor(m, locale)}</span>
+                  {m.id === "approvals" && pendingApprovalsCount > 0 && (
+                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      {pendingApprovalsCount}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="space-y-0.5">
-            {MODULE_NAV.filter((m) => m.group === grp).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  setActiveModule(m.id);
-                  setNotice(null);
-                  setErrorMsg(null);
-                  setMobileMenuOpen(false);
-                }}
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition ${
-                  activeModule === m.id
-                    ? "bg-indigo-600 text-white"
-                    : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                }`}
-              >
-                <span>{navLabelFor(m, locale)}</span>
-                {m.id === "approvals" && pendingApprovalsCount > 0 && (
-                  <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                    {pendingApprovalsCount}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -944,9 +1064,9 @@ export default function SchoolAdminDashboard({
           onYearChange={setActiveYearId}
           onToggleMobileMenu={() => setMobileMenuOpen((v) => !v)}
           onNavigateModule={(mod) => {
-            if (MODULE_NAV.some((m) => m.id === mod)) setActiveModule(mod as ModuleId);
+            if (visibleModuleNav.some((m) => m.id === mod)) setActiveModule(mod as ModuleId);
           }}
-          extraCommands={MODULE_NAV.map((m) => ({
+          extraCommands={visibleModuleNav.map((m) => ({
             id: m.id,
             labelEn: navLabelFor(m, "en"),
             labelAr: navLabelFor(m, "ar"),
@@ -970,7 +1090,15 @@ export default function SchoolAdminDashboard({
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 dark:border-white/10">
-            <h1 className="text-lg font-extrabold">{isAr ? currentNav.label_ar : currentNav.label_en}</h1>
+            <h1 className="text-lg font-extrabold">{navLabelFor(currentNav, locale)}</h1>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 shadow-2xs dark:border-white/10 dark:bg-slate-900 dark:text-slate-200">
+              <span className="h-2 w-2 rounded-full bg-indigo-500" />
+              <span>{terms.entityTypeLabel}</span>
+              <span className="text-slate-400">•</span>
+              <span className="text-indigo-700 dark:text-indigo-300">
+                {isAr ? sectorMeta.short_ar : sectorMeta.short_en}
+              </span>
+            </span>
           </div>
 
           {notice && (
@@ -1146,13 +1274,27 @@ export default function SchoolAdminDashboard({
             </div>
           )}
 
+          {/* 0. Multi-Campus Group HQ Cross-Campus Executive Overview */}
+          {activeModule === "group_executive" && (
+            <GroupExecutiveOverviewPanel academicYearId={activeYearId} />
+          )}
+
           {/* 2–12 & 16–21 Delegated Full-CRUD Panels */}
           {activeModule === "students" && <LiveStudentsPanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "academic_grades" && <LiveAcademicGradesPanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "subjects_studio" && <SubjectsStudioPanel />}
           {activeModule === "attendance" && <LiveAttendancePanel />}
+          {activeModule === "nursery_care" && <NurseryCareLogPanel campusId={activeCampusId} />}
           {activeModule === "timetable" && <LiveTimetablePanel campusId={activeCampusId} yearId={activeYearId} />}
-          {activeModule === "gradebook" && <GradebookStudioPanel campusId={activeCampusId} yearId={activeYearId} />}
+          {activeModule === "gradebook" && (
+            <GradebookStudioPanel
+              campusId={activeCampusId}
+              yearId={activeYearId}
+              showCreditHourTab={Boolean(
+                enabledModules.credit_hour_registration || institutionType === "COLLEGE_UNIVERSITY",
+              )}
+            />
+          )}
           {activeModule === "curricula" && <LiveCurriculaPanel />}
           {activeModule === "remote_exams" && <ExamsProctoringStudioPanel campusId={activeCampusId} />}
           {activeModule === "online_learning" && <LmsCourseStudioPanel campusId={activeCampusId} initialTab="catalog" />}
@@ -1167,7 +1309,11 @@ export default function SchoolAdminDashboard({
             <FinanceGeneralLedgerHub activeCampusId={activeCampusId} />
           )}
           {activeModule === "finance" && (
-            <FinanceTuitionHub activeCampusId={activeCampusId} activeYearId={activeYearId} />
+            <FinanceTuitionHub
+              activeCampusId={activeCampusId}
+              activeYearId={activeYearId}
+              policy={tenantPolicy}
+            />
           )}
           {activeModule === "finance_treasury" && (
             <FinanceTreasuryClosingHub activeCampusId={activeCampusId} activeYearId={activeYearId} />
@@ -1259,8 +1405,17 @@ export default function SchoolAdminDashboard({
             </div>
           )}
 
-          {/* 15. Shareholders & Equity CRUD */}
-          {activeModule === "shareholders_equity" && (
+          {/* 15. Adaptive Equity / Government Appropriations / Endowments & Donors */}
+          {activeModule === "shareholders_equity" &&
+            (tenantPolicy.equity_module_mode === "GOVERNMENT_APPROPRIATIONS" ||
+            tenantPolicy.equity_module_mode === "ENDOWMENTS_AND_DONORS" ? (
+              <AppropriationsGrantsPanel
+                mode={tenantPolicy.equity_module_mode}
+                budgetEnforcement={tenantPolicy.budget_enforcement}
+                activeCampusId={activeCampusId}
+                currencyCode={tenantCurrency}
+              />
+            ) : (
             <div className="space-y-4 text-xs">
               <CrudToolbar
                 isAr={isAr}
@@ -1345,7 +1500,7 @@ export default function SchoolAdminDashboard({
                 </div>
               </div>
             </div>
-          )}
+            ))}
 
           {activeModule === "hr_payroll" && <LiveHrPayrollPanel campusId={activeCampusId} />}
           {activeModule === "transport" && <LiveTransportPanel campusId={activeCampusId} />}
@@ -1573,9 +1728,14 @@ export default function SchoolAdminDashboard({
             </div>
           )}
 
-          {/* 24. Institution, Sector & Workspace Module Policy Control Panel (Phase S1) */}
+          {/* 24. Institution, Sector & Workspace Module Policy Control Panel (Phase S1/S2) */}
           {activeModule === "institution_policy" && (
-            <InstitutionPolicySettingsPanel />
+            <InstitutionPolicySettingsPanel
+              onPolicySaved={(nextMods) => {
+                setEnabledModules(nextMods);
+                void loadBootstrapPolicy();
+              }}
+            />
           )}
 
           {/* 24. Website CMS & Landing Motion Studio */}

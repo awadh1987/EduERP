@@ -377,7 +377,13 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
             # 1A. Verify migration 0027 head, audit triggers, workspace settings & sector CoA
             async with priv_sm() as db:
                 ver = (await db.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                self.assertEqual(ver, "0027_sector_institution_workspace_settings")
+                self.assertIn(
+                    ver,
+                    {
+                        "0027_sector_institution_workspace_settings",
+                        "0028_phase_s2_nursery_care_and_group_ops",
+                    },
+                )
                 trig_cnt = int(
                     (
                         await db.execute(

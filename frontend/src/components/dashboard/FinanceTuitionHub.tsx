@@ -4,6 +4,12 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
+  getInstitutionTerms,
+  POLICY_LABELS,
+  type SectorInstitutionPolicy,
+  type TuitionBillingMode,
+} from "@/lib/institutionTerms";
+import {
   BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -22,6 +28,7 @@ type FinanceTab =
 interface FinanceTuitionHubProps {
   activeCampusId?: string;
   activeYearId?: string;
+  policy?: SectorInstitutionPolicy | null;
 }
 
 interface CampusRow {
@@ -271,12 +278,56 @@ function statusBadgeClass(status: string): string {
 export default function FinanceTuitionHub({
   activeCampusId,
   activeYearId,
+  policy: policyProp,
 }: FinanceTuitionHubProps) {
   const { locale, isAr } = useLocale();
   const [tab, setTab] = useState<FinanceTab>("grade_pricing");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // Adaptive Sector × Institution policy state
+  const [bootstrapPolicy, setBootstrapPolicy] = useState<SectorInstitutionPolicy | null>(
+    policyProp || null,
+  );
+  useEffect(() => {
+    if (policyProp) {
+      setBootstrapPolicy(policyProp);
+      return;
+    }
+    clientApiFetch<{ policy?: SectorInstitutionPolicy }>("/api/v1/tenant/bootstrap", { locale })
+      .then((res) => {
+        if (res?.policy) setBootstrapPolicy(res.policy);
+      })
+      .catch(() => {});
+  }, [policyProp, locale]);
+
+  const billingMode: TuitionBillingMode =
+    bootstrapPolicy?.tuition_billing_mode || "COMMERCIAL_INSTALLMENTS";
+  const allowCommercialLateFees =
+    bootstrapPolicy?.allow_commercial_late_fees ?? true;
+  const instTerms = useMemo(
+    () => getInstitutionTerms(bootstrapPolicy?.institution_type || "K12_SCHOOL", locale),
+    [bootstrapPolicy?.institution_type, locale],
+  );
+
+  // University Per-Credit-Hour Calculator Helper state
+  const [creditCalc, setCreditCalc] = useState({
+    creditHours: 15,
+    ratePerCredit: 75,
+    labAndRegFees: 120,
+    programNameEn: "Semester Credit-Hour Tuition",
+    programNameAr: "رسوم الساعات المعتمدة للفصل الدراسي",
+  });
+  const creditCalcTotal = useMemo(
+    () =>
+      Math.max(
+        0,
+        Number(creditCalc.creditHours || 0) * Number(creditCalc.ratePerCredit || 0) +
+          Number(creditCalc.labAndRegFees || 0),
+      ),
+    [creditCalc.creditHours, creditCalc.ratePerCredit, creditCalc.labAndRegFees],
+  );
 
   // Reference context
   const [campuses, setCampuses] = useState<CampusRow[]>([]);
@@ -997,9 +1048,49 @@ export default function FinanceTuitionHub({
   }
 
   const tabs: Array<{ id: FinanceTab; ar: string; en: string }> = [
-    { id: "grade_pricing", ar: "تسعير المراحل والصفوف", en: "Per-Grade Pricing" },
-    { id: "installment_plans", ar: "خطط الأقساط", en: "Installment Plans" },
-    { id: "student_tuition", ar: "رسوم وأقساط الطلاب", en: "Student Tuition & Schedules" },
+    {
+      id: "grade_pricing",
+      ar:
+        billingMode === "CREDIT_HOUR_AND_PROGRAM"
+          ? "تسعير البرامج والساعات المعتمدة"
+          : billingMode === "STATUTORY_AND_SUBSIDY"
+            ? "الرسوم النظامية والمنح"
+            : billingMode === "COHORT_PER_COURSE"
+              ? "رسوم الدورات والبرامج"
+              : billingMode === "MONTHLY_SUBSCRIPTION"
+                ? "باقات الاشتراكات الشهرية"
+                : `تسعير ${instTerms.academicUnits}`,
+      en:
+        billingMode === "CREDIT_HOUR_AND_PROGRAM"
+          ? "Program & Credit-Hour Pricing"
+          : billingMode === "STATUTORY_AND_SUBSIDY"
+            ? "Statutory Fees & Subsidies"
+            : billingMode === "COHORT_PER_COURSE"
+              ? "Course & Cohort Fees"
+              : billingMode === "MONTHLY_SUBSCRIPTION"
+                ? "Monthly Subscriptions"
+                : "Per-Grade Pricing",
+    },
+    {
+      id: "installment_plans",
+      ar: billingMode === "MONTHLY_SUBSCRIPTION" ? "خطط الاشتراك الشهري" : "خطط الأقساط",
+      en: billingMode === "MONTHLY_SUBSCRIPTION" ? "Monthly Plans" : "Installment Plans",
+    },
+    {
+      id: "student_tuition",
+      ar:
+        billingMode === "COHORT_PER_COURSE"
+          ? "رسوم المتدربين والدفعات"
+          : billingMode === "STATUTORY_AND_SUBSIDY"
+            ? "الرسوم والمنح الطلابية"
+            : "رسوم وأقساط الطلاب",
+      en:
+        billingMode === "COHORT_PER_COURSE"
+          ? "Trainee Course Fees"
+          : billingMode === "STATUTORY_AND_SUBSIDY"
+            ? "Student Subsidies & Fees"
+            : "Student Tuition & Schedules",
+    },
     { id: "collections", ar: "التحصيل والإيصالات", en: "Collections, Credits & Refunds" },
     { id: "revenue_aging", ar: "الاعتراف بالإيرادات والأعمار", en: "IFRS 15 Revenue & AR Aging" },
   ];
@@ -1044,6 +1135,60 @@ export default function FinanceTuitionHub({
 
   return (
     <div className="space-y-4 text-xs">
+      {/* Adaptive Sector × Institution Billing Policy Banner */}
+      {billingMode !== "COMMERCIAL_INSTALLMENTS" && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+            billingMode === "STATUTORY_AND_SUBSIDY"
+              ? "border-sky-200 bg-sky-50/70 text-sky-950 dark:border-sky-500/30 dark:bg-sky-950/30 dark:text-sky-100"
+              : billingMode === "CREDIT_HOUR_AND_PROGRAM"
+                ? "border-indigo-200 bg-indigo-50/70 text-indigo-950 dark:border-indigo-500/30 dark:bg-indigo-950/30 dark:text-indigo-100"
+                : billingMode === "COHORT_PER_COURSE"
+                  ? "border-violet-200 bg-violet-50/70 text-violet-950 dark:border-violet-500/30 dark:bg-violet-950/30 dark:text-violet-100"
+                  : "border-teal-200 bg-teal-50/70 text-teal-950 dark:border-teal-500/30 dark:bg-teal-950/30 dark:text-teal-100"
+          }`}
+        >
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-slate-900/10 px-2.5 py-0.5 text-[10px] font-extrabold dark:bg-white/10">
+                {isAr
+                  ? POLICY_LABELS.tuition_billing_mode[billingMode].ar
+                  : POLICY_LABELS.tuition_billing_mode[billingMode].en}
+              </span>
+              {!allowCommercialLateFees && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                  {isAr
+                    ? "غرامات التأخير التجارية معطلة حسب سياسة القطاع"
+                    : "Commercial Late Fees Disabled by Sector Policy"}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-sm font-extrabold">
+              {billingMode === "STATUTORY_AND_SUBSIDY"
+                ? isAr
+                  ? "الرسوم النظامية والمنح / Statutory Fees & Subsidies"
+                  : "Statutory Fees & Subsidies"
+                : billingMode === "CREDIT_HOUR_AND_PROGRAM"
+                  ? isAr
+                    ? "تسعير البرامج والساعات المعتمدة الجامعية"
+                    : "University Credit-Hour & Program Tuition Engine"
+                  : billingMode === "COHORT_PER_COURSE"
+                    ? isAr
+                      ? "رسوم الدورات والبرامج / Course & Cohort Fees"
+                      : "Course & Cohort Fees"
+                    : isAr
+                      ? "الاشتراكات الشهرية / Monthly Subscriptions"
+                      : "Monthly Subscriptions"}
+            </div>
+          </div>
+          {billingMode === "MONTHLY_SUBSCRIPTION" && (
+            <span className="rounded-lg bg-teal-600 px-3 py-1 text-[11px] font-bold text-white">
+              {isAr ? "فوترة شهرية منتظمة للرعاية والروضة" : "Recurring Monthly Care Billing"}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Sub-navigation Tabs */}
       <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 dark:border-white/10 dark:bg-slate-900">
         {tabs.map((t) => (
@@ -1080,9 +1225,129 @@ export default function FinanceTuitionHub({
       {/* TAB 1: Per-Grade Pricing & Fee Structures */}
       {tab === "grade_pricing" && (
         <div className="space-y-4">
+          {/* University Per-Credit-Hour Calculator Helper */}
+          {billingMode === "CREDIT_HOUR_AND_PROGRAM" && (
+            <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-xs dark:border-indigo-500/30 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5 dark:border-white/10">
+                <div>
+                  <h3 className="text-sm font-extrabold text-indigo-900 dark:text-indigo-200">
+                    {isAr
+                      ? "حاسبة رسوم الساعات المعتمدة للفصل الدراسي (Per-Credit-Hour Calculator)"
+                      : "Per-Credit-Hour Semester Tuition Calculator"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isAr
+                      ? "احسب تكلفة الفصل الدراسي بناءً على عدد الساعات المعتمدة وسعر الساعة والرسوم الإضافية ثم أنشئ هيكل الرسوم مباشرة."
+                      : "Compute semester tuition from credit hours × per-credit rate + lab/registration fees and pre-fill a fee structure."}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-indigo-50 px-3.5 py-2 text-end dark:bg-indigo-950/60">
+                  <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                    {isAr ? "الإجمالي الفصلي المحسوب" : "Calculated Semester Total"}
+                  </div>
+                  <div className="font-mono text-base font-extrabold text-indigo-900 dark:text-white">
+                    {creditCalcTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-4">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {isAr ? "عدد الساعات المعتمدة" : "Credit Hours"}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={creditCalc.creditHours}
+                    onChange={(e) =>
+                      setCreditCalc((p) => ({ ...p, creditHours: Number(e.target.value) }))
+                    }
+                    className="w-full rounded-lg border px-3 py-1.5 font-mono dark:bg-slate-950"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {isAr ? "سعر الساعة المعتمدة" : "Rate / Credit Hour"}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={creditCalc.ratePerCredit}
+                    onChange={(e) =>
+                      setCreditCalc((p) => ({ ...p, ratePerCredit: Number(e.target.value) }))
+                    }
+                    className="w-full rounded-lg border px-3 py-1.5 font-mono dark:bg-slate-950"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {isAr ? "رسوم المختبرات والتسجيل" : "Lab & Program Fees"}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={creditCalc.labAndRegFees}
+                    onChange={(e) =>
+                      setCreditCalc((p) => ({ ...p, labAndRegFees: Number(e.target.value) }))
+                    }
+                    className="w-full rounded-lg border px-3 py-1.5 font-mono dark:bg-slate-950"
+                  />
+                </label>
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFee(null);
+                      setModalErr(null);
+                      setFeeForm({
+                        program_grade_id: grades[0]?.id || "",
+                        fee_category: "TUITION",
+                        name_en: `${creditCalc.programNameEn} (${creditCalc.creditHours} Cr × ${creditCalc.ratePerCredit})`,
+                        name_ar: `${creditCalc.programNameAr} (${creditCalc.creditHours} ساعة × ${creditCalc.ratePerCredit})`,
+                        amount: String(creditCalcTotal.toFixed(2)),
+                        currency_code: "USD",
+                        revenue_account_code: "4100",
+                        is_mandatory: true,
+                        is_deferred_revenue: true,
+                        recognition_months: 4,
+                      });
+                      setFeeModalOpen(true);
+                    }}
+                    className="w-full rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-700"
+                  >
+                    {isAr ? "+ اعتماد كرسم برنامج" : "+ Create Program Fee"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <CrudToolbar
             isAr={isAr}
-            title={isAr ? "تسعير المراحل والصفوف الدراسية" : "Per-Grade Pricing & Fee Structures"}
+            title={
+              billingMode === "STATUTORY_AND_SUBSIDY"
+                ? isAr
+                  ? "الرسوم النظامية والمنح الحكومية"
+                  : "Statutory Fees & Government Subsidies"
+                : billingMode === "COHORT_PER_COURSE"
+                  ? isAr
+                    ? "تسعير الدورات والبرامج التدريبية"
+                    : "Course & Cohort Fee Structures"
+                  : billingMode === "MONTHLY_SUBSCRIPTION"
+                    ? isAr
+                      ? "باقات الاشتراكات الشهرية للروضة والرعاية"
+                      : "Monthly Nursery Subscription Packages"
+                    : billingMode === "CREDIT_HOUR_AND_PROGRAM"
+                      ? isAr
+                        ? "هياكل رسوم الكليات والبرامج والساعات المعتمدة"
+                        : "Faculty, Program & Credit-Hour Fee Structures"
+                      : isAr
+                        ? "تسعير المراحل والصفوف الدراسية"
+                        : "Per-Grade Pricing & Fee Structures"
+            }
             subtitle={
               isAr
                 ? "تحديد مكونات الرسوم لكل صف مع ربط حساب الإيراد والإيراد المؤجل وفق IFRS 15"
@@ -1285,8 +1550,8 @@ export default function FinanceTuitionHub({
                 code: "",
                 name_en: "",
                 name_ar: "",
-                plan_type: "TERMLY",
-                parts_count: 3,
+                plan_type: billingMode === "MONTHLY_SUBSCRIPTION" ? "MONTHLY" : "TERMLY",
+                parts_count: billingMode === "MONTHLY_SUBSCRIPTION" ? 10 : 3,
                 late_fee_amount: "0",
                 late_fee_grace_days: 7,
                 is_default: false,
@@ -1700,16 +1965,29 @@ export default function FinanceTuitionHub({
                 >
                   {isAr ? "+ استرداد لطالب" : "+ Student Refund"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalErr(null);
-                    setLateFeeModalOpen(true);
-                  }}
-                  className="rounded-xl border px-3 py-2 text-xs font-semibold hover:bg-slate-50"
-                >
-                  {isAr ? "احتساب غرامات التأخير" : "Apply Late Fees"}
-                </button>
+                {allowCommercialLateFees ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalErr(null);
+                      setLateFeeModalOpen(true);
+                    }}
+                    className="rounded-xl border px-3 py-2 text-xs font-semibold hover:bg-slate-50"
+                  >
+                    {isAr ? "احتساب غرامات التأخير" : "Apply Late Fees"}
+                  </button>
+                ) : (
+                  <span
+                    title={
+                      isAr
+                        ? "معطل حسب سياسة القطاع — يمكن تفعيله من إعدادات المنشأة والقطاع"
+                        : "Disabled by sector policy — enable in Institution & Sector Settings"
+                    }
+                    className="inline-flex items-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-400 dark:border-white/10 dark:bg-slate-800/40"
+                  >
+                    {isAr ? "غرامات التأخير: معطلة" : "Late Fees: Disabled"}
+                  </span>
+                )}
               </>
             }
             onQuickPdfPack={() => void printTuitionPack("RECEIPTS", "merged_pdf")}
@@ -2228,23 +2506,33 @@ export default function FinanceTuitionHub({
             placeholder="اسم الخطة (عربي)"
             className="rounded-lg border px-3 py-2"
           />
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            value={planForm.late_fee_amount}
-            onChange={(e) => setPlanForm({ ...planForm, late_fee_amount: e.target.value })}
-            placeholder="Late Fee Amount"
-            className="rounded-lg border px-3 py-2 font-mono"
-          />
-          <input
-            type="number"
-            min={0}
-            value={planForm.late_fee_grace_days}
-            onChange={(e) => setPlanForm({ ...planForm, late_fee_grace_days: Number(e.target.value) })}
-            placeholder="Grace Days"
-            className="rounded-lg border px-3 py-2 font-mono"
-          />
+          {allowCommercialLateFees ? (
+            <>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={planForm.late_fee_amount}
+                onChange={(e) => setPlanForm({ ...planForm, late_fee_amount: e.target.value })}
+                placeholder="Late Fee Amount"
+                className="rounded-lg border px-3 py-2 font-mono"
+              />
+              <input
+                type="number"
+                min={0}
+                value={planForm.late_fee_grace_days}
+                onChange={(e) => setPlanForm({ ...planForm, late_fee_grace_days: Number(e.target.value) })}
+                placeholder="Grace Days"
+                className="rounded-lg border px-3 py-2 font-mono"
+              />
+            </>
+          ) : (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900 sm:col-span-2">
+              {isAr
+                ? "غرامات التأخير التجارية غير مفعلة لهذا القطاع (قيمة الغرامة 0)."
+                : "Commercial late fees are disabled under the active sector policy (late fee locked at 0)."}
+            </div>
+          )}
           {planForm.plan_type === "CUSTOM" && (
             <div className="space-y-2 sm:col-span-2">
               <div className="flex items-center justify-between font-bold">

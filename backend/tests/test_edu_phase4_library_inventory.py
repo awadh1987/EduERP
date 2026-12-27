@@ -453,6 +453,7 @@ class TestEduPhase4LibraryAndInventory(unittest.IsolatedAsyncioTestCase):
                     {
                         "0026_edu_phase4_library_and_textbooks_inventory",
                         "0027_sector_institution_workspace_settings",
+                        "0028_phase_s2_nursery_care_and_group_ops",
                     },
                 )
 

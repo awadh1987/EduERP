@@ -2577,6 +2577,41 @@ async def get_portal_overview(
                     }
                 )
 
+        nursery_care_logs: list[dict[str, Any]] = []
+        has_care_tbl = (
+            await db.execute(text("SELECT to_regclass('public.nursery_daily_care_logs') IS NOT NULL"))
+        ).scalar_one()
+        if has_care_tbl:
+            care_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT nc.id::text AS id, nc.log_date::text AS log_date,
+                               nc.meals_json, nc.nap_start_time::text AS nap_start_time,
+                               nc.nap_end_time::text AS nap_end_time, nc.nap_duration_minutes,
+                               nc.nap_notes, nc.mood, nc.activities_text,
+                               nc.pickup_authorized_person, nc.pickup_verified,
+                               nc.pickup_verified_at, nc.caregiver_notes,
+                               u.full_name_en AS logged_by_en, u.full_name_ar AS logged_by_ar,
+                               nc.created_at
+                        FROM nursery_daily_care_logs nc
+                        LEFT JOIN users u ON u.id = nc.logged_by
+                        WHERE nc.student_id = CAST(:sid AS uuid)
+                        ORDER BY nc.log_date DESC, nc.created_at DESC
+                        LIMIT 20
+                        """
+                    ),
+                    {"sid": sid},
+                )
+            ).mappings().all()
+            for cr in care_rows:
+                item = dict(cr)
+                if item.get("pickup_verified_at") is not None and hasattr(item["pickup_verified_at"], "isoformat"):
+                    item["pickup_verified_at"] = item["pickup_verified_at"].isoformat()
+                if item.get("created_at") is not None and hasattr(item["created_at"], "isoformat"):
+                    item["created_at"] = item["created_at"].isoformat()
+                nursery_care_logs.append(item)
+
         children.append(
             {
                 "id": sid,
@@ -2611,6 +2646,7 @@ async def get_portal_overview(
                 "health": dict(health) if health else None,
                 "timetable": timetable_rows,
                 "study_resources": study_resources,
+                "nursery_care_logs": nursery_care_logs,
             }
         )
 

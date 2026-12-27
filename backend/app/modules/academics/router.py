@@ -4943,3 +4943,803 @@ async def get_portal_student_weighted_gradebook(
         "overall_gpa": overall_gpa,
         "overall_letter": overall_letter,
     }
+
+
+# ------------------------------------------------------------------
+# Phase S2: University Credit-Hour Transcript Summary & Branded PDF
+# ------------------------------------------------------------------
+async def _assert_student_read_access(
+    db: AsyncSession,
+    current_user: AuthenticatedUser,
+    student_id: UUID,
+    *,
+    staff_permissions: tuple[str, ...] = ("academics.reports.read", "academics.gradebook.read", "sis.students.read"),
+) -> dict[str, Any]:
+    st_row = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, s.admission_no, s.full_name_en, s.full_name_ar,
+                       s.user_id::text AS user_id, s.status,
+                       se.campus_id::text AS campus_id,
+                       se.program_grade_id::text AS program_grade_id,
+                       se.section_id::text AS section_id,
+                       se.academic_year_id::text AS academic_year_id,
+                       pg.code AS program_code, pg.name_en AS program_en, pg.name_ar AS program_ar,
+                       pg.required_credit_hours::float AS required_credit_hours,
+                       sec.name_en AS section_en, sec.name_ar AS section_ar,
+                       c.name_en AS campus_en, c.name_ar AS campus_ar
+                FROM students s
+                LEFT JOIN student_enrollments se
+                  ON se.student_id = s.id AND se.enrollment_status IN ('ENROLLED', 'PROMOTED', 'GRADUATED')
+                LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
+                LEFT JOIN sections sec ON sec.id = se.section_id
+                LEFT JOIN campuses c ON c.id = se.campus_id
+                WHERE s.id = CAST(:sid AS uuid)
+                ORDER BY se.enrolled_at DESC NULLS LAST
+                LIMIT 1
+                """
+            ),
+            {"sid": str(student_id)},
+        )
+    ).mappings().first()
+    if not st_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    roles = {r.strip().upper() for r in (current_user.roles or [])}
+    is_staff_perm = any(has_permission(current_user.permissions, p) for p in staff_permissions)
+    if is_staff_perm:
+        if st_row["campus_id"]:
+            assert_campus_access(current_user, st_row["campus_id"])
+        return dict(st_row)
+
+    if "STUDENT" in roles and str(st_row["user_id"] or "") == str(current_user.user_id):
+        return dict(st_row)
+
+    if "PARENT" in roles:
+        linked = (
+            await db.execute(
+                text(
+                    """
+                    SELECT 1 FROM student_guardians sg
+                    JOIN guardians g ON g.id = sg.guardian_id
+                    WHERE g.user_id = CAST(:uid AS uuid) AND sg.student_id = CAST(:sid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"uid": current_user.user_id, "sid": str(student_id)},
+            )
+        ).scalar_one_or_none()
+        if linked:
+            return dict(st_row)
+
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access to this student record is forbidden.")
+
+
+async def _build_university_transcript_data(
+    db: AsyncSession,
+    *,
+    student: dict[str, Any],
+    academic_year_id: UUID | None = None,
+    include_unpublished: bool = True,
+) -> dict[str, Any]:
+    scale = await _load_active_grading_scale(db)
+    bands = list(scale.get("bands_json") or [])
+    sid = student["id"]
+
+    # 1. Pull weighted gradebook scores across courses
+    gb_cond = "gs.student_id = CAST(:sid AS uuid)"
+    params: dict[str, Any] = {"sid": sid}
+    if academic_year_id:
+        gb_cond += " AND ge.academic_year_id = CAST(:ay AS uuid)"
+        params["ay"] = str(academic_year_id)
+    if not include_unpublished:
+        gb_cond += " AND ge.is_published = TRUE"
+
+    gb_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT sc.id::text AS subject_id, sc.code AS course_code,
+                       sc.name_en AS course_name_en, sc.name_ar AS course_name_ar,
+                       COALESCE(sc.credit_hours, 3.0)::float AS credit_hours,
+                       COALESCE(sc.pass_mark, 60.0)::float AS pass_mark,
+                       ay.code AS year_code, ay.name_en AS year_en, ay.name_ar AS year_ar,
+                       gc.id::text AS category_id, gc.weight_pct::float AS weight_pct,
+                       ge.max_score::float AS max_score,
+                       gs.raw_score::float AS raw_score, gs.excused
+                FROM gradebook_scores gs
+                JOIN gradebook_entries ge ON ge.id = gs.entry_id
+                JOIN gradebook_categories gc ON gc.id = ge.category_id
+                JOIN subjects_courses sc ON sc.id = ge.subject_id
+                LEFT JOIN academic_years ay ON ay.id = ge.academic_year_id
+                WHERE {gb_cond}
+                ORDER BY ay.start_date ASC NULLS LAST, sc.code ASC
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    courses_map: dict[str, dict[str, Any]] = {}
+    for r in gb_rows:
+        key = f"{r['year_code'] or 'CUR'}::{r['subject_id']}"
+        c = courses_map.setdefault(
+            key,
+            {
+                "subject_id": r["subject_id"],
+                "course_code": r["course_code"],
+                "course_name_en": r["course_name_en"],
+                "course_name_ar": r["course_name_ar"],
+                "credit_hours": float(r["credit_hours"] or 3.0),
+                "pass_mark": float(r["pass_mark"] or 60.0),
+                "year_code": r["year_code"] or "",
+                "year_en": r["year_en"] or "",
+                "year_ar": r["year_ar"] or "",
+                "cats": {},
+            },
+        )
+        cat = c["cats"].setdefault(
+            r["category_id"],
+            {"weight": float(r["weight_pct"]), "raw": 0.0, "max": 0.0},
+        )
+        if not r["excused"] and r["raw_score"] is not None:
+            cat["raw"] += float(r["raw_score"])
+            cat["max"] += float(r["max_score"])
+
+    # 2. Fallback / supplement with legacy exam_results for courses not already graded in gradebook
+    ex_cond = "er.student_id = CAST(:sid AS uuid)"
+    ex_params: dict[str, Any] = {"sid": sid}
+    if academic_year_id:
+        ex_cond += " AND at.academic_year_id = CAST(:ay AS uuid)"
+        ex_params["ay"] = str(academic_year_id)
+
+    ex_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT sc.id::text AS subject_id, sc.code AS course_code,
+                       sc.name_en AS course_name_en, sc.name_ar AS course_name_ar,
+                       COALESCE(sc.credit_hours, 3.0)::float AS credit_hours,
+                       COALESCE(sc.pass_mark, 60.0)::float AS pass_mark,
+                       ay.code AS year_code, ay.name_en AS year_en, ay.name_ar AS year_ar,
+                       SUM(COALESCE(er.marks_obtained, 0))::float AS sum_raw,
+                       SUM(COALESCE(e.max_marks, 100))::float AS sum_max
+                FROM exam_results er
+                JOIN exams e ON e.id = er.exam_id
+                JOIN subjects_courses sc ON sc.id = e.subject_id
+                LEFT JOIN academic_terms at ON at.id = e.academic_term_id
+                LEFT JOIN academic_years ay ON ay.id = at.academic_year_id
+                WHERE {ex_cond}
+                GROUP BY sc.id, sc.code, sc.name_en, sc.name_ar, sc.credit_hours, sc.pass_mark,
+                         ay.code, ay.name_en, ay.name_ar
+                ORDER BY ay.code ASC NULLS LAST, sc.code ASC
+                """
+            ),
+            ex_params,
+        )
+    ).mappings().all()
+
+    for r in ex_rows:
+        key = f"{r['year_code'] or 'CUR'}::{r['subject_id']}"
+        if key in courses_map:
+            continue
+        courses_map[key] = {
+            "subject_id": r["subject_id"],
+            "course_code": r["course_code"],
+            "course_name_en": r["course_name_en"],
+            "course_name_ar": r["course_name_ar"],
+            "credit_hours": float(r["credit_hours"] or 3.0),
+            "pass_mark": float(r["pass_mark"] or 60.0),
+            "year_code": r["year_code"] or "",
+            "year_en": r["year_en"] or "",
+            "year_ar": r["year_ar"] or "",
+            "cats": {"exam": {"weight": 100.0, "raw": float(r["sum_raw"] or 0.0), "max": float(r["sum_max"] or 0.0)}},
+        }
+
+    # 3. Include currently enrolled program subjects with 0 scores (in-progress registered credits)
+    prog_id = student.get("program_grade_id")
+    if prog_id:
+        prog_subjs = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS subject_id, code AS course_code,
+                           name_en AS course_name_en, name_ar AS course_name_ar,
+                           COALESCE(credit_hours, 3.0)::float AS credit_hours,
+                           COALESCE(pass_mark, 60.0)::float AS pass_mark
+                    FROM subjects_courses
+                    WHERE program_grade_id = CAST(:pid AS uuid)
+                    ORDER BY code ASC
+                    """
+                ),
+                {"pid": prog_id},
+            )
+        ).mappings().all()
+        existing_sids = {v["subject_id"] for v in courses_map.values()}
+        for ps in prog_subjs:
+            if ps["subject_id"] in existing_sids:
+                continue
+            courses_map[f"REG::{ps['subject_id']}"] = {
+                "subject_id": ps["subject_id"],
+                "course_code": ps["course_code"],
+                "course_name_en": ps["course_name_en"],
+                "course_name_ar": ps["course_name_ar"],
+                "credit_hours": float(ps["credit_hours"] or 3.0),
+                "pass_mark": float(ps["pass_mark"] or 60.0),
+                "year_code": "",
+                "year_en": "In Progress",
+                "year_ar": "مسجل حالياً",
+                "cats": {},
+            }
+
+    courses_out: list[dict[str, Any]] = []
+    enrolled_credits = 0.0
+    graded_credits = 0.0
+    earned_credits = 0.0
+    total_quality_points = 0.0
+
+    for c in courses_map.values():
+        w_num = 0.0
+        act_w = 0.0
+        for cat in c["cats"].values():
+            if cat["max"] > 0:
+                pct = (cat["raw"] / cat["max"]) * 100.0
+                w_num += pct * cat["weight"]
+                act_w += cat["weight"]
+        cred = round(float(c["credit_hours"]), 2)
+        enrolled_credits += cred
+
+        if act_w > 0:
+            pct = round(w_num / act_w, 2)
+            letter, gpa = resolve_grade_from_scale(pct, bands)
+            qp = round(gpa * cred, 2)
+            passed = pct >= float(c["pass_mark"]) and gpa > 0.0
+            graded_credits += cred
+            total_quality_points += qp
+            if passed:
+                earned_credits += cred
+            status_str = "PASSED" if passed else "FAILED"
+        else:
+            pct = None
+            letter = "IP"
+            gpa = None
+            qp = 0.0
+            status_str = "IN_PROGRESS"
+
+        courses_out.append(
+            {
+                "subject_id": c["subject_id"],
+                "course_code": c["course_code"],
+                "course_name_en": c["course_name_en"],
+                "course_name_ar": c["course_name_ar"],
+                "credit_hours": cred,
+                "year_code": c["year_code"],
+                "year_en": c["year_en"],
+                "year_ar": c["year_ar"],
+                "percentage": pct,
+                "letter_grade": letter,
+                "gpa_points": gpa,
+                "quality_points": qp,
+                "status": status_str,
+            }
+        )
+
+    cum_gpa = round(total_quality_points / graded_credits, 2) if graded_credits > 0 else 0.0
+    if cum_gpa >= 3.5:
+        standing_en, standing_ar = "Dean's Honors List", "لوحة الشرف / امتياز"
+    elif cum_gpa >= 2.0 or graded_credits == 0:
+        standing_en, standing_ar = "Good Academic Standing", "وضع أكاديمي منتظم"
+    else:
+        standing_en, standing_ar = "Academic Probation", "إنذار أكاديمي"
+
+    return {
+        "student": {
+            "id": student["id"],
+            "admission_no": student["admission_no"],
+            "full_name_en": student["full_name_en"],
+            "full_name_ar": student["full_name_ar"],
+            "campus_id": student["campus_id"],
+            "campus_en": student["campus_en"],
+            "campus_ar": student["campus_ar"],
+            "program_code": student["program_code"],
+            "program_en": student["program_en"],
+            "program_ar": student["program_ar"],
+            "section_en": student["section_en"],
+            "section_ar": student["section_ar"],
+            "required_credit_hours": student["required_credit_hours"] or 120.0,
+        },
+        "grading_scale": {"code": scale["code"], "name_en": scale["name_en"], "name_ar": scale["name_ar"]},
+        "enrolled_credit_hours": round(enrolled_credits, 2),
+        "graded_credit_hours": round(graded_credits, 2),
+        "earned_credit_hours": round(earned_credits, 2),
+        "total_quality_points": round(total_quality_points, 2),
+        "cumulative_gpa": cum_gpa,
+        "academic_standing_en": standing_en,
+        "academic_standing_ar": standing_ar,
+        "courses": courses_out,
+    }
+
+
+@academics_router.get("/students/{student_id}/transcript-summary")
+async def get_student_transcript_summary(
+    student_id: UUID,
+    academic_year_id: UUID | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Computes credit-hour registration summary and cumulative GPA for University/College transcripts."""
+    student = await _assert_student_read_access(db, current_user, student_id)
+    roles = {r.strip().upper() for r in (current_user.roles or [])}
+    is_staff = bool(roles - {"STUDENT", "PARENT"}) or "*" in set(current_user.permissions or [])
+    return await _build_university_transcript_data(
+        db,
+        student=student,
+        academic_year_id=academic_year_id,
+        include_unpublished=is_staff,
+    )
+
+
+@academics_router.get("/students/{student_id}/transcript-pdf")
+async def export_official_transcript_pdf(
+    student_id: UUID,
+    academic_year_id: UUID | None = Query(default=None),
+    lang: Literal["ar", "en"] = Query(default="ar"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    """Renders a Tenant-Branded Bilingual Official Academic Transcript PDF with QR verification."""
+    student = await _assert_student_read_access(db, current_user, student_id)
+    roles = {r.strip().upper() for r in (current_user.roles or [])}
+    is_staff = bool(roles - {"STUDENT", "PARENT"}) or "*" in set(current_user.permissions or [])
+    summary = await _build_university_transcript_data(
+        db,
+        student=student,
+        academic_year_id=academic_year_id,
+        include_unpublished=is_staff,
+    )
+
+    is_ar = lang == "ar"
+    st = summary["student"]
+    kv_pairs = [
+        ("اسم الطالب" if is_ar else "Student Name", (st["full_name_ar"] if is_ar else st["full_name_en"]) or "—"),
+        ("الرقم الجامعي / الأكاديمي" if is_ar else "University / Student ID", st["admission_no"] or "—"),
+        (
+            "الكلية / التخصص" if is_ar else "Faculty / Program",
+            (st["program_ar"] if is_ar else st["program_en"]) or "—",
+        ),
+        (
+            "الحرم الجامعي / الفرع" if is_ar else "Campus",
+            (st["campus_ar"] if is_ar else st["campus_en"]) or "—",
+        ),
+        (
+            "الوضع الأكاديمي" if is_ar else "Academic Standing",
+            summary["academic_standing_ar"] if is_ar else summary["academic_standing_en"],
+        ),
+        ("مقياس التقدير" if is_ar else "Grading Scale", summary["grading_scale"]["code"]),
+    ]
+
+    summary_cards = [
+        {
+            "label": "الساعات المسجلة" if is_ar else "Enrolled Credits",
+            "value": f"{summary['enrolled_credit_hours']:.1f}",
+        },
+        {
+            "label": "الساعات المكتسبة" if is_ar else "Earned Credits",
+            "value": f"{summary['earned_credit_hours']:.1f}",
+        },
+        {
+            "label": "المعدل التراكمي (CGPA)" if is_ar else "Cumulative GPA",
+            "value": f"{summary['cumulative_gpa']:.2f} / 4.00",
+        },
+        {
+            "label": "نقاط الجودة" if is_ar else "Quality Points",
+            "value": f"{summary['total_quality_points']:.2f}",
+        },
+    ]
+
+    cols = (
+        ["الرمز", "المقرر الدراسي", "الساعات", "النسبة %", "التقدير", "النقاط", "نقاط الجودة", "الحالة"]
+        if is_ar
+        else ["Code", "Course Title", "Credits", "Score %", "Grade", "GPA", "Quality Pts", "Status"]
+    )
+    rows = [
+        [
+            c["course_code"],
+            c["course_name_ar"] if is_ar else c["course_name_en"],
+            f"{c['credit_hours']:.1f}",
+            f"{c['percentage']:.1f}%" if c["percentage"] is not None else "—",
+            c["letter_grade"],
+            f"{c['gpa_points']:.2f}" if c["gpa_points"] is not None else "—",
+            f"{c['quality_points']:.2f}",
+            c["status"],
+        ]
+        for c in summary["courses"]
+    ]
+
+    rendered = await render_branded_pdf(
+        db=db,
+        tenant=tenant,
+        doc_type="OFFICIAL_TRANSCRIPT",
+        title_en="Official Academic Transcript",
+        title_ar="السجل الأكاديمي الرسمي وكشف الساعات المعتمدة",
+        subtitle_en="Credit-Hour Registration & Cumulative GPA Record",
+        subtitle_ar="سجل الساعات المعتمدة والمعدل التراكمي الرسمي",
+        locale=lang,
+        issued_to=(st["full_name_ar"] if is_ar else st["full_name_en"]),
+        document_no=f"TR-{st['admission_no']}",
+        entity_id=st["id"],
+        campus_id=st["campus_id"],
+        academic_year_id=str(academic_year_id) if academic_year_id else student.get("academic_year_id"),
+        section_id=student.get("section_id"),
+        key_values=kv_pairs,
+        summary_cards=summary_cards,
+        table_columns=cols,
+        table_rows=rows,
+        include_signatures=True,
+        show_accountant_signature=False,
+        created_by=current_user.user_id,
+        metadata={
+            "student_id": st["id"],
+            "admission_no": st["admission_no"],
+            "cumulative_gpa": summary["cumulative_gpa"],
+            "enrolled_credit_hours": summary["enrolled_credit_hours"],
+            "earned_credit_hours": summary["earned_credit_hours"],
+        },
+    )
+
+    headers = {
+        "Content-Disposition": f'inline; filename="{rendered.filename}"',
+        "X-Document-SHA256": rendered.sha256_hash,
+    }
+    if rendered.verification_token:
+        headers["X-Document-Verification-Token"] = rendered.verification_token
+    return Response(content=rendered.pdf_bytes, media_type="application/pdf", headers=headers)
+
+
+# ------------------------------------------------------------------
+# Phase S2: Kindergarten / Nursery Daily Care & Pickup Logs CRUD
+# ------------------------------------------------------------------
+class NurseryMealEntry(BaseModel):
+    meal_type: str = Field(..., min_length=1, max_length=40)  # BREAKFAST, LUNCH, SNACK, MILK
+    status: str = Field(default="ATE_WELL", max_length=40)  # ATE_ALL, ATE_WELL, ATE_SOME, REFUSED
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class NurseryCareLogCreate(BaseModel):
+    student_id: UUID
+    campus_id: UUID | None = None
+    log_date: date | None = None
+    meals_json: list[NurseryMealEntry] = Field(default_factory=list)
+    nap_start_time: time | None = None
+    nap_end_time: time | None = None
+    nap_duration_minutes: int | None = Field(default=None, ge=0, le=600)
+    nap_notes: str | None = Field(default=None, max_length=500)
+    mood: Literal["HAPPY", "CALM", "ENERGETIC", "SLEEPY", "FUSSY", "UNWELL"] = "HAPPY"
+    activities_text: str | None = Field(default=None, max_length=1000)
+    pickup_authorized_person: str | None = Field(default=None, max_length=200)
+    pickup_verified: bool = False
+    caregiver_notes: str | None = Field(default=None, max_length=1000)
+
+
+class NurseryCareLogPatch(BaseModel):
+    meals_json: list[NurseryMealEntry] | None = None
+    nap_start_time: time | None = None
+    nap_end_time: time | None = None
+    nap_duration_minutes: int | None = Field(default=None, ge=0, le=600)
+    nap_notes: str | None = Field(default=None, max_length=500)
+    mood: Literal["HAPPY", "CALM", "ENERGETIC", "SLEEPY", "FUSSY", "UNWELL"] | None = None
+    activities_text: str | None = Field(default=None, max_length=1000)
+    pickup_authorized_person: str | None = Field(default=None, max_length=200)
+    pickup_verified: bool | None = None
+    caregiver_notes: str | None = Field(default=None, max_length=1000)
+
+
+def _serialize_care_log_row(r: Any) -> dict[str, Any]:
+    item = dict(r)
+    for dt_key in ("log_date", "nap_start_time", "nap_end_time"):
+        if item.get(dt_key) is not None:
+            item[dt_key] = str(item[dt_key])
+    for ts_key in ("pickup_verified_at", "created_at", "updated_at"):
+        if item.get(ts_key) is not None and hasattr(item[ts_key], "isoformat"):
+            item[ts_key] = item[ts_key].isoformat()
+    return item
+
+
+@academics_router.get("/nursery-care-logs")
+async def list_nursery_care_logs(
+    student_id: UUID | None = Query(default=None),
+    campus_id: UUID | None = Query(default=None),
+    log_date: date | None = Query(default=None),
+    limit: int = Query(default=60, ge=1, le=200),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    """Lists Kindergarten/Nursery daily care & pickup logs (staff campus-scoped OR parent child-scoped)."""
+    roles = {r.strip().upper() for r in (current_user.roles or [])}
+    is_staff = (
+        has_permission(current_user.permissions, "academics.nursery_care.read")
+        or has_permission(current_user.permissions, "academics.attendance.read")
+        or has_permission(current_user.permissions, "sis.students.read")
+    )
+
+    conds = ["1=1"]
+    params: dict[str, Any] = {"lim": limit}
+
+    if is_staff:
+        if campus_id is not None:
+            assert_campus_access(current_user, campus_id)
+            conds.append("nc.campus_id = CAST(:cid AS uuid)")
+            params["cid"] = str(campus_id)
+        elif current_user.campus_ids and "*" not in set(current_user.permissions or []):
+            conds.append("nc.campus_id = ANY(:allowed_campuses)")
+            params["allowed_campuses"] = [UUID(c) for c in current_user.campus_ids]
+        if student_id is not None:
+            conds.append("nc.student_id = CAST(:sid AS uuid)")
+            params["sid"] = str(student_id)
+    elif "PARENT" in roles:
+        conds.append(
+            """
+            nc.student_id IN (
+                SELECT sg.student_id FROM student_guardians sg
+                JOIN guardians g ON g.id = sg.guardian_id
+                WHERE g.user_id = CAST(:uid AS uuid)
+            )
+            """
+        )
+        params["uid"] = current_user.user_id
+        if student_id is not None:
+            conds.append("nc.student_id = CAST(:sid AS uuid)")
+            params["sid"] = str(student_id)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission 'academics.nursery_care.read' or guardian link required.",
+        )
+
+    if log_date is not None:
+        conds.append("nc.log_date = :ld")
+        params["ld"] = log_date
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT nc.id::text AS id, nc.campus_id::text AS campus_id,
+                       nc.student_id::text AS student_id,
+                       s.admission_no, s.full_name_en AS student_name_en, s.full_name_ar AS student_name_ar,
+                       nc.log_date, nc.meals_json, nc.nap_start_time, nc.nap_end_time,
+                       nc.nap_duration_minutes, nc.nap_notes, nc.mood, nc.activities_text,
+                       nc.pickup_authorized_person, nc.pickup_verified, nc.pickup_verified_at,
+                       nc.pickup_verified_by::text AS pickup_verified_by,
+                       nc.caregiver_notes, nc.logged_by::text AS logged_by,
+                       u.full_name_en AS logged_by_en, u.full_name_ar AS logged_by_ar,
+                       nc.created_at, nc.updated_at
+                FROM nursery_daily_care_logs nc
+                JOIN students s ON s.id = nc.student_id
+                LEFT JOIN users u ON u.id = nc.logged_by
+                WHERE {' AND '.join(conds)}
+                ORDER BY nc.log_date DESC, nc.created_at DESC
+                LIMIT :lim
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [_serialize_care_log_row(r) for r in rows]
+
+
+@academics_router.post("/nursery-care-logs", status_code=status.HTTP_201_CREATED)
+async def create_nursery_care_log(
+    payload: NurseryCareLogCreate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Creates a Kindergarten/Nursery daily care & authorized pickup entry."""
+    can_write = (
+        has_permission(current_user.permissions, "academics.nursery_care.write")
+        or has_permission(current_user.permissions, "academics.attendance.write")
+    )
+    if not can_write:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission 'academics.nursery_care.write' required.",
+        )
+
+    st = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, se.campus_id::text AS campus_id,
+                       s.admission_no, s.full_name_en, s.full_name_ar
+                FROM students s
+                LEFT JOIN student_enrollments se ON se.student_id = s.id
+                WHERE s.id = CAST(:sid AS uuid)
+                ORDER BY se.enrolled_at DESC NULLS LAST
+                LIMIT 1
+                """
+            ),
+            {"sid": str(payload.student_id)},
+        )
+    ).mappings().first()
+    if not st:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    effective_campus_id = str(payload.campus_id) if payload.campus_id else st["campus_id"]
+    if not effective_campus_id:
+        effective_campus_id = (
+            await db.execute(text("SELECT id::text FROM campuses ORDER BY created_at ASC LIMIT 1"))
+        ).scalar_one_or_none()
+    if effective_campus_id:
+        assert_campus_access(current_user, effective_campus_id)
+
+    nap_dur = payload.nap_duration_minutes
+    if nap_dur is None and payload.nap_start_time and payload.nap_end_time:
+        start_m = payload.nap_start_time.hour * 60 + payload.nap_start_time.minute
+        end_m = payload.nap_end_time.hour * 60 + payload.nap_end_time.minute
+        if end_m >= start_m:
+            nap_dur = end_m - start_m
+
+    meals_payload = [m.model_dump() for m in payload.meals_json]
+    verified_at = datetime.now(timezone.utc) if payload.pickup_verified else None
+    verified_by = current_user.user_id if payload.pickup_verified else None
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO nursery_daily_care_logs (
+                    campus_id, student_id, log_date, meals_json,
+                    nap_start_time, nap_end_time, nap_duration_minutes, nap_notes,
+                    mood, activities_text, pickup_authorized_person,
+                    pickup_verified, pickup_verified_at, pickup_verified_by,
+                    caregiver_notes, logged_by
+                )
+                VALUES (
+                    CAST(:cid AS uuid), CAST(:sid AS uuid), :ld, CAST(:meals AS jsonb),
+                    :ns, :ne, :nd, :nn,
+                    :mood, :act, :pickup_person,
+                    :pv, :pvat, CAST(:pvby AS uuid),
+                    :notes, CAST(:lby AS uuid)
+                )
+                RETURNING id::text AS id, campus_id::text AS campus_id,
+                          student_id::text AS student_id, log_date, meals_json,
+                          nap_start_time, nap_end_time, nap_duration_minutes, nap_notes,
+                          mood, activities_text, pickup_authorized_person,
+                          pickup_verified, pickup_verified_at,
+                          pickup_verified_by::text AS pickup_verified_by,
+                          caregiver_notes, logged_by::text AS logged_by,
+                          created_at, updated_at
+                """
+            ),
+            {
+                "cid": effective_campus_id,
+                "sid": str(payload.student_id),
+                "ld": payload.log_date or date.today(),
+                "meals": json.dumps(meals_payload, ensure_ascii=False),
+                "ns": payload.nap_start_time,
+                "ne": payload.nap_end_time,
+                "nd": nap_dur,
+                "nn": payload.nap_notes,
+                "mood": payload.mood,
+                "act": payload.activities_text,
+                "pickup_person": payload.pickup_authorized_person,
+                "pv": payload.pickup_verified,
+                "pvat": verified_at,
+                "pvby": verified_by,
+                "notes": payload.caregiver_notes,
+                "lby": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    out = _serialize_care_log_row(row)
+    out["admission_no"] = st["admission_no"]
+    out["student_name_en"] = st["full_name_en"]
+    out["student_name_ar"] = st["full_name_ar"]
+    return out
+
+
+@academics_router.patch("/nursery-care-logs/{log_id}")
+async def update_nursery_care_log(
+    log_id: UUID,
+    payload: NurseryCareLogPatch,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Updates a nursery care log entry or marks authorized pickup as verified."""
+    can_write = (
+        has_permission(current_user.permissions, "academics.nursery_care.write")
+        or has_permission(current_user.permissions, "academics.attendance.write")
+    )
+    if not can_write:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission 'academics.nursery_care.write' required.")
+
+    existing = (
+        await db.execute(
+            text("SELECT id, campus_id::text AS campus_id FROM nursery_daily_care_logs WHERE id = CAST(:lid AS uuid) FOR UPDATE"),
+            {"lid": str(log_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Nursery care log not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+
+    data = payload.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+
+    sets = ["updated_at = NOW()"]
+    params: dict[str, Any] = {"lid": str(log_id)}
+    if "meals_json" in data and data["meals_json"] is not None:
+        sets.append("meals_json = CAST(:meals AS jsonb)")
+        params["meals"] = json.dumps(data.pop("meals_json"), ensure_ascii=False)
+    if "pickup_verified" in data:
+        pv = bool(data.pop("pickup_verified"))
+        sets.append("pickup_verified = :pv")
+        params["pv"] = pv
+        if pv:
+            sets.append("pickup_verified_at = NOW()")
+            sets.append("pickup_verified_by = CAST(:pvby AS uuid)")
+            params["pvby"] = current_user.user_id
+        else:
+            sets.append("pickup_verified_at = NULL")
+            sets.append("pickup_verified_by = NULL")
+
+    for k, v in data.items():
+        sets.append(f"{k} = :{k}")
+        params[k] = v
+
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE nursery_daily_care_logs
+                SET {', '.join(sets)}
+                WHERE id = CAST(:lid AS uuid)
+                RETURNING id::text AS id, campus_id::text AS campus_id,
+                          student_id::text AS student_id, log_date, meals_json,
+                          nap_start_time, nap_end_time, nap_duration_minutes, nap_notes,
+                          mood, activities_text, pickup_authorized_person,
+                          pickup_verified, pickup_verified_at,
+                          pickup_verified_by::text AS pickup_verified_by,
+                          caregiver_notes, logged_by::text AS logged_by,
+                          created_at, updated_at
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    await db.commit()
+    return _serialize_care_log_row(row)
+
+
+@academics_router.delete("/nursery-care-logs/{log_id}")
+async def delete_nursery_care_log(
+    log_id: UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    can_write = (
+        has_permission(current_user.permissions, "academics.nursery_care.write")
+        or has_permission(current_user.permissions, "academics.attendance.write")
+    )
+    if not can_write:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission 'academics.nursery_care.write' required.")
+
+    existing = (
+        await db.execute(
+            text("SELECT id, campus_id::text AS campus_id FROM nursery_daily_care_logs WHERE id = CAST(:lid AS uuid)"),
+            {"lid": str(log_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Nursery care log not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+
+    await db.execute(text("DELETE FROM nursery_daily_care_logs WHERE id = CAST(:lid AS uuid)"), {"lid": str(log_id)})
+    await db.commit()
+    return {"status": "deleted", "log_id": str(log_id)}

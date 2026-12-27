@@ -580,10 +580,10 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
     ar: {
       entityName: "الروضة",
       entityTypeLabel: "روضة أطفال أو حضانة",
-      academicUnits: "المستويات والتمهيدي",
+      academicUnits: "فئات الروضة والتمهيدي",
       sectionsLabel: "الشعب والفصول",
       leaderTitle: "مديرة الروضة",
-      portalTitle: "بوابة الأسرة والطالب",
+      portalTitle: "بوابة الأسرة والرعاية",
       dashboardSubtitle: "لوحة إدارة الروضة",
       publicSiteLabel: "موقع الروضة",
     },

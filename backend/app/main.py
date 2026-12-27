@@ -72,6 +72,7 @@ from app.modules.onboarding.router import (
     public_onboarding_router,
     tenant_infrastructure_router,
 )
+from app.modules.operations.analytics_router import analytics_router
 from app.modules.operations.router import operations_router
 from app.modules.payments.router import (
     finance_payment_gateways_router,
@@ -270,6 +271,7 @@ app.include_router(hr_payouts_router)
 app.include_router(library_router)
 app.include_router(campus_life_router)
 app.include_router(operations_router)
+app.include_router(analytics_router)
 app.include_router(ai_router)
 app.include_router(approvals_router)
 app.include_router(cloud_sync_router)

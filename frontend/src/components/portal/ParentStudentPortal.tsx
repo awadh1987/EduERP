@@ -4,7 +4,15 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
-import { getInstitutionTerms } from "@/lib/institutionTerms";
+import {
+  getInstitutionTerms,
+  getSectorInstitutionPolicyClient,
+  POLICY_LABELS,
+  SECTOR_CATALOG,
+  type CanonicalSectorType,
+  type PortalMode,
+  type SectorInstitutionPolicy,
+} from "@/lib/institutionTerms";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
@@ -84,6 +92,23 @@ interface PortalChild {
   health: { blood_type: string | null; allergies: string | null; chronic_conditions: string | null } | null;
   timetable: PortalTimetableSlot[];
   study_resources?: PortalStudyResource[];
+  nursery_care_logs?: Array<{
+    id: string;
+    log_date: string;
+    meals_json: Array<{ meal_type: string; status: string; notes?: string | null }>;
+    nap_start_time?: string | null;
+    nap_end_time?: string | null;
+    nap_duration_minutes?: number | null;
+    nap_notes?: string | null;
+    mood: string;
+    activities_text?: string | null;
+    pickup_authorized_person?: string | null;
+    pickup_verified: boolean;
+    pickup_verified_at?: string | null;
+    caregiver_notes?: string | null;
+    logged_by_en?: string | null;
+    logged_by_ar?: string | null;
+  }>;
 }
 
 interface PortalOverviewData {
@@ -186,14 +211,40 @@ interface ChatMessageRow {
 export default function ParentStudentPortal() {
   const { locale, dir, isAr, brand } = useLocale();
   const [institutionType, setInstitutionType] = useState<string>(brand.institution_type || "K12_SCHOOL");
+  const [sectorType, setSectorType] = useState<CanonicalSectorType>("PRIVATE");
+  const [tenantPolicy, setTenantPolicy] = useState<SectorInstitutionPolicy>(() =>
+    getSectorInstitutionPolicyClient(brand.institution_type || "K12_SCHOOL", "PRIVATE"),
+  );
+  const [enabledModules, setEnabledModules] = useState<Record<string, boolean>>(() =>
+    getSectorInstitutionPolicyClient(brand.institution_type || "K12_SCHOOL", "PRIVATE").default_enabled_modules,
+  );
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [data, setData] = useState<PortalOverviewData | null>(null);
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [portalTab, setPortalTab] = useState<
-    "overview" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
+    "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
   >("overview");
+  const [studentTranscript, setStudentTranscript] = useState<{
+    enrolled_credit_hours: number;
+    earned_credit_hours: number;
+    cumulative_gpa: number;
+    academic_standing_en: string;
+    academic_standing_ar: string;
+    courses: Array<{
+      subject_id: string;
+      course_code: string;
+      course_name_en: string;
+      course_name_ar: string;
+      credit_hours: number;
+      percentage: number | null;
+      letter_grade: string;
+      gpa_points: number | null;
+      status: string;
+    }>;
+  } | null>(null);
+  const [liveCareLogs, setLiveCareLogs] = useState<NonNullable<PortalChild["nursery_care_logs"]>>([]);
   const [previewDoc, setPreviewDoc] = useState<PreviewableDocument | null>(null);
   const [activeLiveModal, setActiveLiveModal] = useState<{
     session_id: string;
@@ -309,12 +360,32 @@ export default function ParentStudentPortal() {
 
   useEffect(() => {
     loadOverview();
-    clientApiFetch<{ institution_type?: string }>("/api/v1/tenant/bootstrap", { locale })
+    clientApiFetch<{
+      institution_type?: string;
+      sector_type?: CanonicalSectorType;
+      institution_sector?: CanonicalSectorType;
+      policy?: SectorInstitutionPolicy;
+      enabled_modules?: Record<string, boolean>;
+    }>("/api/v1/tenant/bootstrap", { locale })
       .then((res) => {
-        if (res?.institution_type) setInstitutionType(res.institution_type);
+        const inst = res?.institution_type || brand.institution_type || "K12_SCHOOL";
+        const sec = (res?.sector_type || res?.institution_sector || "PRIVATE") as CanonicalSectorType;
+        setInstitutionType(inst);
+        setSectorType(sec);
+        const fallback = getSectorInstitutionPolicyClient(inst, sec);
+        const mergedPolicy = res?.policy ? { ...fallback, ...res.policy } : fallback;
+        setTenantPolicy(mergedPolicy);
+        if (res?.enabled_modules && typeof res.enabled_modules === "object") {
+          setEnabledModules(res.enabled_modules);
+        } else {
+          setEnabledModules(mergedPolicy.default_enabled_modules);
+        }
+        if (mergedPolicy.portal_mode === "PARENT_CARE_LOG") {
+          setPortalTab((prev) => (prev === "overview" ? "care_log" : prev));
+        }
       })
       .catch(() => {});
-  }, [loadOverview, locale]);
+  }, [loadOverview, locale, brand.institution_type]);
 
   useEffect(() => {
     if (portalTab !== "messages") return;
@@ -338,6 +409,40 @@ export default function ParentStudentPortal() {
   const isStaff = Boolean(data?.user.roles?.some((r) => !["PARENT", "STUDENT"].includes(r)));
   const isStudentRole = Boolean(data?.user.roles?.includes("STUDENT"));
   const liveNowSessions = (data?.live_sessions || []).filter((s) => s.status === "LIVE");
+  const portalMode: PortalMode = tenantPolicy.portal_mode || "PARENT_AND_STUDENT";
+
+  // Load University Credit-Hour Transcript Summary when in STUDENT_SELF_SERVICE mode
+  useEffect(() => {
+    if (!activeChild?.id || portalMode !== "STUDENT_SELF_SERVICE") {
+      setStudentTranscript(null);
+      return;
+    }
+    clientApiFetch<NonNullable<typeof studentTranscript>>(
+      `/api/v1/academics/students/${activeChild.id}/transcript-summary`,
+      { locale },
+    )
+      .then((res) => setStudentTranscript(res))
+      .catch(() => setStudentTranscript(null));
+  }, [activeChild?.id, portalMode, locale]);
+
+  // Sync live nursery daily care logs for PARENT_CARE_LOG mode
+  useEffect(() => {
+    if (!activeChild?.id || (portalMode !== "PARENT_CARE_LOG" && !enabledModules.nursery_care_log)) {
+      setLiveCareLogs([]);
+      return;
+    }
+    if (Array.isArray(activeChild.nursery_care_logs) && activeChild.nursery_care_logs.length > 0) {
+      setLiveCareLogs(activeChild.nursery_care_logs);
+    }
+    clientApiFetch<NonNullable<PortalChild["nursery_care_logs"]>>(
+      `/api/v1/academics/nursery-care-logs?student_id=${activeChild.id}`,
+      { locale },
+    )
+      .then((rows) => {
+        if (Array.isArray(rows)) setLiveCareLogs(rows);
+      })
+      .catch(() => {});
+  }, [activeChild?.id, activeChild?.nursery_care_logs, portalMode, enabledModules.nursery_care_log, locale]);
 
   useEffect(() => {
     if (!activeLiveModal?.session_id || !isStudentRole) return;
@@ -538,14 +643,116 @@ export default function ParentStudentPortal() {
 
   const termsAr = getInstitutionTerms(institutionType, "ar");
   const termsEn = getInstitutionTerms(institutionType, "en");
+  const sectorMeta = SECTOR_CATALOG.find((s) => s.code === sectorType) || SECTOR_CATALOG[0];
+  const portalModeMeta = POLICY_LABELS.portal_mode[portalMode];
+
+  const portalGreeting = (() => {
+    const uName = data?.user
+      ? isAr
+        ? data.user.full_name_ar || data.user.full_name_en
+        : data.user.full_name_en || data.user.full_name_ar
+      : "";
+    if (portalMode === "STUDENT_SELF_SERVICE") {
+      return {
+        title: isAr
+          ? `أهلاً بك ${uName ? `يا ${uName}` : ""} — بوابة الخدمة الذاتية للطالب الجامعي`
+          : `Welcome${uName ? `, ${uName}` : ""} — University Student Self-Service`,
+        subtitle: isAr
+          ? "تابع مقررات الفصل، الساعات المعتمدة، المعدل التراكمي، السجل الأكاديمي الرسمي، والمكتبة الرقمية."
+          : "Manage semester courses, credit hours, cumulative GPA, official transcripts, LMS & digital library.",
+      };
+    }
+    if (portalMode === "TRAINEE_PORTAL") {
+      return {
+        title: isAr
+          ? `مرحباً ${uName || ""} — بوابة المتدرب والدورات المهنية`
+          : `Welcome${uName ? `, ${uName}` : ""} — Trainee & Cohort Portal`,
+        subtitle: isAr
+          ? "الوصول إلى الدورات المسجلة، الفصول المباشرة، سجل الحضور، شهادات الإتمام الموثقة بـ QR، ومدفوعات الدورات."
+          : "Access enrolled cohorts, live classrooms, attendance, QR completion certificates & course payments.",
+      };
+    }
+    if (portalMode === "PARENT_CARE_LOG") {
+      return {
+        title: isAr
+          ? `مرحباً ${uName || ""} — بوابة ولي الأمر وسجل الرعاية اليومي`
+          : `Welcome${uName ? `, ${uName}` : ""} — Parent Daily Care Log`,
+        subtitle: isAr
+          ? "متابعة فورية لوجبات الطفل، القيلولة، المزاج، الأنشطة، وتوثيق الشخص المخوّل بالاستلام وإيصالات الاشتراك الشهري."
+          : "Live daily care timeline (meals, naps, mood, activities), authorized pickup verification & monthly subscription receipts.",
+      };
+    }
+    return {
+      title: isAr
+        ? `مرحباً ${uName || ""} — ${termsAr.portalTitle}`
+        : `Welcome${uName ? `, ${uName}` : ""} — ${termsEn.portalTitle}`,
+      subtitle: isAr
+        ? "متابعة الحضور، الجدول الدراسي، الدرجات والاختبارات، الدروس الإلكترونية، والرسوم الدراسية."
+        : "Track attendance, timetables, grades & exams, online learning, library books & tuition fees.",
+    };
+  })();
+
+  const visiblePortalTabs = (() => {
+    const list: Array<[typeof portalTab, string, string]> = [];
+    if (portalMode === "PARENT_CARE_LOG") {
+      list.push(["care_log", "Daily Care & Pickup Log", "سجل الرعاية اليومي والاستلام"]);
+      list.push(["overview", "Attendance & Profile", "الحضور وملف الطفل"]);
+      list.push(["fees", "Monthly Subscriptions", "الاشتراكات الشهرية والإيصالات"]);
+      list.push(["documents", "Documents & Downloads", "الوثائق والملفات"]);
+      if (enabledModules.library === true) list.push(["library", "Library", "المكتبة"]);
+      if (enabledModules.lms === true) list.push(["lms", "Learning Activities", "الأنشطة التعليمية"]);
+    } else if (portalMode === "STUDENT_SELF_SERVICE") {
+      list.push(["overview", "Semester Courses & Credits", "المقررات والساعات المعتمدة"]);
+      list.push(["timetable", "Class Schedule", "جدول المحاضرات"]);
+      list.push(["grades", "GPA, Transcript & Exams", "المعدل والسجل الأكاديمي والاختبارات"]);
+      if (enabledModules.lms !== false) list.push(["lms", "LMS & Live Lectures", "المقررات والمحاضرات المباشرة"]);
+      if (enabledModules.library !== false) list.push(["library", "Digital Library OPAC", "المكتبة الرقمية (OPAC)"]);
+      list.push(["fees", "Tuition & Installments", "الرسوم والأقساط الجامعية"]);
+      list.push(["documents", "Official Documents", "الوثائق والشهادات"]);
+    } else if (portalMode === "TRAINEE_PORTAL") {
+      list.push(["overview", "Enrolled Courses & Attendance", "الدورات المسجلة والحضور"]);
+      if (enabledModules.lms !== false) list.push(["lms", "Courses & Live Classes", "الدورات والفصول المباشرة"]);
+      list.push(["timetable", "Training Schedule", "جدول الدورات"]);
+      if (enabledModules.remote_exams !== false) list.push(["grades", "Assessments & Grades", "التقييمات والاختبارات"]);
+      list.push(["documents", "QR Completion Certificates", "شهادات الإتمام (QR) والوثائق"]);
+      list.push(["fees", "Course Payments", "رسوم الدورات والمدفوعات"]);
+      if (enabledModules.library !== false) list.push(["library", "Reference Library", "مكتبة المراجع"]);
+    } else {
+      // PARENT_AND_STUDENT (K-12 / Group — preserves 100% of alwaha functionality)
+      list.push(["overview", "Overview & Attendance", "الملخص والحضور"]);
+      if (enabledModules.nursery_care_log === true) {
+        list.push(["care_log", "Daily Care Log", "سجل الرعاية اليومي"]);
+      }
+      list.push(["timetable", "Timetable", "الجدول الدراسي"]);
+      if (enabledModules.textbook_kits !== false) {
+        list.push(["textbooks", "Textbooks & Resources", "الكتب والمصادر"]);
+      }
+      if (enabledModules.library !== false) {
+        list.push(["library", "School Library & Issued Books", "المكتبة والكتب المسلّمة"]);
+      }
+      if (enabledModules.remote_exams !== false) {
+        list.push(["grades", "Grades & Exams", "الدرجات والاختبارات"]);
+      }
+      list.push(["fees", "Fees & Receipts", "الرسوم والإيصالات"]);
+      list.push(["documents", "My Documents & Downloads", "الوثائق والملفات"]);
+      if (enabledModules.lms !== false) {
+        list.push(["lms", "LMS & Live Classes", "الدروس والفصول المباشرة"]);
+      }
+    }
+    if (data?.teacher_profile) {
+      list.push(["teacher", "Teacher Payslips & Payout", "رواتب المعلم"]);
+    }
+    list.push(["messages", "Messages", "المحادثات والتنبيهات"]);
+    return list;
+  })();
 
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <NextPersistentTopbar
-        titleAr={`${brand.brand_name_ar} — ${termsAr.portalTitle}`}
-        titleEn={`${brand.brand_name_en} — ${termsEn.portalTitle}`}
-        subtitleAr={termsAr.entityTypeLabel}
-        subtitleEn={termsEn.entityTypeLabel}
+        titleAr={`${brand.brand_name_ar} — ${portalModeMeta.ar}`}
+        titleEn={`${brand.brand_name_en} — ${portalModeMeta.en}`}
+        subtitleAr={`${termsAr.entityTypeLabel} • ${sectorMeta.short_ar}`}
+        subtitleEn={`${termsEn.entityTypeLabel} • ${sectorMeta.short_en}`}
         hideTenantSelectors
         rightSlot={
           isStaff ? (
@@ -560,6 +767,37 @@ export default function ParentStudentPortal() {
       />
 
       <main className="mx-auto max-w-6xl space-y-6 p-6">
+        {/* Adaptive Portal Welcome Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-2xs dark:border-white/10 dark:bg-slate-900">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-extrabold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/50 dark:text-indigo-200">
+                <span>{isAr ? termsAr.entityTypeLabel : termsEn.entityTypeLabel}</span>
+                <span>•</span>
+                <span>{isAr ? sectorMeta.short_ar : sectorMeta.short_en}</span>
+              </span>
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                {isAr ? portalModeMeta.ar : portalModeMeta.en}
+              </span>
+            </div>
+            <h1 className="mt-1.5 text-base font-extrabold text-slate-900 dark:text-white">
+              {portalGreeting.title}
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              {portalGreeting.subtitle}
+            </p>
+          </div>
+          {activeChild && portalMode === "STUDENT_SELF_SERVICE" && (
+            <a
+              href={`/api/v1/academics/students/${activeChild.id}/transcript-pdf?lang=${locale}`}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-indigo-700"
+            >
+              🎓 {isAr ? "تحميل السجل الأكاديمي الرسمي PDF" : "Download Official Transcript PDF"}
+            </a>
+          )}
+        </div>
         {notice && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
             {notice}
@@ -604,58 +842,71 @@ export default function ParentStudentPortal() {
               </div>
             )}
 
-            {/* Child Selector (for Parents with multiple children) */}
+            {/* Child / Student Selector & Official PDF CTA */}
             {data && data.children.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-white/10 dark:bg-slate-900">
                 <div className="flex flex-wrap items-center gap-2">
-                  {data.children.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setActiveChildId(c.id)}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
-                        activeChild?.id === c.id
-                          ? "bg-indigo-600 text-white"
-                          : "border border-slate-200 text-slate-700 dark:border-white/10 dark:text-slate-300"
-                      }`}
-                    >
-                      {isAr ? c.name_ar : c.name_en} ({c.admission_no})
-                    </button>
-                  ))}
+                  {portalMode === "STUDENT_SELF_SERVICE" || portalMode === "TRAINEE_PORTAL" ? (
+                    activeChild && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="rounded-lg bg-indigo-600 px-3 py-1.5 font-extrabold text-white">
+                          {isAr ? activeChild.name_ar : activeChild.name_en} ({activeChild.admission_no})
+                        </span>
+                        <span className="font-semibold text-slate-500">
+                          {isAr ? activeChild.grade_ar : activeChild.grade_en} {activeChild.section_name}
+                        </span>
+                      </div>
+                    )
+                  ) : (
+                    data.children.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setActiveChildId(c.id)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+                          activeChild?.id === c.id
+                            ? "bg-indigo-600 text-white"
+                            : "border border-slate-200 text-slate-700 dark:border-white/10 dark:text-slate-300"
+                        }`}
+                      >
+                        {isAr ? c.name_ar : c.name_en} ({c.admission_no})
+                      </button>
+                    ))
+                  )}
                 </div>
-                {activeChild && activeChild.current_term_id && (
-                  <a
-                    href={`/api/v1/academics/students/${activeChild.id}/report-card?term_id=${activeChild.current_term_id}&lang=${locale}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
-                  >
-                    {isAr ? "تحميل كشف الدرجات PDF" : "Download Report Card"}
-                  </a>
+                {activeChild && (
+                  <div className="flex flex-wrap gap-2">
+                    {portalMode === "STUDENT_SELF_SERVICE" ? (
+                      <a
+                        href={`/api/v1/academics/students/${activeChild.id}/transcript-pdf?lang=${locale}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                      >
+                        {isAr ? "السجل الأكاديمي PDF" : "Official Transcript PDF"}
+                      </a>
+                    ) : activeChild.current_term_id ? (
+                      <a
+                        href={`/api/v1/academics/students/${activeChild.id}/report-card?term_id=${activeChild.current_term_id}&lang=${locale}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                      >
+                        {isAr ? "تحميل كشف الدرجات PDF" : "Download Report Card"}
+                      </a>
+                    ) : null}
+                  </div>
                 )}
               </div>
             )}
 
-            {/* Portal Navigation Tabs */}
+            {/* Adaptive Portal Navigation Tabs */}
             <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 dark:border-white/10 dark:bg-slate-900">
-              {(
-                [
-                  ["overview", "Overview & Attendance", "الملخص والحضور"],
-                  ["timetable", "Timetable", "الجدول الدراسي"],
-                  ["textbooks", "Textbooks & Resources", "الكتب والمصادر"],
-                  ["library", "School Library & Issued Books", "المكتبة والكتب المسلّمة"],
-                  ["grades", "Grades & Exams", "الدرجات والاختبارات"],
-                  ["fees", "Fees & Receipts", "الرسوم والإيصالات"],
-                  ["documents", "My Documents & Downloads", "الوثائق والملفات"],
-                  ["lms", "LMS & Live Classes", "الدروس والفصول المباشرة"],
-                  ...(data?.teacher_profile ? ([["teacher", "Teacher Payslips & Payout", "رواتب المعلم"]] as const) : []),
-                  ["messages", "Messages", "المحادثات والتنبيهات"],
-                ] as const
-              ).map(([id, en, ar]) => (
+              {visiblePortalTabs.map(([id, en, ar]) => (
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setPortalTab(id as typeof portalTab)}
+                  onClick={() => setPortalTab(id)}
                   className={`rounded-lg px-3.5 py-2 text-xs font-bold ${
                     portalTab === id
                       ? "bg-indigo-600 text-white"
@@ -667,6 +918,111 @@ export default function ParentStudentPortal() {
               ))}
             </div>
 
+            {/* Kindergarten / Nursery Daily Care Timeline Tab (PARENT_CARE_LOG) */}
+            {portalTab === "care_log" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50/70 p-4 dark:border-teal-500/30 dark:bg-teal-950/30">
+                  <div>
+                    <h2 className="text-sm font-extrabold text-teal-950 dark:text-teal-100">
+                      🧸 {isAr ? "الخط الزمني للرعاية اليومية وتوثيق الاستلام" : "Child Daily Care Timeline & Authorized Pickup"}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-teal-800 dark:text-teal-200">
+                      {isAr
+                        ? "تحديثات مباشرة من مربية الروضة حول الوجبات والقيلولة والمزاج والأنشطة واستلام الطفل."
+                        : "Live caregiver updates covering meals, naps, mood, activities & authorized pickup verification."}
+                    </p>
+                  </div>
+                  {activeChild && (
+                    <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-teal-900 shadow-2xs dark:bg-slate-900 dark:text-teal-200">
+                      {isAr ? activeChild.name_ar : activeChild.name_en} · {activeChild.section_name || (isAr ? "الروضة" : "Nursery")}
+                    </span>
+                  )}
+                </div>
+
+                {liveCareLogs.length === 0 ? (
+                  <div className="rounded-xl border border-dashed bg-white p-10 text-center text-xs text-slate-500 dark:border-white/10 dark:bg-slate-900">
+                    {isAr
+                      ? "لا توجد تحديثات رعاية يومية مسجلة لهذا الطفل حتى الآن."
+                      : "No daily care updates have been logged for this child yet."}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {liveCareLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="rounded-2xl border bg-white p-4 text-xs shadow-2xs dark:border-white/10 dark:bg-slate-900"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5 dark:border-white/10">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-lg bg-indigo-50 px-2.5 py-1 font-mono font-bold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200">
+                              📅 {log.log_date}
+                            </span>
+                            <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800">
+                              {log.mood}
+                            </span>
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 font-extrabold ${
+                              log.pickup_verified
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {log.pickup_verified
+                              ? isAr
+                                ? `✓ تم الاستلام (${log.pickup_authorized_person || "ولي الأمر"})`
+                                : `✓ Picked up (${log.pickup_authorized_person || "Guardian"})`
+                              : isAr
+                                ? `المخوّل بالاستلام: ${log.pickup_authorized_person || "ولي الأمر المسجل"}`
+                                : `Authorized Pickup: ${log.pickup_authorized_person || "Registered Guardian"}`}
+                          </span>
+                        </div>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                          <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+                            <div className="font-bold text-slate-600 dark:text-slate-300">
+                              🍽 {isAr ? "الوجبات" : "Meals"}
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {(log.meals_json || []).length === 0 ? (
+                                <span className="text-slate-400">—</span>
+                              ) : (
+                                log.meals_json.map((m, idx) => (
+                                  <span key={idx} className="rounded border bg-white px-2 py-0.5 text-[10px] font-semibold dark:border-white/10 dark:bg-slate-900">
+                                    {m.meal_type}: {m.status}
+                                  </span>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+                            <div className="font-bold text-slate-600 dark:text-slate-300">
+                              😴 {isAr ? "القيلولة والراحة" : "Nap Time"}
+                            </div>
+                            <div className="mt-1.5 font-mono font-semibold">
+                              {log.nap_start_time?.slice(0, 5) || "—"} – {log.nap_end_time?.slice(0, 5) || "—"}
+                              {log.nap_duration_minutes ? ` (${log.nap_duration_minutes}m)` : ""}
+                            </div>
+                            {log.nap_notes && <div className="mt-1 text-[11px] text-slate-500">{log.nap_notes}</div>}
+                          </div>
+                          <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+                            <div className="font-bold text-slate-600 dark:text-slate-300">
+                              🎨 {isAr ? "الأنشطة وملاحظات المربية" : "Activities & Notes"}
+                            </div>
+                            <div className="mt-1 text-[11px] text-slate-700 dark:text-slate-200">
+                              {log.activities_text || "—"}
+                            </div>
+                            {log.caregiver_notes && (
+                              <div className="mt-1 text-[11px] text-slate-500">{log.caregiver_notes}</div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {portalTab === "overview" && (
               activeChild ? (
                 <div className="space-y-6">
@@ -676,24 +1032,95 @@ export default function ParentStudentPortal() {
                       <div className="mt-1 text-2xl font-extrabold">{activeChild.attendance_rate}%</div>
                     </div>
                     <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                      <div className="text-xs text-slate-500">{isAr ? "المعدل الأكاديمي" : "Academic Average"}</div>
+                      <div className="text-xs text-slate-500">
+                        {portalMode === "STUDENT_SELF_SERVICE"
+                          ? isAr ? "المعدل التراكمي (CGPA)" : "Cumulative GPA"
+                          : isAr ? "المعدل الأكاديمي" : "Academic Average"}
+                      </div>
                       <div className="mt-1 text-2xl font-extrabold">
-                        {activeChild.gpa_pct !== null ? `${activeChild.gpa_pct}%` : "—"}
+                        {portalMode === "STUDENT_SELF_SERVICE" && studentTranscript
+                          ? `${studentTranscript.cumulative_gpa.toFixed(2)} / 4.00`
+                          : activeChild.gpa_pct !== null
+                            ? `${activeChild.gpa_pct}%`
+                            : "—"}
                       </div>
                     </div>
                     <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                      <div className="text-xs text-slate-500">{isAr ? "رصيد محفظة المقصف" : "Canteen Wallet"}</div>
+                      <div className="text-xs text-slate-500">
+                        {portalMode === "STUDENT_SELF_SERVICE"
+                          ? isAr ? "الساعات المعتمدة المسجلة" : "Enrolled Credit Hours"
+                          : portalMode === "TRAINEE_PORTAL"
+                            ? isAr ? "الدورات النشطة" : "Active Courses"
+                            : isAr ? "رصيد محفظة المقصف" : "Canteen Wallet"}
+                      </div>
                       <div className="mt-1 text-2xl font-extrabold">
-                        {activeChild.wallet ? `${activeChild.wallet.balance.toLocaleString()} ${data?.currency_code}` : "—"}
+                        {portalMode === "STUDENT_SELF_SERVICE" && studentTranscript
+                          ? `${studentTranscript.enrolled_credit_hours.toFixed(1)} Cr`
+                          : portalMode === "TRAINEE_PORTAL"
+                            ? String(data?.courses?.length || 0)
+                            : activeChild.wallet
+                              ? `${activeChild.wallet.balance.toLocaleString()} ${data?.currency_code}`
+                              : "—"}
                       </div>
                     </div>
                     <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                      <div className="text-xs text-slate-500">{isAr ? "الصف والشعبة" : "Grade & Section"}</div>
+                      <div className="text-xs text-slate-500">
+                        {isAr ? termsAr.academicUnits : termsEn.academicUnits}
+                      </div>
                       <div className="mt-1 text-sm font-bold">
                         {(isAr ? activeChild.grade_ar : activeChild.grade_en) || "—"} {activeChild.section_name}
                       </div>
                     </div>
                   </div>
+
+                  {/* University Semester Courses & Credit Hours Table */}
+                  {portalMode === "STUDENT_SELF_SERVICE" && studentTranscript && (
+                    <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-bold">
+                          🎓 {isAr ? "المقررات المسجلة والساعات المعتمدة" : "Semester Courses & Credit Hours"}
+                        </h2>
+                        <a
+                          href={`/api/v1/academics/students/${activeChild.id}/transcript-pdf?lang=${locale}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                        >
+                          🖨️ {isAr ? "السجل الأكاديمي PDF" : "Official Transcript PDF"}
+                        </a>
+                      </div>
+                      {studentTranscript.courses.length === 0 ? (
+                        <div className="mt-3 text-xs text-slate-500">
+                          {isAr ? "لا توجد مقررات مسجلة حالياً." : "No courses registered yet."}
+                        </div>
+                      ) : (
+                        <div className="mt-3 overflow-x-auto text-xs">
+                          <table className="w-full text-start">
+                            <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                              <tr>
+                                <th className="px-3 py-2">{isAr ? "الرمز" : "Code"}</th>
+                                <th className="px-3 py-2">{isAr ? "المقرر" : "Course"}</th>
+                                <th className="px-3 py-2">{isAr ? "الساعات" : "Credits"}</th>
+                                <th className="px-3 py-2">{isAr ? "التقدير" : "Grade"}</th>
+                                <th className="px-3 py-2">{isAr ? "الحالة" : "Status"}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y dark:divide-white/5">
+                              {studentTranscript.courses.map((c, idx) => (
+                                <tr key={`${c.subject_id}-${idx}`}>
+                                  <td className="px-3 py-2 font-mono font-bold">{c.course_code}</td>
+                                  <td className="px-3 py-2 font-semibold">{isAr ? c.course_name_ar : c.course_name_en}</td>
+                                  <td className="px-3 py-2 font-mono">{c.credit_hours.toFixed(1)}</td>
+                                  <td className="px-3 py-2 font-mono font-bold">{c.letter_grade}</td>
+                                  <td className="px-3 py-2 font-mono text-[11px]">{c.status}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
                     <h2 className="text-sm font-bold">{isAr ? "سجل الحضور الأخير" : "Recent Attendance"}</h2>

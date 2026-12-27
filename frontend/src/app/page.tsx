@@ -1,9 +1,10 @@
 import React from "react";
 import { headers } from "next/headers";
-import { fetchTenantBranding } from "./layout";
+import { fetchTenantBranding, resolveTenantBootstrapStatus } from "./layout";
 import { DEFAULT_LANDING_PAGE, type SchoolLandingData } from "@/lib/api";
 import PlatformLandingPage from "@/components/public/PlatformLandingPage";
 import SchoolLandingPage from "@/components/public/SchoolLandingPage";
+import UnregisteredSubdomainScreen from "@/components/public/UnregisteredSubdomainScreen";
 import {
   buildDefaultNextPlatformDeck,
   buildDefaultNextTenantDeck,
@@ -151,6 +152,17 @@ export default async function HomePage() {
         platformNameAr={platformData.platform_name_ar}
         logoLightUrl={platformData.logo_light_url}
         motionConfig={platformData.landing_motion_config}
+      />
+    );
+  }
+
+  const tenantSlug = resolveTenantSlugFromHost(host, explicitTenant);
+  const bootstrapStatus = await resolveTenantBootstrapStatus(host, tenantSlug);
+  if (bootstrapStatus.status === "not_found") {
+    return (
+      <UnregisteredSubdomainScreen
+        slug={tenantSlug || host.split(".")[0] || "institution"}
+        baseDomain={getBaseDomain()}
       />
     );
   }

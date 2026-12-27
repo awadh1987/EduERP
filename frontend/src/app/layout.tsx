@@ -98,6 +98,46 @@ export async function fetchPlatformBranding(): Promise<SchoolBranding> {
   return PLATFORM_DEFAULT_BRANDING;
 }
 
+export async function resolveTenantBootstrapStatus(
+  host: string,
+  tenantSlug: string | null,
+): Promise<{
+  status: "root" | "active" | "not_found" | "suspended" | "error";
+  slug: string | null;
+  data?: Record<string, unknown>;
+}> {
+  if (!tenantSlug && isRootPlatformHost(host)) {
+    return { status: "root", slug: null };
+  }
+  const apiInternalUrl = resolveInternalApiUrl();
+  try {
+    const reqHeaders: Record<string, string> = {
+      Host: host,
+      "X-Forwarded-Host": host,
+    };
+    if (tenantSlug) {
+      reqHeaders["X-Tenant-Slug"] = tenantSlug;
+    }
+    const res = await fetch(`${apiInternalUrl}/api/v1/tenant/bootstrap`, {
+      headers: reqHeaders,
+      cache: "no-store",
+    });
+    if (res.status === 404) {
+      return { status: "not_found", slug: tenantSlug };
+    }
+    if (res.status === 403) {
+      return { status: "suspended", slug: tenantSlug };
+    }
+    if (res.ok) {
+      const data = (await res.json()) as Record<string, unknown>;
+      return { status: "active", slug: (data.slug as string) || tenantSlug, data };
+    }
+  } catch {
+    // Offline fallback
+  }
+  return { status: "error", slug: tenantSlug };
+}
+
 export async function fetchTenantBranding(): Promise<SchoolBranding> {
   const hdrs = await headers();
   const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
@@ -120,6 +160,9 @@ export async function fetchTenantBranding(): Promise<SchoolBranding> {
       headers: reqHeaders,
       cache: "no-store",
     });
+    if (res.status === 404) {
+      return fetchPlatformBranding();
+    }
     if (res.ok) {
       const data = await res.json();
       return {
@@ -292,6 +335,24 @@ export async function generateMetadata(): Promise<Metadata> {
   }
 
   const tenantSlug = resolveTenantSlugFromHost(host, explicitTenant);
+  const bootstrapCheck = await resolveTenantBootstrapStatus(host, tenantSlug);
+  if (bootstrapCheck.status === "not_found") {
+    return {
+      metadataBase,
+      title: "المنشأة غير مسجلة | Institution Subdomain Not Found — EduCloud ERP",
+      description:
+        "النطاق الفرعي المطلوب غير مسجل بعد في منصة سحابة التعليم المؤسسي. سجّل منشأتك التعليمية الآن.",
+      icons: {
+        icon: [
+          { url: "/media/platform/branding/favicon.ico", sizes: "any" },
+          { url: "/media/platform/branding/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+        ],
+        shortcut: "/media/platform/branding/favicon.ico",
+      },
+      robots: { index: false, follow: false },
+    };
+  }
+
   const [brand, landingMeta] = await Promise.all([
     fetchTenantBranding(),
     fetchTenantLandingMeta(host, tenantSlug),

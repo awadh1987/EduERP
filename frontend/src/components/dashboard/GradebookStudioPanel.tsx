@@ -83,15 +83,63 @@ function resolveLocalGrade(pct: number, bands: ScaleBand[]): { letter: string; g
   return { letter: "F", gpa: 0 };
 }
 
+interface TranscriptCourseItem {
+  subject_id: string;
+  course_code: string;
+  course_name_en: string;
+  course_name_ar: string;
+  credit_hours: number;
+  year_code: string;
+  year_en: string;
+  year_ar: string;
+  percentage: number | null;
+  letter_grade: string;
+  gpa_points: number | null;
+  quality_points: number;
+  status: string;
+}
+
+interface TranscriptSummaryPayload {
+  student: {
+    id: string;
+    admission_no: string;
+    full_name_en: string;
+    full_name_ar: string;
+    program_en?: string | null;
+    program_ar?: string | null;
+    campus_en?: string | null;
+    campus_ar?: string | null;
+    required_credit_hours: number;
+  };
+  grading_scale: { code: string; name_en: string; name_ar: string };
+  enrolled_credit_hours: number;
+  graded_credit_hours: number;
+  earned_credit_hours: number;
+  total_quality_points: number;
+  cumulative_gpa: number;
+  academic_standing_en: string;
+  academic_standing_ar: string;
+  courses: TranscriptCourseItem[];
+}
+
 export default function GradebookStudioPanel({
   campusId,
   yearId,
+  showCreditHourTab = false,
 }: {
   campusId?: string | null;
   yearId?: string | null;
+  showCreditHourTab?: boolean;
 }) {
   const { locale } = useLocale();
   const isAr = locale === "ar";
+  const [studioTab, setStudioTab] = useState<"gradebook" | "credit_transcript">("gradebook");
+  const [transcriptStudents, setTranscriptStudents] = useState<
+    Array<{ id: string; admission_no?: string; full_name_en?: string; full_name_ar?: string }>
+  >([]);
+  const [selectedTranscriptStudentId, setSelectedTranscriptStudentId] = useState("");
+  const [transcriptData, setTranscriptData] = useState<TranscriptSummaryPayload | null>(null);
+  const [loadingTranscript, setLoadingTranscript] = useState(false);
 
   const [years, setYears] = useState<YearOpt[]>([]);
   const [terms, setTerms] = useState<TermOpt[]>([]);
@@ -186,6 +234,37 @@ export default function GradebookStudioPanel({
   useEffect(() => {
     loadGrid();
   }, [loadGrid]);
+
+  useEffect(() => {
+    if (!showCreditHourTab || studioTab !== "credit_transcript") return;
+    clientApiFetch<
+      | Array<{ id: string; admission_no?: string; full_name_en?: string; full_name_ar?: string }>
+      | { items?: Array<{ id: string; admission_no?: string; full_name_en?: string; full_name_ar?: string }> }
+    >("/api/v1/sis/students", { locale })
+      .then((res) => {
+        const list = Array.isArray(res) ? res : res.items || [];
+        setTranscriptStudents(list);
+        if (list.length > 0 && !selectedTranscriptStudentId) {
+          setSelectedTranscriptStudentId(list[0].id);
+        }
+      })
+      .catch(() => {});
+  }, [showCreditHourTab, studioTab, locale, selectedTranscriptStudentId]);
+
+  useEffect(() => {
+    if (!showCreditHourTab || studioTab !== "credit_transcript" || !selectedTranscriptStudentId) return;
+    setLoadingTranscript(true);
+    clientApiFetch<TranscriptSummaryPayload>(
+      `/api/v1/academics/students/${selectedTranscriptStudentId}/transcript-summary`,
+      { locale },
+    )
+      .then((res) => setTranscriptData(res))
+      .catch((e) => {
+        setTranscriptData(null);
+        setBanner({ kind: "err", text: e instanceof Error ? e.message : "Failed to load transcript summary." });
+      })
+      .finally(() => setLoadingTranscript(false));
+  }, [showCreditHourTab, studioTab, selectedTranscriptStudentId, locale]);
 
   // Flat ordered columns (grouped by category)
   const groupedColumns = useMemo(() => {
@@ -547,6 +626,28 @@ export default function GradebookStudioPanel({
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            {showCreditHourTab && (
+              <div className="flex rounded-xl bg-white/10 p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setStudioTab("gradebook")}
+                  className={`rounded-lg px-3 py-1.5 transition ${
+                    studioTab === "gradebook" ? "bg-white text-slate-900" : "text-white hover:bg-white/10"
+                  }`}
+                >
+                  {isAr ? "جدول الدرجات" : "Gradebook Grid"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudioTab("credit_transcript")}
+                  className={`rounded-lg px-3 py-1.5 transition ${
+                    studioTab === "credit_transcript" ? "bg-white text-slate-900" : "text-white hover:bg-white/10"
+                  }`}
+                >
+                  🎓 {isAr ? "الساعات المعتمدة والسجل الأكاديمي" : "Credit Hours & Transcript"}
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setScaleModalOpen(true)}
@@ -589,6 +690,138 @@ export default function GradebookStudioPanel({
         </div>
       )}
 
+      {/* University Credit-Hour Registration & Official Transcript Summary View */}
+      {showCreditHourTab && studioTab === "credit_transcript" && (
+        <div className="space-y-4 rounded-2xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3 dark:border-white/10">
+            <div>
+              <h3 className="text-sm font-extrabold">
+                🎓 {isAr ? "تسجيل الساعات المعتمدة وملخص السجل الأكاديمي (GPA)" : "Credit-Hour Registration & Official Transcript Summary"}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                {isAr
+                  ? "احتساب تلقائي للساعات المسجلة والمكتسبة والمعدل التراكمي مع طباعة السجل الأكاديمي الرسمي PDF بختم المنشأة ورمز QR."
+                  : "Live enrolled/earned credit hours and cumulative GPA calculation with one-click Tenant-Branded Official Transcript PDF."}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedTranscriptStudentId}
+                onChange={(e) => setSelectedTranscriptStudentId(e.target.value)}
+                className="rounded-lg border px-3 py-1.5 font-semibold dark:bg-slate-950"
+              >
+                <option value="">{isAr ? "اختر الطالب الجامعي..." : "Select Student..."}</option>
+                {transcriptStudents.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {isAr ? s.full_name_ar || s.full_name_en : s.full_name_en || s.full_name_ar} ({s.admission_no})
+                  </option>
+                ))}
+              </select>
+              {selectedTranscriptStudentId && (
+                <a
+                  href={`/api/v1/academics/students/${selectedTranscriptStudentId}/transcript-pdf?lang=${locale}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg bg-indigo-600 px-3.5 py-1.5 font-bold text-white hover:bg-indigo-700"
+                >
+                  🖨️ {isAr ? "السجل الأكاديمي الرسمي PDF" : "Official Transcript PDF"}
+                </a>
+              )}
+            </div>
+          </div>
+
+          {loadingTranscript ? (
+            <div className="py-8 text-center text-slate-500">
+              {isAr ? "جاري احتساب الساعات المعتمدة والمعدل التراكمي..." : "Computing enrolled credits & cumulative GPA..."}
+            </div>
+          ) : !transcriptData ? (
+            <div className="py-8 text-center text-slate-400">
+              {isAr ? "اختر طالباً لعرض ملخص الساعات المعتمدة والسجل الأكاديمي." : "Select a student to inspect credit hours & transcript summary."}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border bg-slate-50 p-3 dark:border-white/10 dark:bg-slate-800">
+                  <div className="text-[11px] text-slate-500">{isAr ? "الساعات المسجلة" : "Enrolled Credits"}</div>
+                  <div className="mt-1 font-mono text-lg font-extrabold text-indigo-700 dark:text-indigo-300">
+                    {transcriptData.enrolled_credit_hours.toFixed(1)}
+                  </div>
+                </div>
+                <div className="rounded-xl border bg-slate-50 p-3 dark:border-white/10 dark:bg-slate-800">
+                  <div className="text-[11px] text-slate-500">{isAr ? "الساعات المكتسبة" : "Earned Credits"}</div>
+                  <div className="mt-1 font-mono text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
+                    {transcriptData.earned_credit_hours.toFixed(1)} / {transcriptData.student.required_credit_hours}
+                  </div>
+                </div>
+                <div className="rounded-xl border bg-slate-50 p-3 dark:border-white/10 dark:bg-slate-800">
+                  <div className="text-[11px] text-slate-500">{isAr ? "المعدل التراكمي (CGPA)" : "Cumulative GPA"}</div>
+                  <div className="mt-1 font-mono text-lg font-extrabold text-slate-900 dark:text-white">
+                    {transcriptData.cumulative_gpa.toFixed(2)} / 4.00
+                  </div>
+                </div>
+                <div className="rounded-xl border bg-slate-50 p-3 dark:border-white/10 dark:bg-slate-800">
+                  <div className="text-[11px] text-slate-500">{isAr ? "الوضع الأكاديمي" : "Academic Standing"}</div>
+                  <div className="mt-1 text-xs font-extrabold text-teal-700 dark:text-teal-300">
+                    {isAr ? transcriptData.academic_standing_ar : transcriptData.academic_standing_en}
+                  </div>
+                </div>
+              </div>
+
+              {transcriptData.courses.length === 0 ? (
+                <div className="rounded-xl border border-dashed p-6 text-center text-slate-500">
+                  {isAr ? "لا توجد مقررات مسجلة أو مرصودة لهذا الطالب بعد." : "No courses registered or graded for this student yet."}
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border dark:border-white/10">
+                  <table className="w-full text-start">
+                    <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                      <tr>
+                        <th className="px-3 py-2">{isAr ? "الرمز" : "Code"}</th>
+                        <th className="px-3 py-2">{isAr ? "المقرر" : "Course"}</th>
+                        <th className="px-3 py-2">{isAr ? "الساعات" : "Credits"}</th>
+                        <th className="px-3 py-2">{isAr ? "النسبة %" : "Score %"}</th>
+                        <th className="px-3 py-2">{isAr ? "التقدير" : "Grade"}</th>
+                        <th className="px-3 py-2">{isAr ? "النقاط" : "GPA"}</th>
+                        <th className="px-3 py-2">{isAr ? "نقاط الجودة" : "Quality Pts"}</th>
+                        <th className="px-3 py-2">{isAr ? "الحالة" : "Status"}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y dark:divide-white/5">
+                      {transcriptData.courses.map((c, idx) => (
+                        <tr key={`${c.subject_id}-${idx}`}>
+                          <td className="px-3 py-2 font-mono font-bold">{c.course_code}</td>
+                          <td className="px-3 py-2 font-semibold">{isAr ? c.course_name_ar : c.course_name_en}</td>
+                          <td className="px-3 py-2 font-mono">{c.credit_hours.toFixed(1)}</td>
+                          <td className="px-3 py-2 font-mono">{c.percentage !== null ? `${c.percentage.toFixed(1)}%` : "—"}</td>
+                          <td className="px-3 py-2 font-mono font-bold">{c.letter_grade}</td>
+                          <td className="px-3 py-2 font-mono">{c.gpa_points !== null ? c.gpa_points.toFixed(2) : "—"}</td>
+                          <td className="px-3 py-2 font-mono">{c.quality_points.toFixed(2)}</td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                c.status === "PASSED"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : c.status === "FAILED"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-sky-100 text-sky-800"
+                              }`}
+                            >
+                              {c.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(!showCreditHourTab || studioTab === "gradebook") && (
+      <>
       {/* Filter Selectors */}
       <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs md:grid-cols-5">
         <div>
@@ -1181,6 +1414,8 @@ export default function GradebookStudioPanel({
           </div>
         )}
       </CrudModal>
+      </>
+      )}
     </div>
   );
 }
