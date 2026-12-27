@@ -38,8 +38,10 @@ from app.core.security import (
     assert_campus_access,
     has_permission,
     require_permission,
+    resolve_campus_scope,
 )
 from app.core.state_machines import (
+    normalize_invoice_status,
     validate_approval_transition,
     validate_invoice_transition,
     validate_receipt_transition,
@@ -50,11 +52,15 @@ from app.modules.communications.communications_service import (
     enqueue_templated_notification,
 )
 from app.modules.finance.gl_service import (
+    ACCOUNT_ONLINE_CLEARING,
+    ACCOUNT_UNALLOCATED_RECEIPTS,
+    JournalLineInput,
     compute_base_currency_amount,
     compute_budget_vs_actual,
     compute_income_statement,
     compute_trial_balance,
     post_invoice_journal,
+    post_journal_entry,
     post_receipt_journal,
     quantize_fx,
     quantize_money,
@@ -918,6 +924,8 @@ async def create_student_invoice(
             created_by=current_user.user_id,
             currency_code=inv_currency,
             fx_rate_used=inv_fx_rate,
+            base_currency=base_currency,
+            idempotency_key=f"inv:{inv['id']}",
         )
     await db.commit()
     return {
@@ -1102,6 +1110,8 @@ async def generate_batch_installment_invoices(
                 created_by=current_user.user_id,
                 currency_code=batch_currency,
                 fx_rate_used=batch_fx_rate,
+                base_currency=base_currency,
+                idempotency_key=f"inv:{inv_id}",
             )
             created_count += 1
 
@@ -1188,6 +1198,7 @@ async def list_student_invoices(
 @finance_router.post("/invoices/{invoice_id}/issue")
 async def issue_draft_student_invoice(
     invoice_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
@@ -1230,6 +1241,8 @@ async def issue_draft_student_invoice(
         created_by=current_user.user_id,
         currency_code=str(inv["currency_code"]),
         fx_rate_used=quantize_fx(inv["fx_rate_used"]),
+        base_currency=(tenant.currency_code or "YER").upper(),
+        idempotency_key=f"inv:{inv['id']}",
     )
     await db.commit()
     return {
@@ -1345,6 +1358,7 @@ async def decide_approval_request(
 async def void_student_invoice(
     invoice_id: UUID,
     payload: InvoiceVoidRequest,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
@@ -1365,6 +1379,14 @@ async def void_student_invoice(
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student invoice not found.")
     assert_campus_access(current_user, inv["campus_id"])
+    if quantize_money(inv["paid_amount"]) > Decimal("0.00"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "[INVOICE_HAS_PAYMENTS] Cannot void an invoice that already has verified payments "
+                f"(paid_amount={quantize_money(inv['paid_amount'])}). Reverse or refund the receipts first."
+            ),
+        )
 
     has_approved = False
     if payload.approval_request_id is not None:
@@ -1444,6 +1466,7 @@ async def void_student_invoice(
             reversal_date=date.today(),
             reason=f"Void invoice {inv['invoice_no']}: {payload.reason}",
             reversed_by=current_user.user_id,
+            base_currency=(tenant.currency_code or "YER").upper(),
         )
 
     await db.execute(
@@ -1514,7 +1537,8 @@ async def collect_payment_receipt(
             text(
                 """
                 SELECT id, student_id, campus_id, funding_source, net_amount, paid_amount, status,
-                       COALESCE(currency_code, :default_cur) AS currency_code
+                       COALESCE(currency_code, :default_cur) AS currency_code,
+                       COALESCE(fx_rate_used, 1.000000) AS fx_rate_used
                 FROM student_invoices
                 WHERE id = :invoice_id
                 FOR UPDATE
@@ -1645,6 +1669,9 @@ async def collect_payment_receipt(
             created_by=current_user.user_id,
             currency_code=rcp_currency,
             fx_rate_used=rcp_fx_rate,
+            base_currency=base_currency,
+            invoice_fx_rate=quantize_fx(inv["fx_rate_used"]) if rcp_currency == inv_currency else None,
+            idempotency_key=f"rcp:{rec['id']}",
         )
         await _enqueue_fee_receipt_notification(
             db,
@@ -1862,7 +1889,8 @@ async def verify_bank_transfer_receipt(
                        COALESCE(pr.base_currency_amount, pr.amount) AS base_currency_amount,
                        si.campus_id, si.funding_source, si.net_amount, si.paid_amount,
                        si.status AS invoice_status,
-                       COALESCE(si.currency_code, :default_cur) AS invoice_currency
+                       COALESCE(si.currency_code, :default_cur) AS invoice_currency,
+                       COALESCE(si.fx_rate_used, 1.000000) AS invoice_fx_rate
                 FROM payment_receipts pr
                 JOIN student_invoices si ON si.id = pr.invoice_id
                 WHERE pr.id = :rid
@@ -1958,6 +1986,9 @@ async def verify_bank_transfer_receipt(
         created_by=current_user.user_id,
         currency_code=rcp_currency,
         fx_rate_used=fx_rate,
+        base_currency=base_currency,
+        invoice_fx_rate=quantize_fx(rec["invoice_fx_rate"]) if rcp_currency == inv_currency else None,
+        idempotency_key=f"rcp:{rec['id']}",
     )
     await _enqueue_fee_receipt_notification(
         db,
@@ -2037,7 +2068,8 @@ async def handle_payment_gateway_webhook(
             text(
                 """
                 SELECT id, student_id, campus_id, funding_source, net_amount, paid_amount, status,
-                       COALESCE(currency_code, :default_cur) AS currency_code
+                       COALESCE(currency_code, :default_cur) AS currency_code,
+                       COALESCE(fx_rate_used, 1.000000) AS fx_rate_used
                 FROM student_invoices
                 WHERE id = :inv_id
                 FOR UPDATE
@@ -2052,16 +2084,14 @@ async def handle_payment_gateway_webhook(
     net_amt = quantize_money(inv["net_amount"])
     paid_amt = quantize_money(inv["paid_amount"])
     pay_amt = quantize_money(payload.amount)
-    if paid_amt + pay_amt > net_amt:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Webhook amount exceeds balance.")
-
-    tx_currency = (payload.currency_code or inv["currency_code"] or tenant.currency_code).upper()
+    inv_currency = str(inv["currency_code"] or tenant.currency_code).upper()
+    tx_currency = (payload.currency_code or inv_currency).upper()
     base_currency = (tenant.currency_code or "YER").upper()
     fx_rate = (
         quantize_fx(payload.fx_rate_used)
         if payload.fx_rate_used is not None
         else await resolve_locked_fx_rate(
-            db, base_currency=base_currency, quote_currency=tx_currency
+            db, base_currency=base_currency, quote_currency=tx_currency, as_of_date=date.today()
         )
     )
     base_amt = compute_base_currency_amount(
@@ -2070,6 +2100,108 @@ async def handle_payment_gateway_webhook(
         fx_rate_used=fx_rate,
         base_currency=base_currency,
     )
+
+    inv_status = normalize_invoice_status(str(inv["status"]))
+    if tx_currency == inv_currency:
+        applied_amt = pay_amt
+        invoice_fx = quantize_fx(inv["fx_rate_used"])
+    elif inv_currency == base_currency:
+        applied_amt = base_amt
+        invoice_fx = None
+    else:
+        applied_amt = None
+        invoice_fx = None
+
+    suspense_reason: str | None = None
+    if inv_status in {"VOIDED", "DRAFT", "PAID"}:
+        suspense_reason = f"INVOICE_{inv_status}"
+    elif applied_amt is None:
+        suspense_reason = "CURRENCY_MISMATCH"
+    elif paid_amt + applied_amt > net_amt:
+        suspense_reason = "OVERPAYMENT"
+
+    if suspense_reason is not None:
+        unalloc_idem = f"unalloc:{idem_key}"
+        existing_unalloc = (
+            await db.execute(
+                text("SELECT id::text AS id, journal_entry_id::text AS je_id FROM unallocated_receipts WHERE idempotency_key = :k"),
+                {"k": unalloc_idem},
+            )
+        ).mappings().first()
+        if existing_unalloc:
+            return {
+                "gateway": gateway,
+                "status": "ROUTED_TO_SUSPENSE",
+                "reason": suspense_reason,
+                "unallocated_receipt_id": existing_unalloc["id"],
+                "idempotent_replay": True,
+            }
+        gl_result = await post_journal_entry(
+            db,
+            campus_id=inv["campus_id"],
+            entry_date=date.today(),
+            reference_type="PAYMENT",
+            reference_id=inv["id"],
+            description=f"Unallocated webhook capture ({suspense_reason}) via {gateway} ({payload.transaction_id})",
+            lines=[
+                JournalLineInput(account_code=ACCOUNT_ONLINE_CLEARING, debit=pay_amt),
+                JournalLineInput(account_code=ACCOUNT_UNALLOCATED_RECEIPTS, credit=pay_amt),
+            ],
+            created_by=None,
+            entry_prefix="SUSP-JE",
+            currency_code=tx_currency,
+            fx_rate_used=fx_rate,
+            base_currency=base_currency,
+            idempotency_key=unalloc_idem,
+        )
+        unalloc_id = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO unallocated_receipts (
+                        source, reason, campus_id, invoice_id, student_id,
+                        amount, currency_code, fx_rate_used, base_currency_amount,
+                        payment_method, external_reference, idempotency_key,
+                        journal_entry_id, status
+                    )
+                    VALUES (
+                        :src, :reason, :cid, :iid, :sid,
+                        :amt, :cur, :fx, :base_amt,
+                        :pmethod, :eref, :ikey,
+                        CAST(:jeid AS uuid), 'OPEN'
+                    )
+                    RETURNING id::text
+                    """
+                ),
+                {
+                    "src": f"gateway:{gateway.lower()[:40]}",
+                    "reason": suspense_reason,
+                    "cid": inv["campus_id"],
+                    "iid": inv["id"],
+                    "sid": inv["student_id"],
+                    "amt": pay_amt,
+                    "cur": tx_currency,
+                    "fx": fx_rate,
+                    "base_amt": base_amt,
+                    "pmethod": payload.payment_method,
+                    "eref": payload.transaction_id,
+                    "ikey": unalloc_idem,
+                    "jeid": gl_result["journal_entry_id"],
+                },
+            )
+        ).scalar_one()
+        await db.commit()
+        return {
+            "gateway": gateway,
+            "status": "ROUTED_TO_SUSPENSE",
+            "reason": suspense_reason,
+            "unallocated_receipt_id": unalloc_id,
+            "currency_code": tx_currency,
+            "fx_rate_used": float(fx_rate),
+            "base_currency_amount": float(base_amt),
+            "journal_entry": gl_result,
+            "idempotent_replay": False,
+        }
 
     receipt_no = f"GW-RCP-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
     rec_id = (
@@ -2105,8 +2237,9 @@ async def handle_payment_gateway_webhook(
         )
     ).scalar_one()
 
-    new_paid = paid_amt + pay_amt
-    new_status = "PAID" if new_paid >= net_amt else "PARTIAL"
+    new_paid = paid_amt + applied_amt
+    target_status = "PAID" if new_paid >= net_amt else "PARTIALLY_PAID"
+    new_status = validate_invoice_transition(inv["status"], target_status)
     await db.execute(
         text(
             "UPDATE student_invoices SET paid_amount = :p, status = :s, updated_at = NOW() WHERE id = :id"
@@ -2125,6 +2258,9 @@ async def handle_payment_gateway_webhook(
         created_by=None,
         currency_code=tx_currency,
         fx_rate_used=fx_rate,
+        base_currency=base_currency,
+        invoice_fx_rate=invoice_fx,
+        idempotency_key=f"gw-je:{idem_key}",
     )
     await db.execute(
         text(
@@ -2371,12 +2507,18 @@ async def export_bilingual_fee_receipt_pdf(
 async def get_trial_balance_report(
     campus_id: UUID | None = Query(default=None),
     as_of_date: date | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    if campus_id is not None:
-        assert_campus_access(current_user, campus_id)
-    return await compute_trial_balance(db, campus_id=campus_id, as_of_date=as_of_date)
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
+    return await compute_trial_balance(
+        db,
+        campus_id=eff_campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        as_of_date=as_of_date,
+        base_currency=(tenant.currency_code or "YER").upper(),
+    )
 
 
 @finance_router.get("/reports/income-statement")
@@ -2384,6 +2526,7 @@ async def get_income_statement_report(
     start_date: date = Query(...),
     end_date: date = Query(...),
     campus_id: UUID | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
@@ -2392,10 +2535,14 @@ async def get_income_statement_report(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="end_date must be on or after start_date.",
         )
-    if campus_id is not None:
-        assert_campus_access(current_user, campus_id)
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
     return await compute_income_statement(
-        db, start_date=start_date, end_date=end_date, campus_id=campus_id
+        db,
+        start_date=start_date,
+        end_date=end_date,
+        campus_id=eff_campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        base_currency=(tenant.currency_code or "YER").upper(),
     )
 
 
@@ -2405,16 +2552,18 @@ async def get_budget_vs_actual_report(
     campus_id: UUID | None = Query(default=None),
     reporting_currency: str = Query(default="USD", min_length=3, max_length=3),
     fx_rate_override: Decimal | None = Query(default=None, gt=Decimal("0")),
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Returns H1, H2, and annual Budget vs. Actual figures (YER & USD) with CapEx vs. OpEx variance warnings."""
-    if campus_id is not None:
-        assert_campus_access(current_user, campus_id)
+    """Returns H1, H2, and annual Budget vs. Actual figures with CapEx vs. OpEx variance warnings."""
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
     return await compute_budget_vs_actual(
         db,
         academic_year_id=academic_year_id,
-        campus_id=campus_id,
+        campus_id=eff_campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        base_currency=(tenant.currency_code or "YER").upper(),
         reporting_currency=reporting_currency,
         fx_rate_override=fx_rate_override,
     )
@@ -2514,13 +2663,21 @@ async def get_shareholders_and_custodian_equity(
 
 @finance_router.get("/receipts")
 async def list_all_receipts(
+    campus_id: UUID | None = Query(default=None),
     verification_status: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
-    _user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
     conds = ["1=1"]
     params: dict[str, Any] = {"lim": limit}
+    if eff_campus_id is not None:
+        conds.append("si.campus_id = :campus_id")
+        params["campus_id"] = eff_campus_id
+    elif allowed_campus_ids is not None:
+        conds.append("si.campus_id = ANY(:allowed_campuses)")
+        params["allowed_campuses"] = allowed_campus_ids
     if verification_status:
         conds.append("r.verification_status = :vs")
         params["vs"] = verification_status.strip().upper()
@@ -2536,6 +2693,7 @@ async def list_all_receipts(
                        COALESCE(r.external_reference, '') AS external_reference,
                        r.proof_attachment_url, r.verification_status, r.paid_at
                 FROM payment_receipts r
+                JOIN student_invoices si ON si.id = r.invoice_id
                 LEFT JOIN students s ON s.id = r.student_id
                 WHERE {' AND '.join(conds)}
                 ORDER BY r.paid_at DESC
@@ -2556,22 +2714,33 @@ async def list_all_receipts(
 
 @finance_router.get("/journals")
 async def list_recent_journals(
+    campus_id: UUID | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    _user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
+    conds = ["1=1"]
+    params: dict[str, Any] = {"lim": limit}
+    if eff_campus_id is not None:
+        conds.append("campus_id = :campus_id")
+        params["campus_id"] = eff_campus_id
+    elif allowed_campus_ids is not None:
+        conds.append("campus_id = ANY(:allowed_campuses)")
+        params["allowed_campuses"] = allowed_campus_ids
     rows = (
         await db.execute(
             text(
-                """
+                f"""
                 SELECT id::text AS id, entry_no, entry_date::text AS entry_date,
-                       reference_type, description, status, created_at
+                       reference_type, description, status, adjustment_type, created_at
                 FROM journal_entries
+                WHERE {' AND '.join(conds)}
                 ORDER BY created_at DESC
                 LIMIT :lim
                 """
             ),
-            {"lim": limit},
+            params,
         )
     ).mappings().all()
     out = []

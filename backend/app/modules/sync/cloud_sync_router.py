@@ -212,6 +212,8 @@ def _parse_date(val: Any) -> date:
 async def _apply_payment_receipt(
     db: AsyncSession,
     event: EdgeOutboxEvent,
+    *,
+    base_currency: str = "YER",
 ) -> dict[str, Any] | None:
     """Append-only receipt ingestion with idempotency_key deduplication, FX snapshot & GL auto-posting."""
     p = event.payload
@@ -250,18 +252,21 @@ async def _apply_payment_receipt(
         raise ValueError(f"Referenced student_invoice {invoice_id} does not exist on Cloud.")
 
     student_id = UUID(str(p["student_id"])) if p.get("student_id") else inv["student_id"]
+    norm_base = (base_currency or "YER").strip().upper()
     inv_currency = str(inv["currency_code"]).upper()
     tx_currency = str(p.get("currency_code") or inv_currency).upper()
     fx_rate = (
         quantize_fx(Decimal(str(p["fx_rate_used"])))
         if p.get("fx_rate_used") is not None
-        else await resolve_locked_fx_rate(db, base_currency="YER", quote_currency=tx_currency)
+        else await resolve_locked_fx_rate(
+            db, base_currency=norm_base, quote_currency=tx_currency, as_of_date=_as_utc(event.timestamp).date()
+        )
     )
     base_amount = (
         quantize_money(Decimal(str(p["base_currency_amount"])))
         if p.get("base_currency_amount") is not None
         else compute_base_currency_amount(
-            amount, currency_code=tx_currency, fx_rate_used=fx_rate, base_currency="YER"
+            amount, currency_code=tx_currency, fx_rate_used=fx_rate, base_currency=norm_base
         )
     )
 
@@ -347,6 +352,8 @@ async def _apply_payment_receipt(
             created_by=received_by,
             currency_code=tx_currency,
             fx_rate_used=fx_rate,
+            base_currency=norm_base,
+            idempotency_key=f"edge-rcp:{idempotency_key}",
         )
     return None
 
@@ -877,7 +884,12 @@ async def push_edge_sync_batch(
 
         try:
             async with db.begin_nested():
-                conflict_note = await handler(db, ev)
+                if ev.entity_table == "payment_receipts":
+                    conflict_note = await _apply_payment_receipt(
+                        db, ev, base_currency=(tenant.currency_code or "YER").upper()
+                    )
+                else:
+                    conflict_note = await handler(db, ev)
                 await db.execute(
                     text(
                         """

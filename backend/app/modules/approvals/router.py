@@ -1305,6 +1305,9 @@ async def _apply_decision(
                 approval_instance_id=str(instance_id),
                 approved_by_user_id=current_user.user_id,
                 payload_sha256=str(instance["payload_sha256"]),
+                campus_id=instance["campus_id"],
+                maker_user_id=str(instance["maker_user_id"]),
+                base_currency=(tenant.currency_code or "YER").upper(),
             )
         except ApprovalEngineError as exc:
             _raise_http(exc)

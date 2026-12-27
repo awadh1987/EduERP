@@ -22,6 +22,7 @@ from app.core.security import (
     assert_campus_access,
     has_permission,
     require_permission,
+    resolve_campus_scope,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 from app.modules.finance.gl_service import (
@@ -38,6 +39,8 @@ from app.modules.finance.gl_service import (
     ACCOUNT_RETAINED_SURPLUS,
     JournalLineInput,
     PAYMENT_METHOD_ASSET_ACCOUNT,
+    approve_and_post_journal_entry,
+    compute_account_ledger,
     compute_ar_aging,
     compute_balance_sheet,
     compute_base_currency_amount,
@@ -46,8 +49,10 @@ from app.modules.finance.gl_service import (
     post_journal_entry,
     quantize_fx,
     quantize_money,
+    reject_journal_entry,
     resolve_locked_fx_rate,
     reverse_journal_entry,
+    submit_journal_entry,
 )
 
 subledgers_router = APIRouter(prefix="/api/v1/finance", tags=["Finance Subledgers & Period Controls"])
@@ -153,7 +158,23 @@ class ManualJournalCreate(BaseModel):
     description: str = Field(..., min_length=4, max_length=500)
     currency_code: str = Field(default="YER", min_length=3, max_length=3)
     fx_rate_used: Decimal | None = Field(default=None, gt=Decimal("0"))
+    adjustment_type: Literal["STANDARD", "OPENING_BALANCE", "SYSTEM_ADJUSTMENT"] = "STANDARD"
+    submit_for_approval: bool = True
+    idempotency_key: str | None = Field(default=None, max_length=160)
     lines: list[ManualJournalLineSpec] = Field(..., min_length=2)
+
+
+class JournalRejectRequest(BaseModel):
+    reason: str = Field(..., min_length=4, max_length=400)
+
+
+class FxRateUpsertRequest(BaseModel):
+    base_currency: str = Field(..., min_length=3, max_length=3)
+    quote_currency: str = Field(..., min_length=3, max_length=3)
+    rate: Decimal = Field(..., gt=Decimal("0"))
+    effective_date: date
+    lock_immediately: bool = True
+    notes: str | None = Field(default=None, max_length=400)
 
 
 class JournalReversalRequest(BaseModel):
@@ -166,7 +187,9 @@ class EquityContributionCreate(BaseModel):
     partner_code: str = Field(..., min_length=2, max_length=40)
     partner_name_en: str = Field(..., min_length=2, max_length=160)
     partner_name_ar: str = Field(..., min_length=2, max_length=160)
-    role_type: Literal["FOUNDER_PARTNER", "INVESTOR_PARTNER", "CUSTODIAN_COLLECTOR", "INSTITUTION"] = "FOUNDER_PARTNER"
+    role_type: Literal[
+        "FOUNDER", "MANAGING_PARTNER", "INVESTOR", "CUSTODIAN_PARTNER", "INSTITUTIONAL"
+    ] = "FOUNDER"
     shares_count: Decimal = Field(..., gt=Decimal("0"))
     capital_amount: Decimal = Field(..., gt=Decimal("0"))
     ownership_pct: Decimal = Field(..., gt=Decimal("0"), le=Decimal("100"))
@@ -310,18 +333,46 @@ class YearEndCloseRequest(BaseModel):
 @subledgers_router.post("/journals", status_code=status.HTTP_201_CREATED)
 async def create_manual_journal_entry(
     payload: ManualJournalCreate,
+    idempotency_header: str | None = Header(default=None, alias="Idempotency-Key"),
     tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Posts a manually constructed balanced General Ledger journal entry."""
+    """Creates a balanced manual GL journal in DRAFT or PENDING_APPROVAL status (ACC-C05).
+
+    Manual journals NEVER post directly to the ledger; a different authorized approver must call
+    ``POST /api/v1/finance/journals/{entry_id}/approve`` (Segregation of Duties). Direct postings
+    to control accounts (AR/AP/Cash/Bank/Salaries/Wallets) are blocked unless explicitly marked
+    as an authorized ``OPENING_BALANCE`` or ``SYSTEM_ADJUSTMENT``.
+    """
     assert_campus_access(current_user, payload.campus_id)
+    if payload.adjustment_type != "STANDARD":
+        if not (
+            has_permission(current_user.permissions, "finance.gl.adjust")
+            or has_permission(current_user.permissions, "finance.approvals.approve")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Creating a {payload.adjustment_type} journal overriding control accounts "
+                    "requires 'finance.gl.adjust' or 'finance.approvals.approve' permission."
+                ),
+            )
     base_currency = (tenant.currency_code or "YER").upper()
     tx_currency = payload.currency_code.upper()
     fx_rate = (
         quantize_fx(payload.fx_rate_used)
         if payload.fx_rate_used is not None
-        else await resolve_locked_fx_rate(db, base_currency=base_currency, quote_currency=tx_currency)
+        else await resolve_locked_fx_rate(
+            db,
+            base_currency=base_currency,
+            quote_currency=tx_currency,
+            as_of_date=payload.entry_date,
+        )
+    )
+    idem_key = (idempotency_header or payload.idempotency_key or "").strip() or None
+    target_state: Literal["DRAFT", "PENDING_APPROVAL"] = (
+        "PENDING_APPROVAL" if payload.submit_for_approval else "DRAFT"
     )
     je = await post_journal_entry(
         db,
@@ -339,9 +390,77 @@ async def create_manual_journal_entry(
         currency_code=tx_currency,
         fx_rate_used=fx_rate,
         base_currency=base_currency,
+        idempotency_key=idem_key,
+        adjustment_type=payload.adjustment_type,
+        target_status=target_state,
+        block_control_accounts=(payload.adjustment_type == "STANDARD"),
     )
     await db.commit()
     return je
+
+
+@subledgers_router.post("/journals/{entry_id}/submit")
+async def submit_manual_journal(
+    entry_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Transitions a DRAFT manual journal to PENDING_APPROVAL."""
+    orig_campus = (
+        await db.execute(text("SELECT campus_id FROM journal_entries WHERE id = :id"), {"id": entry_id})
+    ).scalar_one_or_none()
+    if orig_campus is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Journal entry not found.")
+    assert_campus_access(current_user, orig_campus)
+    result = await submit_journal_entry(
+        db, journal_entry_id=entry_id, submitted_by=UUID(current_user.user_id)
+    )
+    await db.commit()
+    return result
+
+
+@subledgers_router.post("/journals/{entry_id}/approve")
+async def approve_manual_journal(
+    entry_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.approvals.approve")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Approves and posts a PENDING_APPROVAL manual journal (enforcing creator != approver SoD)."""
+    orig_campus = (
+        await db.execute(text("SELECT campus_id FROM journal_entries WHERE id = :id"), {"id": entry_id})
+    ).scalar_one_or_none()
+    if orig_campus is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Journal entry not found.")
+    assert_campus_access(current_user, orig_campus)
+    result = await approve_and_post_journal_entry(
+        db, journal_entry_id=entry_id, approver_id=UUID(current_user.user_id)
+    )
+    await db.commit()
+    return result
+
+
+@subledgers_router.post("/journals/{entry_id}/reject")
+async def reject_manual_journal(
+    entry_id: UUID,
+    payload: JournalRejectRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.approvals.approve")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Rejects a PENDING_APPROVAL manual journal (creator != reviewer)."""
+    orig_campus = (
+        await db.execute(text("SELECT campus_id FROM journal_entries WHERE id = :id"), {"id": entry_id})
+    ).scalar_one_or_none()
+    if orig_campus is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Journal entry not found.")
+    assert_campus_access(current_user, orig_campus)
+    result = await reject_journal_entry(
+        db,
+        journal_entry_id=entry_id,
+        rejected_by=UUID(current_user.user_id),
+        reason=payload.reason,
+    )
+    await db.commit()
+    return result
 
 
 @subledgers_router.post("/journals/{entry_id}/reverse")
@@ -379,24 +498,165 @@ async def reverse_posted_journal(
 async def get_balance_sheet_report(
     campus_id: UUID | None = Query(default=None),
     as_of_date: date | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    if campus_id is not None:
-        assert_campus_access(current_user, campus_id)
-    return await compute_balance_sheet(db, as_of_date=as_of_date, campus_id=campus_id)
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
+    return await compute_balance_sheet(
+        db,
+        as_of_date=as_of_date,
+        campus_id=eff_campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        base_currency=(tenant.currency_code or "YER").upper(),
+    )
+
+
+@subledgers_router.get("/reports/account-ledger")
+async def get_account_ledger_report(
+    account_code: str = Query(..., min_length=3, max_length=30),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    campus_id: UUID | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    if start_date and end_date and end_date < start_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="end_date must be on or after start_date.",
+        )
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
+    return await compute_account_ledger(
+        db,
+        account_code=account_code,
+        start_date=start_date,
+        end_date=end_date,
+        campus_id=eff_campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        base_currency=(tenant.currency_code or "YER").upper(),
+    )
 
 
 @subledgers_router.get("/reports/ar-aging")
 async def get_ar_aging_report(
     campus_id: UUID | None = Query(default=None),
     as_of_date: date | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    if campus_id is not None:
-        assert_campus_access(current_user, campus_id)
-    return await compute_ar_aging(db, as_of_date=as_of_date, campus_id=campus_id)
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
+    return await compute_ar_aging(
+        db,
+        as_of_date=as_of_date,
+        campus_id=eff_campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        base_currency=(tenant.currency_code or "YER").upper(),
+    )
+
+
+@subledgers_router.post("/fx-rates", status_code=status.HTTP_201_CREATED)
+async def upsert_fx_rate(
+    payload: FxRateUpsertRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Records or updates an effective-dated FX rate (base_currency units per 1 quote_currency unit)."""
+    base = payload.base_currency.strip().upper()
+    quote = payload.quote_currency.strip().upper()
+    if base == quote:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="base_currency and quote_currency must be distinct.",
+        )
+    rate = quantize_fx(payload.rate)
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO fx_rates (
+                    base_currency, quote_currency, rate, effective_date,
+                    locked_at, notes, created_by
+                )
+                VALUES (
+                    :base, :quote, :rate, :eff_date,
+                    CASE WHEN :lock_now THEN NOW() ELSE NULL END,
+                    :notes, CAST(:uid AS uuid)
+                )
+                ON CONFLICT (base_currency, quote_currency, effective_date)
+                DO UPDATE SET
+                    rate = EXCLUDED.rate,
+                    locked_at = COALESCE(EXCLUDED.locked_at, fx_rates.locked_at),
+                    notes = COALESCE(EXCLUDED.notes, fx_rates.notes)
+                RETURNING id::text AS id, base_currency, quote_currency, rate, effective_date, locked_at
+                """
+            ),
+            {
+                "base": base,
+                "quote": quote,
+                "rate": rate,
+                "eff_date": payload.effective_date,
+                "lock_now": payload.lock_immediately,
+                "notes": payload.notes,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {
+        "id": row["id"],
+        "base_currency": row["base_currency"],
+        "quote_currency": row["quote_currency"],
+        "rate": float(row["rate"]),
+        "effective_date": str(row["effective_date"]),
+        "locked_at": row["locked_at"].isoformat() if row["locked_at"] else None,
+    }
+
+
+@subledgers_router.get("/fx-rates")
+async def list_fx_rates(
+    base_currency: str | None = Query(default=None, min_length=3, max_length=3),
+    quote_currency: str | None = Query(default=None, min_length=3, max_length=3),
+    _current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if base_currency:
+        conds.append("base_currency = :base")
+        params["base"] = base_currency.strip().upper()
+    if quote_currency:
+        conds.append("quote_currency = :quote")
+        params["quote"] = quote_currency.strip().upper()
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT id::text AS id, base_currency, quote_currency, rate,
+                       effective_date, locked_at, notes
+                FROM fx_rates
+                WHERE {' AND '.join(conds)}
+                ORDER BY effective_date DESC, base_currency ASC, quote_currency ASC
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [
+        {
+            "id": r["id"],
+            "base_currency": r["base_currency"],
+            "quote_currency": r["quote_currency"],
+            "rate": float(r["rate"]),
+            "effective_date": str(r["effective_date"]),
+            "locked_at": r["locked_at"].isoformat() if r["locked_at"] else None,
+            "notes": r["notes"],
+        }
+        for r in rows
+    ]
 
 
 # ------------------------------------------------------------------
@@ -434,7 +694,7 @@ async def record_partner_equity_contribution(
                 VALUES (
                     :code, :name_en, :name_ar, :role_type,
                     :shares, :capital, :cur, :fx,
-                    :pct, 'CREDIT', 'ACTIVE', :gl_code, :eff_date
+                    :pct, 'CONTRIBUTION', 'ACTIVE', :gl_code, :eff_date
                 )
                 RETURNING id, partner_code, capital_amount
                 """
@@ -471,6 +731,7 @@ async def record_partner_equity_contribution(
         currency_code=tx_currency,
         fx_rate_used=fx_rate,
         base_currency=base_currency,
+        idempotency_key=f"equity-contrib:{row['id']}",
     )
     await db.execute(
         text("UPDATE shareholders_equity SET journal_entry_id = :je_id WHERE id = :id"),
@@ -1223,17 +1484,21 @@ async def pay_ap_vendor_bill(
 async def get_ap_aging_report(
     campus_id: UUID | None = Query(default=None),
     as_of_date: date | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("finance.ap.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    if campus_id is not None:
-        assert_campus_access(current_user, campus_id)
+    eff_campus_id, allowed_campus_ids = resolve_campus_scope(current_user, campus_id)
     effective = as_of_date or date.today()
+    base_currency = (tenant.currency_code or "YER").upper()
     conditions = ["ai.status IN ('POSTED', 'PARTIAL')", "(ai.total_amount - ai.paid_amount) > 0"]
     params: dict[str, Any] = {}
-    if campus_id is not None:
+    if eff_campus_id is not None:
         conditions.append("ai.campus_id = :campus_id")
-        params["campus_id"] = campus_id
+        params["campus_id"] = eff_campus_id
+    elif allowed_campus_ids is not None:
+        conditions.append("ai.campus_id = ANY(:allowed_campuses)")
+        params["allowed_campuses"] = allowed_campus_ids
 
     rows = (
         await db.execute(
@@ -1255,7 +1520,10 @@ async def get_ap_aging_report(
     buckets = {k: Decimal("0.00") for k in ("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus")}
     for r in rows:
         amt = compute_base_currency_amount(
-            r["open_amount"], currency_code=str(r["currency_code"]), fx_rate_used=r["fx_rate_used"]
+            r["open_amount"],
+            currency_code=str(r["currency_code"]),
+            fx_rate_used=r["fx_rate_used"],
+            base_currency=base_currency,
         )
         days = (effective - r["due_date"]).days
         key = (

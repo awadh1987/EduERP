@@ -226,7 +226,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0016_tenant_payment_gateways_and_payouts"])
+        self.assertEqual(tenant_heads, ["0017_accounting_phase0_controls"])
+        self.assertEqual(
+            tenant_revs["0017_accounting_phase0_controls"],
+            "0016_tenant_payment_gateways_and_payouts",
+        )
         self.assertEqual(
             tenant_revs["0016_tenant_payment_gateways_and_payouts"],
             "0015_tenant_landing_motion",
@@ -881,7 +885,7 @@ class TestTenantStudentPaymentsAndBalancedGL(unittest.TestCase):
         wallet_gl = build_student_payment_gl_lines(payment_purpose="CANTEEN_WALLET", amount=Decimal("15000.00"))
         self.assertTrue(wallet_gl["balanced"])
         self.assertEqual(wallet_gl["debit_account"], "1103")
-        self.assertEqual(wallet_gl["credit_account"], "2150")
+        self.assertEqual(wallet_gl["credit_account"], "2310")
 
         exam_gl = build_student_payment_gl_lines(payment_purpose="REMOTE_EXAM", amount=Decimal("5000.00"))
         self.assertTrue(exam_gl["balanced"])
@@ -1015,8 +1019,10 @@ class TestTenantStudentPaymentsAndBalancedGL(unittest.TestCase):
                         "paid_amount": Decimal("0.00"),
                         "status": "UNPAID",
                         "currency_code": "SAR",
+                        "fx_rate_used": Decimal("140.000000"),
                     }
                 ),
+                _ScriptedResult(scalar_val=Decimal("140.000000")),  # SELECT rate FROM fx_rates
                 _ScriptedResult(first_val={"id": receipt_id}),  # INSERT payment_receipts
                 _ScriptedResult(),  # UPDATE student_invoices
                 _ScriptedResult(),  # INSERT tenant_payment_webhook_events
@@ -1338,11 +1344,11 @@ class TestStaffPayoutsAndPayrollDisbursement(unittest.TestCase):
         self.assertEqual(len(disb["cash_vouchers"]), 1)
         self.assertEqual(disb["cash_vouchers"][0]["amount"], 70000.0)
 
-        # Balanced Payroll GL: DR 2100 = 500,000 | CR 1101 = 70,000, CR 1102 = 210,000, CR 1103 = 220,000
+        # Balanced Payroll GL: DR 2150 Salaries Payable = 500,000 | CR 1101 = 70,000, CR 1102 = 210,000, CR 1103 = 220,000
         dr_lines = [l for l in posted_gl_lines if l.debit > Decimal("0.00")]
         cr_lines = {l.account_code: l.credit for l in posted_gl_lines if l.credit > Decimal("0.00")}
         self.assertEqual(len(dr_lines), 1)
-        self.assertEqual(dr_lines[0].account_code, "2100")
+        self.assertEqual(dr_lines[0].account_code, "2150")
         self.assertEqual(dr_lines[0].debit, Decimal("500000.00"))
         self.assertEqual(cr_lines["1101"], Decimal("70000.00"))
         self.assertEqual(cr_lines["1102"], Decimal("210000.00"))

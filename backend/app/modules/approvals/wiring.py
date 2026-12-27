@@ -428,6 +428,26 @@ class UnifiedApprovalDispatcher:
         raise ApprovalEngineError(422, "UNHANDLED_ENTITY_TYPE", f"No execution handler for entity_type: {et}")
 
 
+def _try_uuid(value: Any) -> Any:
+    from uuid import UUID
+
+    if value is None:
+        return None
+    try:
+        return UUID(str(value).strip())
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+_APPROVAL_ENTITY_TO_REF_TYPE: dict[str, str] = {
+    "MANUAL_JOURNAL": "MANUAL",
+    "PAYROLL_RUN": "PAYROLL",
+    "RECEIPT_VOID": "REVERSAL",
+    "BANK_RECEIPT_VERIFY": "PAYMENT",
+    "FEE_DISCOUNT": "INVOICE",
+}
+
+
 async def execute_approved_entity_db(
     db: Any,
     *,
@@ -437,13 +457,28 @@ async def execute_approved_entity_db(
     approval_instance_id: str,
     approved_by_user_id: str,
     payload_sha256: str,
+    campus_id: str | None = None,
+    maker_user_id: str | None = None,
+    base_currency: str = "YER",
 ) -> dict[str, Any]:
     """Transactional PostgreSQL hook invoked by `approvals/router.py` upon final approval completion.
 
-    Preserves double-entry GL balance checks (`SUM(debit) == SUM(credit)`) and updates target
-    domain records atomically within the same DB transaction before `db.commit()`.
+    Atomically posts balanced double-entry GL journals (`SUM(debit) == SUM(credit)`) with an
+    idempotency key (`approval:<instance_id>`) so approved financial actions can never double-post
+    or silently succeed without hitting the General Ledger (docs/accounting-audit ACC-C03).
     """
+    from datetime import date as _date
+    from uuid import UUID
+
+    from fastapi import HTTPException
     from sqlalchemy import text
+
+    from app.modules.finance.gl_service import (
+        JournalLineInput,
+        post_journal_entry,
+        quantize_fx,
+        quantize_money,
+    )
 
     et = entity_type.strip().upper()
     result: dict[str, Any] = {
@@ -456,7 +491,74 @@ async def execute_approved_entity_db(
     if et in FINANCE_ENTITY_TYPES:
         lines = build_financial_gl_lines_for_approval(et, payload)
         total_dr, total_cr = validate_balanced_gl_lines(lines)
+
+        eff_campus_raw = campus_id or payload.get("campus_id")
+        if not eff_campus_raw:
+            eff_campus_raw = (
+                await db.execute(text("SELECT id::text FROM campuses ORDER BY created_at ASC LIMIT 1"))
+            ).scalar_one_or_none()
+        eff_campus_uuid = _try_uuid(eff_campus_raw)
+        if eff_campus_uuid is None:
+            raise ApprovalEngineError(
+                422,
+                "MISSING_CAMPUS_ID",
+                "Cannot post approved financial GL entry without a valid campus_id.",
+            )
+
+        raw_date = payload.get("entry_date")
+        entry_dt = _date.fromisoformat(str(raw_date)[:10]) if raw_date else _date.today()
+        norm_base = (base_currency or "YER").strip().upper()
+        tx_currency = str(payload.get("currency_code") or norm_base).strip().upper()
+        raw_fx = payload.get("fx_rate_used")
+        fx_rate = quantize_fx(raw_fx) if raw_fx is not None else None
+        ref_type = _APPROVAL_ENTITY_TO_REF_TYPE.get(et, "MANUAL")
+        adj_type = str(payload.get("adjustment_type") or "STANDARD").strip().upper()
+        if adj_type not in {"STANDARD", "OPENING_BALANCE", "SYSTEM_ADJUSTMENT"}:
+            adj_type = "STANDARD"
+
+        jl_inputs = [
+            JournalLineInput(
+                account_code=str(ln["account_code"]).strip(),
+                debit=quantize_money(ln.get("debit", 0)),
+                credit=quantize_money(ln.get("credit", 0)),
+            )
+            for ln in lines
+        ]
+
+        idem_key = f"approval:{approval_instance_id}"
+        description = str(
+            payload.get("description")
+            or f"Approved {et} ({entity_id}) via approval instance {approval_instance_id}"
+        ).strip()
+
+        try:
+            je = await post_journal_entry(
+                db,
+                campus_id=eff_campus_uuid,
+                entry_date=entry_dt,
+                reference_type=ref_type,  # type: ignore[arg-type]
+                reference_id=_try_uuid(entity_id),
+                description=description,
+                lines=jl_inputs,
+                created_by=_try_uuid(maker_user_id or payload.get("maker_user_id")),
+                approved_by=_try_uuid(approved_by_user_id),
+                entry_prefix="APR-JE",
+                currency_code=tx_currency,
+                fx_rate_used=fx_rate,
+                base_currency=norm_base,
+                idempotency_key=idem_key,
+                adjustment_type=adj_type,
+                block_control_accounts=(et == "MANUAL_JOURNAL" and adj_type == "STANDARD"),
+            )
+        except HTTPException as exc:
+            raise ApprovalEngineError(exc.status_code, "GL_POSTING_FAILED", str(exc.detail)) from exc
+
         result["gl_balanced"] = True
+        result["gl_posted"] = True
+        result["journal_entry_id"] = je["journal_entry_id"]
+        result["entry_no"] = je["entry_no"]
+        result["idempotency_key"] = idem_key
+        result["idempotent_replay"] = bool(je.get("idempotent_replay", False))
         result["total_debit"] = str(total_dr)
         result["total_credit"] = str(total_cr)
         result["gl_lines_count"] = len(lines)

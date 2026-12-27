@@ -5,7 +5,7 @@ Covers:
   2. ERP SaaS Billing Checkout, Bank-Slip Confinement & Idempotent Webhook Settling + Gate Lifting.
   3. Per-Tenant Student Checkout & Idempotent Webhooks wired to Balanced Double-Entry GL (`SUM(debit) == SUM(credit)`).
   4. Per-Teacher/Staff Payout Methods (`BANK_WPS`, `MOBILE_WALLET`, `CASH_VOUCHER`, `CHEQUE`),
-     Formula-Neutralized WPS Bank CSV Exports, Wallet Batch Payloads & Balanced Payroll GL Disbursement (`DR 2100 / CR Cash/Bank`).
+     Formula-Neutralized WPS Bank CSV Exports, Wallet Batch Payloads & Balanced Payroll GL Disbursement (`DR 2150 / CR Cash/Bank/Wallet`).
 """
 from __future__ import annotations
 
@@ -24,7 +24,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.billing_gate import invalidate_billing_entitlements_cache
-from app.core.state_machines import validate_uuidv4_idempotency_key
+from app.core.state_machines import (
+    normalize_invoice_status,
+    validate_invoice_transition,
+    validate_uuidv4_idempotency_key,
+)
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
@@ -42,10 +46,16 @@ from app.modules.finance.gl_service import (
     ACCOUNT_SALARIES_PAYABLE,
     ACCOUNT_TUITION_RECEIVABLE,
     ACCOUNT_TUITION_REVENUE,
+    ACCOUNT_UNALLOCATED_RECEIPTS,
     ACCOUNT_UNEARNED_TUITION,
+    ACCOUNT_WALLET_DEPOSITS,
     JournalLineInput,
+    build_receipt_journal_lines,
+    compute_base_currency_amount,
     post_journal_entry,
+    quantize_fx,
     quantize_money,
+    resolve_locked_fx_rate,
     validate_balanced_lines,
 )
 from app.modules.payments.adapters import (
@@ -54,7 +64,7 @@ from app.modules.payments.adapters import (
     resolve_adapter_type,
 )
 
-PAYROLL_LIABILITY_GL_ACCOUNT: Final[str] = ACCOUNT_UNEARNED_TUITION  # "2100"
+PAYROLL_LIABILITY_GL_ACCOUNT: Final[str] = ACCOUNT_SALARIES_PAYABLE  # "2150"
 FORMULA_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "\r")
 
 PAYOUT_METHOD_CREDIT_GL: Final[dict[str, str]] = {
@@ -332,7 +342,7 @@ def build_payroll_disbursement_gl_lines(
     *,
     liability_account_code: str = PAYROLL_LIABILITY_GL_ACCOUNT,
 ) -> dict[str, Any]:
-    """Builds strictly balanced Double-Entry Payroll GL disbursement lines (DR 2100 / CR Cash/Bank/Wallet)."""
+    """Builds strictly balanced Double-Entry Payroll GL disbursement lines (DR 2150 / CR Cash/Bank/Wallet)."""
     if not payout_items:
         raise ValueError("Cannot build payroll disbursement GL entry for an empty payroll run.")
 
@@ -380,7 +390,7 @@ def build_student_payment_gl_lines(
     amount: Decimal | float | int | str,
     asset_account_code: str = ACCOUNT_ONLINE_CLEARING,
     funding_source: str = "PARENT",
-    wallet_liability_account: str = ACCOUNT_SALARIES_PAYABLE,
+    wallet_liability_account: str = ACCOUNT_WALLET_DEPOSITS,
     settle_receivable: bool = False,
 ) -> dict[str, Any]:
     """Builds balanced Double-Entry GL lines for student invoices, installments, wallet top-ups, and exam/reg fees."""
@@ -399,7 +409,7 @@ def build_student_payment_gl_lines(
             else ACCOUNT_TUITION_RECEIVABLE
         )
     elif purpose == "CANTEEN_WALLET":
-        credit_code = wallet_liability_account or ACCOUNT_SALARIES_PAYABLE
+        credit_code = wallet_liability_account or ACCOUNT_WALLET_DEPOSITS
     else:
         # REMOTE_EXAM / REGISTRATION_FEE direct collection
         credit_code = ACCOUNT_TUITION_REVENUE
@@ -1728,7 +1738,8 @@ async def process_tenant_payment_webhook(
     meta = verified.metadata or {}
     raw_payload = verified.raw_payload or {}
     pay_amt = quantize_money(verified.amount) if verified.amount is not None else Decimal("0.00")
-    tx_currency = (verified.currency_code or tenant.currency_code or "YER").strip().upper()
+    base_currency = (tenant.currency_code or "YER").strip().upper()
+    tx_currency = (verified.currency_code or base_currency).strip().upper()
 
     student_id: str | None = str(raw_payload.get("student_id") or meta.get("student_id") or "").strip() or None
     invoice_id: str | None = (
@@ -1737,8 +1748,11 @@ async def process_tenant_payment_webhook(
     )
     campus_id: str | None = str(raw_payload.get("campus_id") or meta.get("campus_id") or "").strip() or None
     receipt_id: str | None = None
+    receipt_no: str | None = None
     funding_source = "PARENT"
-    wallet_liability = ACCOUNT_SALARIES_PAYABLE
+    wallet_liability = ACCOUNT_WALLET_DEPOSITS
+    invoice_fx_rate: Decimal | None = None
+    tx_fx_rate: Decimal | None = None
 
     if purpose in {"STUDENT_INVOICE", "INSTALLMENT"} and invoice_id:
         inv = (
@@ -1747,13 +1761,14 @@ async def process_tenant_payment_webhook(
                     """
                     SELECT id::text AS id, student_id::text AS student_id, campus_id::text AS campus_id,
                            funding_source, net_amount, paid_amount, status,
-                           COALESCE(currency_code, :default_cur) AS currency_code
+                           COALESCE(currency_code, :default_cur) AS currency_code,
+                           COALESCE(fx_rate_used, 1.000000) AS fx_rate_used
                     FROM student_invoices
                     WHERE id = CAST(:iid AS uuid)
                     FOR UPDATE
                     """
                 ),
-                {"iid": invoice_id, "default_cur": tx_currency},
+                {"iid": invoice_id, "default_cur": base_currency},
             )
         ).mappings().first()
         if not inv:
@@ -1761,15 +1776,154 @@ async def process_tenant_payment_webhook(
 
         net_amt = quantize_money(inv["net_amount"])
         paid_amt = quantize_money(inv["paid_amount"])
+        inv_currency = str(inv["currency_code"] or base_currency).upper()
+        inv_fx = quantize_fx(inv.get("fx_rate_used") or Decimal("1.000000"))
         if pay_amt <= Decimal("0.00"):
             pay_amt = quantize_money(net_amt - paid_amt)
-        if paid_amt + pay_amt > net_amt:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Webhook payment exceeds invoice balance.")
+        if not verified.currency_code:
+            tx_currency = inv_currency
+
+        tx_fx_rate = await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=tx_currency, as_of_date=date.today()
+        )
+        rcp_base_amount = compute_base_currency_amount(
+            pay_amt,
+            currency_code=tx_currency,
+            fx_rate_used=tx_fx_rate,
+            base_currency=base_currency,
+        )
 
         student_id = inv["student_id"]
         campus_id = inv["campus_id"]
         funding_source = str(inv["funding_source"] or "PARENT")
-        tx_currency = str(inv["currency_code"] or tx_currency).upper()
+
+        inv_status = normalize_invoice_status(str(inv["status"]))
+        if tx_currency == inv_currency:
+            applied_amt = pay_amt
+            invoice_fx_rate = inv_fx
+        elif inv_currency == base_currency:
+            applied_amt = rcp_base_amount
+            invoice_fx_rate = None
+        else:
+            applied_amt = None
+
+        suspense_reason: str | None = None
+        if inv_status in {"VOIDED", "DRAFT", "PAID"}:
+            suspense_reason = f"INVOICE_{inv_status}"
+        elif applied_amt is None:
+            suspense_reason = "CURRENCY_MISMATCH"
+        elif paid_amt + applied_amt > net_amt:
+            suspense_reason = "OVERPAYMENT"
+
+        if suspense_reason is not None:
+            if pay_amt <= Decimal("0.00"):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot capture webhook payment for invoice in state {inv_status}.",
+                )
+            unalloc_idem = f"unalloc:{norm_provider.lower()}:{verified.event_id}"[:160]
+            gl_entry = await post_journal_entry(
+                db,
+                campus_id=UUID(campus_id),
+                entry_date=date.today(),
+                reference_type="PAYMENT",
+                reference_id=UUID(inv["id"]),
+                description=(
+                    f"Unallocated webhook capture ({suspense_reason}) via {norm_provider} ({verified.event_id})"
+                ),
+                lines=[
+                    JournalLineInput(account_code=clearing_account, debit=pay_amt),
+                    JournalLineInput(account_code=ACCOUNT_UNALLOCATED_RECEIPTS, credit=pay_amt),
+                ],
+                created_by=None,
+                entry_prefix="SUSP-JE",
+                currency_code=tx_currency,
+                fx_rate_used=tx_fx_rate,
+                base_currency=base_currency,
+                idempotency_key=unalloc_idem,
+            )
+            je_id = gl_entry["journal_entry_id"]
+            unalloc_row = (
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO unallocated_receipts (
+                            source, reason, campus_id, invoice_id, student_id,
+                            amount, currency_code, fx_rate_used, base_currency_amount,
+                            payment_method, external_reference, idempotency_key,
+                            journal_entry_id, status
+                        )
+                        VALUES (
+                            :src, :reason, CAST(:cid AS uuid), CAST(:iid AS uuid), CAST(:sid AS uuid),
+                            :amt, :cur, :fx, :base_amt,
+                            :pmethod, :eref, :ikey,
+                            CAST(:jeid AS uuid), 'OPEN'
+                        )
+                        RETURNING id::text AS id
+                        """
+                    ),
+                    {
+                        "src": f"gateway:{norm_provider.lower()}",
+                        "reason": suspense_reason,
+                        "cid": campus_id,
+                        "iid": inv["id"],
+                        "sid": student_id,
+                        "amt": pay_amt,
+                        "cur": tx_currency,
+                        "fx": tx_fx_rate,
+                        "base_amt": rcp_base_amount,
+                        "pmethod": receipt_method,
+                        "eref": verified.provider_reference or verified.event_id,
+                        "ikey": unalloc_idem,
+                        "jeid": je_id,
+                    },
+                )
+            ).mappings().one()
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO tenant_payment_webhook_events (
+                        provider, event_id, event_type, payment_purpose,
+                        student_id, invoice_id, receipt_id, journal_entry_id,
+                        signature_verified, processing_status, payload_sha256, payload_json
+                    )
+                    VALUES (
+                        :prov, :eid, :etype, :purpose,
+                        CAST(:sid AS uuid), CAST(:iid AS uuid), NULL, CAST(:jeid AS uuid),
+                        TRUE, 'SUSPENSE', :sha, CAST(:payload AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "prov": norm_provider,
+                    "eid": verified.event_id,
+                    "etype": verified.event_type or "payment.succeeded",
+                    "purpose": purpose,
+                    "sid": student_id,
+                    "iid": invoice_id,
+                    "jeid": je_id,
+                    "sha": payload_sha,
+                    "payload": json.dumps(verified.raw_payload),
+                },
+            )
+            await db.commit()
+            return {
+                "status": "ROUTED_TO_SUSPENSE",
+                "reason": suspense_reason,
+                "idempotent_replay": False,
+                "tenant_slug": tenant.slug,
+                "provider": norm_provider,
+                "event_id": verified.event_id,
+                "payment_purpose": purpose,
+                "student_id": student_id,
+                "invoice_id": invoice_id,
+                "unallocated_receipt_id": unalloc_row["id"],
+                "amount": float(pay_amt),
+                "currency_code": tx_currency,
+                "fx_rate_used": float(tx_fx_rate),
+                "journal_entry": gl_entry,
+                "gl_balanced": True,
+            }
 
         receipt_no = f"PG-RCP-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
         idem_key = f"twh:{norm_provider.lower()}:{verified.event_id}"[:64]
@@ -1780,11 +1934,11 @@ async def process_tenant_payment_webhook(
                     INSERT INTO payment_receipts (
                         receipt_no, invoice_id, student_id, amount, payment_method,
                         external_reference, verification_status, idempotency_key,
-                        origin_node_id, currency_code
+                        origin_node_id, currency_code, fx_rate_used, base_currency_amount
                     )
                     VALUES (
                         :rno, CAST(:iid AS uuid), CAST(:sid AS uuid), :amt, :pmethod,
-                        :eref, 'VERIFIED', :ikey, :origin, :cur
+                        :eref, 'VERIFIED', :ikey, :origin, :cur, :fx, :base_amt
                     )
                     RETURNING id::text AS id
                     """
@@ -1799,13 +1953,16 @@ async def process_tenant_payment_webhook(
                     "ikey": idem_key,
                     "origin": f"gateway:{norm_provider.lower()[:24]}",
                     "cur": tx_currency,
+                    "fx": tx_fx_rate,
+                    "base_amt": rcp_base_amount,
                 },
             )
         ).mappings().one()
         receipt_id = rec_row["id"]
 
-        new_paid = paid_amt + pay_amt
-        new_inv_status = "PAID" if new_paid >= net_amt else "PARTIAL"
+        new_paid = paid_amt + applied_amt
+        target_status = "PAID" if new_paid >= net_amt else "PARTIALLY_PAID"
+        new_inv_status = validate_invoice_transition(inv["status"], target_status)
         await db.execute(
             text(
                 "UPDATE student_invoices SET paid_amount = :p, status = :s, updated_at = NOW() WHERE id = CAST(:iid AS uuid)"
@@ -1820,6 +1977,9 @@ async def process_tenant_payment_webhook(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="CANTEEN_WALLET webhook requires student_id and positive amount.",
             )
+        tx_fx_rate = await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=tx_currency, as_of_date=date.today()
+        )
         wallet = (
             await db.execute(
                 text(
@@ -1836,7 +1996,7 @@ async def process_tenant_payment_webhook(
         ).mappings().first()
         if not wallet:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student canteen wallet not found.")
-        wallet_liability = str(wallet["liability_gl_code"] or ACCOUNT_SALARIES_PAYABLE)
+        wallet_liability = str(wallet["liability_gl_code"] or ACCOUNT_WALLET_DEPOSITS)
         campus_id = campus_id or wallet["campus_id"]
         await db.execute(
             text(
@@ -1875,6 +2035,9 @@ async def process_tenant_payment_webhook(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"{purpose} webhook requires a positive payment amount.",
             )
+        tx_fx_rate = await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=tx_currency, as_of_date=date.today()
+        )
         if not campus_id and student_id:
             campus_id = (
                 await db.execute(
@@ -1893,28 +2056,66 @@ async def process_tenant_payment_webhook(
             detail="Unable to resolve campus_id for double-entry GL journal posting.",
         )
 
-    gl_spec = build_student_payment_gl_lines(
-        payment_purpose=purpose,
-        amount=pay_amt,
-        asset_account_code=clearing_account,
-        funding_source=funding_source,
-        wallet_liability_account=wallet_liability,
-        settle_receivable=bool(invoice_id),
-    )
+    if tx_fx_rate is None:
+        tx_fx_rate = await resolve_locked_fx_rate(
+            db, base_currency=base_currency, quote_currency=tx_currency, as_of_date=date.today()
+        )
 
-    ref_uuid = UUID(receipt_id) if receipt_id else (UUID(invoice_id) if invoice_id else uuid4())
-    gl_entry = await post_journal_entry(
-        db,
-        campus_id=UUID(campus_id),
-        entry_date=date.today(),
-        reference_type="PAYMENT",
-        reference_id=ref_uuid,
-        description=f"Online {purpose} payment via {norm_provider} ({verified.event_id})",
-        lines=gl_spec["lines"],
-        created_by=None,
-        entry_prefix="PG-JE",
-        currency_code=tx_currency,
-    )
+    je_idem = f"twh-je:{norm_provider.lower()}:{verified.event_id}"[:160]
+    if purpose in {"STUDENT_INVOICE", "INSTALLMENT"} and receipt_id and receipt_no:
+        receipt_lines, has_fx = build_receipt_journal_lines(
+            amount=pay_amt,
+            payment_method=receipt_method,
+            funding_source=funding_source,
+            currency_code=tx_currency,
+            fx_rate_used=tx_fx_rate,
+            base_currency=base_currency,
+            invoice_fx_rate=invoice_fx_rate,
+            asset_account_override=clearing_account,
+        )
+        suffix = " (with Realized FX)" if has_fx else ""
+        gl_entry = await post_journal_entry(
+            db,
+            campus_id=UUID(campus_id),
+            entry_date=date.today(),
+            reference_type="PAYMENT",
+            reference_id=UUID(receipt_id),
+            description=f"Online {purpose} payment via {norm_provider} ({verified.event_id}){suffix}",
+            lines=receipt_lines,
+            created_by=None,
+            entry_prefix="PG-JE",
+            currency_code=tx_currency,
+            fx_rate_used=tx_fx_rate,
+            base_currency=base_currency,
+            idempotency_key=je_idem,
+        )
+        gl_balanced = True
+    else:
+        gl_spec = build_student_payment_gl_lines(
+            payment_purpose=purpose,
+            amount=pay_amt,
+            asset_account_code=clearing_account,
+            funding_source=funding_source,
+            wallet_liability_account=wallet_liability,
+            settle_receivable=bool(invoice_id),
+        )
+        ref_uuid = UUID(receipt_id) if receipt_id else (UUID(invoice_id) if invoice_id else uuid4())
+        gl_entry = await post_journal_entry(
+            db,
+            campus_id=UUID(campus_id),
+            entry_date=date.today(),
+            reference_type="PAYMENT",
+            reference_id=ref_uuid,
+            description=f"Online {purpose} payment via {norm_provider} ({verified.event_id})",
+            lines=gl_spec["lines"],
+            created_by=None,
+            entry_prefix="PG-JE",
+            currency_code=tx_currency,
+            fx_rate_used=tx_fx_rate,
+            base_currency=base_currency,
+            idempotency_key=je_idem,
+        )
+        gl_balanced = gl_spec["balanced"]
     je_id = gl_entry["journal_entry_id"]
 
     await db.execute(
@@ -1959,8 +2160,9 @@ async def process_tenant_payment_webhook(
         "receipt_id": receipt_id,
         "amount": float(pay_amt),
         "currency_code": tx_currency,
+        "fx_rate_used": float(tx_fx_rate),
         "journal_entry": gl_entry,
-        "gl_balanced": gl_spec["balanced"],
+        "gl_balanced": gl_balanced,
     }
 
 
@@ -2307,6 +2509,9 @@ async def disburse_payroll_run_with_payouts(
         created_by=UUID(actor_user_id) if actor_user_id else None,
         entry_prefix="PAYD-JE",
         currency_code=run_currency,
+        fx_rate_used=Decimal("1.000000"),
+        base_currency=run_currency,
+        idempotency_key=f"payroll-disb:{idempotency_key}",
     )
 
     batch_row = (

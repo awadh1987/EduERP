@@ -217,6 +217,31 @@ def assert_campus_access(user: AuthenticatedUser, campus_id: str | UUID) -> None
         )
 
 
+def resolve_campus_scope(
+    user: AuthenticatedUser,
+    requested_campus_id: UUID | None,
+) -> tuple[UUID | None, list[UUID] | None]:
+    """Resolves campus-scoped ABAC filtering for financial reports and listings (ACC-H08).
+
+    Returns ``(effective_campus_id, allowed_campus_ids)``:
+      - Explicit ``requested_campus_id`` -> verifies access via ``assert_campus_access``.
+      - Omitted ``requested_campus_id`` + all-campus user -> ``(None, None)`` (consolidated).
+      - Omitted ``requested_campus_id`` + campus-restricted user -> ``(None, [UUID(...)])`` so
+        queries strictly filter to the user's assigned campus(es) and never leak other campuses.
+    """
+    if requested_campus_id is not None:
+        assert_campus_access(user, requested_campus_id)
+        return requested_campus_id, None
+    if user.has_all_campus_access or "*" in user.permissions:
+        return None, None
+    if not user.campus_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User has no assigned campus scope for financial reporting.",
+        )
+    return None, [UUID(str(cid)) for cid in user.campus_ids]
+
+
 # ------------------------------------------------------------------
 # JWT Token Issuing, Decoding & Revocation
 # ------------------------------------------------------------------

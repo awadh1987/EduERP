@@ -1226,7 +1226,7 @@ class TestEndToEndSelfRegistrationAndTenantInfra(unittest.TestCase):
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["tenant_id"], tenant_id)
         self.assertEqual(result["live_url"], "https://alhikma-academy.edu-ye.online")
-        self.assertEqual(result["schema_version"], "0015_tenant_landing_motion")
+        self.assertEqual(result["schema_version"], LATEST_TENANT_SCHEMA_VERSION)
         self.assertEqual(result["subscription_status"], "TRIALING")
         self.assertEqual(
             result["dns_instructions"]["txt_record"]["host"], "_sec-verify.erp.alhikma.edu.ye"

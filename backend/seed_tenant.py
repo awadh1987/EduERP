@@ -255,6 +255,8 @@ BILINGUAL_CHART_OF_ACCOUNTS = [
     ("2150", "Salaries & Wages Payable", "الرواتب والأجور المستحقة", "LIABILITY", "2000"),
     ("2200", "Taxes & Zakat Payable", "ضرائب وزكاة مستحقة", "LIABILITY", "2000"),
     ("2300", "Student Security Deposits", "تأمينات مستردة للطلاب", "LIABILITY", "2000"),
+    ("2310", "Student Wallet Deposits", "ودائع محافظ الطلاب", "LIABILITY", "2000"),
+    ("2320", "Unallocated Customer Receipts (Suspense)", "مقبوضات غير مخصصة (حساب معلق)", "LIABILITY", "2000"),
     ("3000", "Equity & Capital", "حقوق الملكية ورأس المال", "EQUITY", None),
     ("3100", "Paid-in Partner Capital", "رأس المال المدفوع للشركاء", "EQUITY", "3000"),
     ("3110", "Shareholder Contributions & Retained Surplus", "مساهمات الشركاء والفائض المحتجز", "EQUITY", "3000"),
@@ -263,6 +265,8 @@ BILINGUAL_CHART_OF_ACCOUNTS = [
     ("4190", "Scholarships & Discounts Contra-Revenue", "خصومات ومنح دراسية (حساب مقابل للإيراد)", "REVENUE", "4000"),
     ("4200", "Transport & Bus Fee Revenue", "إيرادات النقل والحافلات", "REVENUE", "4000"),
     ("4300", "Books & Uniform Sales", "مبيعات الكتب والزي المدرسي", "REVENUE", "4000"),
+    ("4150", "Library Fines Revenue", "إيرادات غرامات المكتبة", "REVENUE", "4000"),
+    ("4160", "Canteen Sales Revenue", "إيرادات مبيعات المقصف", "REVENUE", "4000"),
     ("4400", "Government Capitation Grants", "المنح والدعم الحكومي", "REVENUE", "4000"),
     ("4410", "Foreign Exchange Gain", "أرباح فروق العملة", "REVENUE", "4000"),
     ("5000", "Operating Expenses", "المصروفات التشغيلية", "EXPENSE", None),
@@ -278,6 +282,13 @@ BILINGUAL_CHART_OF_ACCOUNTS = [
     ("5450", "Foreign Exchange Loss", "خسائر فروق العملة", "EXPENSE", "5000"),
     ("5500", "Depreciation Expense", "مصروف إهلاك الأصول الثابتة", "EXPENSE", "5000"),
 ]
+
+# Header (summary) accounts never accept postings; control accounts never accept manual journals
+# (docs/accounting-audit ACC-H07 / ACC-C05).
+NON_POSTING_HEADER_ACCOUNTS: frozenset[str] = frozenset({"1000", "2000", "3000", "4000", "5000"})
+CONTROL_ACCOUNT_CODES: frozenset[str] = frozenset(
+    {"1101", "1102", "1103", "1150", "1200", "1210", "2010", "2150", "2310", "2320"}
+)
 
 DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
     "SUPER_ADMIN": ("Institution Super Admin", "مدير النظام العام للمؤسسة", ["*"]),
@@ -477,9 +488,19 @@ async def seed_tenant_database(
                 await conn.execute(
                     text(
                         """
-                        INSERT INTO gl_accounts (code, name_en, name_ar, account_type, parent_id)
-                        VALUES (:code, :name_en, :name_ar, :account_type, :parent_id)
-                        ON CONFLICT (code) DO UPDATE SET name_en = EXCLUDED.name_en
+                        INSERT INTO gl_accounts (
+                            code, name_en, name_ar, account_type, parent_id,
+                            allow_posting, is_control_account
+                        )
+                        VALUES (
+                            :code, :name_en, :name_ar, :account_type, :parent_id,
+                            :allow_posting, :is_control
+                        )
+                        ON CONFLICT (code) DO UPDATE SET
+                            name_en = EXCLUDED.name_en,
+                            parent_id = COALESCE(gl_accounts.parent_id, EXCLUDED.parent_id),
+                            allow_posting = EXCLUDED.allow_posting,
+                            is_control_account = EXCLUDED.is_control_account
                         RETURNING id::text
                         """
                     ),
@@ -489,6 +510,8 @@ async def seed_tenant_database(
                         "name_ar": acc_ar,
                         "account_type": acc_type,
                         "parent_id": parent_id,
+                        "allow_posting": code not in NON_POSTING_HEADER_ACCOUNTS,
+                        "is_control": code in CONTROL_ACCOUNT_CODES,
                     },
                 )
             ).scalar_one()
@@ -543,6 +566,13 @@ async def seed_tenant_database(
                 )
             )
         ).scalar_one()
+
+        # Monthly OPEN fiscal periods covering the academic year (Sep -> Aug); GL posting is
+        # rejected for dates without an OPEN period (docs/accounting-audit ACC-H06).
+        await conn.execute(
+            text("SELECT gl_ensure_monthly_fiscal_periods(CAST(:ay AS uuid), DATE '2026-09-01', 12)"),
+            {"ay": str(ay_id)},
+        )
 
         # Seed all 23 canonical grades/programs and 35 separated grade/section entries (Pre-0 -> PhD)
         grade_id_by_code: dict[str, str] = {}

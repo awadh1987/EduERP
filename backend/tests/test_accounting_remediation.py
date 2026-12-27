@@ -421,7 +421,9 @@ class TestGLEngineAndReporting(unittest.IsolatedAsyncioTestCase):
         mock_db = MagicMock()
         mock_db.execute = AsyncMock(
             side_effect=[
-                _make_mapping_result(first_row=None),  # No closed fiscal period found -> open
+                _make_mapping_result(
+                    first_row={"period_code": "2026-10", "status": "OPEN"}
+                ),
                 _make_mapping_result(
                     rows=[
                         {"id": uuid4(), "code": "1000", "allow_posting": False},
