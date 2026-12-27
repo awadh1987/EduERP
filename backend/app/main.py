@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.core.billing_gate import billing_gate_http_middleware
 from app.core.tenancy import (
     TenantContext,
     dispose_all_engines,
@@ -33,6 +34,10 @@ from app.modules.backups.backup_router import (
     school_backup_router,
     super_admin_backup_router,
 )
+from app.modules.billing.router import (
+    super_admin_billing_router,
+    tenant_billing_router,
+)
 from app.modules.branding.branding_router import branding_router, platform_branding_router
 from app.modules.campus_life.router import campus_life_router
 from app.modules.communications.communications_service import comms_router
@@ -44,6 +49,10 @@ from app.modules.hr.router import hr_router
 from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
 from app.modules.media.media_pipeline_router import media_pipeline_router
+from app.modules.onboarding.router import (
+    public_onboarding_router,
+    tenant_infrastructure_router,
+)
 from app.modules.operations.router import operations_router
 from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
@@ -96,6 +105,11 @@ async def negotiate_locale_middleware(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def enforce_saas_billing_gates_middleware(request: Request, call_next):
+    return await billing_gate_http_middleware(request, call_next)
+
+
 # Serve local media directory when running in dev or Campus Edge mode
 if MEDIA_ROOT.exists() or os.getenv("MOUNT_LOCAL_MEDIA", "true").lower() == "true":
     MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
@@ -143,6 +157,10 @@ app.include_router(platform_branding_router)
 app.include_router(branding_router)
 app.include_router(comms_router)
 app.include_router(super_admin_router)
+app.include_router(super_admin_billing_router)
+app.include_router(tenant_billing_router)
+app.include_router(public_onboarding_router)
+app.include_router(tenant_infrastructure_router)
 app.include_router(external_db_router)
 app.include_router(cms_router)
 app.include_router(landing_motion_router)

@@ -66,7 +66,8 @@ def _extract_alembic_heads(versions_dir: Path) -> tuple[list[str], dict[str, str
 class TestPhaseE91MigrationsAndContracts(unittest.TestCase):
     def test_single_head_control_and_tenant_migrations(self) -> None:
         ctrl_heads, ctrl_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_control" / "versions")
-        self.assertEqual(ctrl_heads, ["0004_platform_landing_motion"])
+        self.assertEqual(len(ctrl_heads), 1, f"Expected single control Alembic head, found: {ctrl_heads}")
+        self.assertIn("0004_platform_landing_motion", ctrl_revs)
         self.assertEqual(
             ctrl_revs["0004_platform_landing_motion"],
             "0003_platform_branding_and_profiles",
