@@ -7,7 +7,8 @@ import json
 import os
 import re
 import uuid
-from datetime import date, time
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -29,6 +30,7 @@ from app.core.security import (
     get_current_user,
     has_permission,
     require_permission,
+    resolve_campus_scope,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 from app.modules.curricula.router import (
@@ -73,6 +75,79 @@ def compute_grade_and_gpa(percentage: float) -> tuple[str, float]:
     if pct >= 60.0:
         return "D", 1.00
     return "F", 0.00
+
+
+def resolve_grade_from_scale(
+    percentage: float,
+    bands: list[dict[str, Any]] | None = None,
+) -> tuple[str, float]:
+    """Maps a 0-100 percentage using configurable tenant `grading_scales.bands_json`."""
+    pct = max(0.0, min(100.0, float(percentage)))
+    if not bands:
+        return compute_grade_and_gpa(pct)
+    sorted_bands = sorted(
+        [b for b in bands if isinstance(b, dict)],
+        key=lambda b: float(b.get("min_pct", 0)),
+        reverse=True,
+    )
+    for b in sorted_bands:
+        if pct >= float(b.get("min_pct", 0)):
+            return str(b.get("letter") or "F"), round(float(b.get("gpa", 0.0)), 2)
+    last = sorted_bands[-1] if sorted_bands else None
+    if last:
+        return str(last.get("letter") or "F"), round(float(last.get("gpa", 0.0)), 2)
+    return compute_grade_and_gpa(pct)
+
+
+async def _load_active_grading_scale(
+    db: AsyncSession,
+    scale_id: str | None = None,
+) -> dict[str, Any]:
+    row = None
+    has_tbl = (await db.execute(text("SELECT to_regclass('public.grading_scales') IS NOT NULL"))).scalar_one()
+    if has_tbl:
+        if scale_id:
+            row = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, name_en, name_ar, is_default, bands_json
+                        FROM grading_scales WHERE id = CAST(:sid AS uuid) LIMIT 1
+                        """
+                    ),
+                    {"sid": scale_id},
+                )
+            ).mappings().first()
+        if not row:
+            row = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, name_en, name_ar, is_default, bands_json
+                        FROM grading_scales ORDER BY is_default DESC, created_at ASC LIMIT 1
+                        """
+                    )
+                )
+            ).mappings().first()
+    if row:
+        return dict(row)
+    return {
+        "id": None,
+        "code": "STANDARD_4_0",
+        "name_en": "Standard 4.0 GPA Scale",
+        "name_ar": "مقياس التقديرات القياسي (4.0)",
+        "is_default": True,
+        "bands_json": [
+            {"letter": "A+", "min_pct": 95, "max_pct": 100, "gpa": 4.00, "label_en": "Distinction", "label_ar": "ممتاز مرتفع"},
+            {"letter": "A", "min_pct": 90, "max_pct": 94.99, "gpa": 3.75, "label_en": "Excellent", "label_ar": "ممتاز"},
+            {"letter": "B+", "min_pct": 85, "max_pct": 89.99, "gpa": 3.50, "label_en": "Very Good High", "label_ar": "جيد جداً مرتفع"},
+            {"letter": "B", "min_pct": 80, "max_pct": 84.99, "gpa": 3.00, "label_en": "Very Good", "label_ar": "جيد جداً"},
+            {"letter": "C+", "min_pct": 75, "max_pct": 79.99, "gpa": 2.50, "label_en": "Good High", "label_ar": "جيد مرتفع"},
+            {"letter": "C", "min_pct": 70, "max_pct": 74.99, "gpa": 2.00, "label_en": "Good", "label_ar": "جيد"},
+            {"letter": "D", "min_pct": 60, "max_pct": 69.99, "gpa": 1.00, "label_en": "Pass", "label_ar": "مقبول"},
+            {"letter": "F", "min_pct": 0, "max_pct": 59.99, "gpa": 0.00, "label_en": "Fail", "label_ar": "راسب"},
+        ],
+    }
 
 
 def _sanitize_hex_color(value: str | None, fallback: str) -> str:
@@ -2219,6 +2294,7 @@ async def _compute_student_term_report_data(
             text(
                 """
                 SELECT t.id::text AS id, t.name_en, t.name_ar,
+                       t.academic_year_id::text AS academic_year_id,
                        ay.name_en AS academic_year_en, ay.name_ar AS academic_year_ar
                 FROM academic_terms t
                 JOIN academic_years ay ON ay.id = t.academic_year_id
@@ -2232,6 +2308,108 @@ async def _compute_student_term_report_data(
     if not term:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic term not found.")
 
+    scale = await _load_active_grading_scale(db)
+    scale_bands = list(scale.get("bands_json") or [])
+
+    subjects_summary: list[dict[str, Any]] = []
+    seen_subject_codes: set[str] = set()
+    sum_obtained = 0.0
+    sum_max = 0.0
+    weighted_gpa_num = 0.0
+    total_credits = 0.0
+    weighted_pct_sum = 0.0
+    weighted_pct_credits = 0.0
+
+    # 1. Enterprise Weighted Gradebook subjects (Phase 3)
+    has_gb = (await db.execute(text("SELECT to_regclass('public.gradebook_scores') IS NOT NULL"))).scalar_one()
+    if has_gb:
+        gb_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT sc.id::text AS subject_id, sc.code AS subject_code,
+                           sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                           sc.credit_hours,
+                           gc.id::text AS category_id, gc.name_en AS cat_en, gc.name_ar AS cat_ar,
+                           gc.weight_pct::float AS weight_pct,
+                           SUM(gs.raw_score)::float AS cat_obtained,
+                           SUM(ge.max_score)::float AS cat_max
+                    FROM gradebook_scores gs
+                    JOIN gradebook_entries ge ON ge.id = gs.entry_id
+                    JOIN gradebook_categories gc ON gc.id = ge.category_id
+                    JOIN subjects_courses sc ON sc.id = ge.subject_id
+                    WHERE gs.student_id = CAST(:sid AS uuid)
+                      AND gs.excused = FALSE
+                      AND gs.raw_score IS NOT NULL
+                      AND ge.academic_year_id = CAST(:ay_id AS uuid)
+                      AND (ge.academic_term_id IS NULL OR ge.academic_term_id = CAST(:term_id AS uuid))
+                    GROUP BY sc.id, sc.code, sc.name_en, sc.name_ar, sc.credit_hours,
+                             gc.id, gc.name_en, gc.name_ar, gc.weight_pct
+                    ORDER BY sc.code ASC
+                    """
+                ),
+                {"sid": student_id, "ay_id": term["academic_year_id"], "term_id": term_id},
+            )
+        ).mappings().all()
+
+        gb_by_subj: dict[str, dict[str, Any]] = {}
+        for gr in gb_rows:
+            s_code = gr["subject_code"]
+            bucket = gb_by_subj.setdefault(
+                s_code,
+                {
+                    "subject_code": s_code,
+                    "subject_name_en": gr["subject_name_en"],
+                    "subject_name_ar": gr["subject_name_ar"],
+                    "credit_hours": float(gr["credit_hours"] or 1.0),
+                    "weighted_num": 0.0,
+                    "active_weight": 0.0,
+                    "categories": [],
+                },
+            )
+            c_obt = float(gr["cat_obtained"] or 0.0)
+            c_max = float(gr["cat_max"] or 0.0)
+            c_pct = (c_obt / c_max) * 100.0 if c_max > 0 else 0.0
+            w = float(gr["weight_pct"] or 0.0)
+            bucket["weighted_num"] += c_pct * w
+            bucket["active_weight"] += w
+            bucket["categories"].append(
+                {
+                    "name_en": gr["cat_en"],
+                    "name_ar": gr["cat_ar"],
+                    "weight_pct": w,
+                    "percentage": round(c_pct, 2),
+                }
+            )
+
+        for s_code, b in gb_by_subj.items():
+            seen_subject_codes.add(s_code)
+            pct = (b["weighted_num"] / b["active_weight"]) if b["active_weight"] > 0 else 0.0
+            letter, gpa = resolve_grade_from_scale(pct, scale_bands)
+            credits = b["credit_hours"]
+            sum_obtained += pct
+            sum_max += 100.0
+            weighted_gpa_num += gpa * credits
+            total_credits += credits
+            weighted_pct_sum += pct * credits
+            weighted_pct_credits += credits
+            subjects_summary.append(
+                {
+                    "subject_code": s_code,
+                    "subject_name_en": b["subject_name_en"],
+                    "subject_name_ar": b["subject_name_ar"],
+                    "credit_hours": credits,
+                    "marks_obtained": round(pct, 2),
+                    "max_marks": 100.0,
+                    "percentage": round(pct, 2),
+                    "grade_letter": letter,
+                    "gpa_points": round(gpa, 2),
+                    "source": "WEIGHTED_GRADEBOOK",
+                    "categories": b["categories"],
+                }
+            )
+
+    # 2. Legacy exam_results for any subject not already represented by Weighted Gradebook
     rows = (
         await db.execute(
             text(
@@ -2253,23 +2431,21 @@ async def _compute_student_term_report_data(
         )
     ).mappings().all()
 
-    subjects_summary: list[dict[str, Any]] = []
-    sum_obtained = 0.0
-    sum_max = 0.0
-    weighted_gpa_num = 0.0
-    total_credits = 0.0
-
     for row in rows:
+        if row["subject_code"] in seen_subject_codes:
+            continue
         obtained = float(row["total_obtained"] or 0.0)
         max_m = float(row["total_max"] or 0.0)
         credits = float(row["credit_hours"] or 1.0)
         pct = (obtained / max_m) * 100.0 if max_m > 0 else 0.0
-        letter, gpa = compute_grade_and_gpa(pct)
+        letter, gpa = resolve_grade_from_scale(pct, scale_bands)
 
         sum_obtained += obtained
         sum_max += max_m
         weighted_gpa_num += gpa * credits
         total_credits += credits
+        weighted_pct_sum += pct * credits
+        weighted_pct_credits += credits
 
         subjects_summary.append(
             {
@@ -2282,16 +2458,22 @@ async def _compute_student_term_report_data(
                 "percentage": round(pct, 2),
                 "grade_letter": letter,
                 "gpa_points": round(gpa, 2),
+                "source": "EXAM_RESULTS",
             }
         )
 
-    overall_pct = (sum_obtained / sum_max) * 100.0 if sum_max > 0 else 0.0
+    overall_pct = (
+        (weighted_pct_sum / weighted_pct_credits)
+        if weighted_pct_credits > 0
+        else ((sum_obtained / sum_max) * 100.0 if sum_max > 0 else 0.0)
+    )
     term_gpa = (weighted_gpa_num / total_credits) if total_credits > 0 else 0.0
-    overall_letter, _ = compute_grade_and_gpa(overall_pct)
+    overall_letter, _ = resolve_grade_from_scale(overall_pct, scale_bands)
 
     return {
         "student": dict(student),
         "term": dict(term),
+        "grading_scale": {"code": scale["code"], "name_en": scale["name_en"], "name_ar": scale["name_ar"]},
         "subjects": subjects_summary,
         "summary": {
             "total_marks_obtained": round(sum_obtained, 2),
@@ -2988,3 +3170,1776 @@ async def update_timetable_slot(
     ).mappings().one()
     await db.commit()
     return dict(row)
+
+
+
+# ==============================================================================
+# EDUCATION UPGRADE PHASE 3: ENTERPRISE WEIGHTED GRADEBOOK, SCALES & AUTO-SYNC
+# ==============================================================================
+
+def _require_gradebook_read(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    if not (
+        has_permission(user.permissions, "academics.gradebook.read")
+        or has_permission(user.permissions, "academics.gradebook.write")
+        or has_permission(user.permissions, "academics.reports.read")
+        or has_permission(user.permissions, "academics.marks.write")
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Gradebook read permission required.")
+    return user
+
+
+def _require_gradebook_write(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    if not (
+        has_permission(user.permissions, "academics.gradebook.write")
+        or has_permission(user.permissions, "academics.marks.write")
+        or has_permission(user.permissions, "academics.*")
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Gradebook write permission required.")
+    return user
+
+
+class GradingScaleBand(BaseModel):
+    letter: str = Field(min_length=1, max_length=8)
+    min_pct: float = Field(ge=0.0, le=100.0)
+    max_pct: float = Field(ge=0.0, le=100.0)
+    gpa: float = Field(ge=0.0, le=5.0)
+    label_en: str = Field(default="", max_length=80)
+    label_ar: str = Field(default="", max_length=80)
+
+
+class GradingScaleCreate(BaseModel):
+    campus_id: UUID | None = None
+    code: str = Field(min_length=2, max_length=40)
+    name_en: str = Field(min_length=2, max_length=180)
+    name_ar: str = Field(min_length=2, max_length=180)
+    is_default: bool = False
+    bands_json: list[GradingScaleBand] = Field(min_length=2, max_length=20)
+
+
+class GradingScaleUpdate(BaseModel):
+    name_en: str | None = Field(default=None, min_length=2, max_length=180)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=180)
+    is_default: bool | None = None
+    bands_json: list[GradingScaleBand] | None = Field(default=None, min_length=2, max_length=20)
+
+
+class GradebookCategoryCreate(BaseModel):
+    campus_id: UUID | None = None
+    subject_id: UUID
+    academic_year_id: UUID
+    academic_term_id: UUID | None = None
+    program_grade_id: UUID | None = None
+    code: str | None = Field(default=None, max_length=40)
+    name_en: str = Field(min_length=2, max_length=160)
+    name_ar: str = Field(min_length=2, max_length=160)
+    weight_pct: float = Field(gt=0.0, le=100.0)
+    drop_lowest_count: int = Field(default=0, ge=0, le=10)
+    display_order: int = Field(default=1, ge=0, le=100)
+
+
+class GradebookCategoryUpdate(BaseModel):
+    name_en: str | None = Field(default=None, min_length=2, max_length=160)
+    name_ar: str | None = Field(default=None, min_length=2, max_length=160)
+    weight_pct: float | None = Field(default=None, gt=0.0, le=100.0)
+    drop_lowest_count: int | None = Field(default=None, ge=0, le=10)
+    display_order: int | None = Field(default=None, ge=0, le=100)
+
+
+class GradebookCategoryPresetRequest(BaseModel):
+    campus_id: UUID | None = None
+    subject_id: UUID
+    academic_year_id: UUID
+    academic_term_id: UUID | None = None
+    program_grade_id: UUID | None = None
+
+
+class GradebookEntryCreate(BaseModel):
+    campus_id: UUID | None = None
+    category_id: UUID
+    subject_id: UUID
+    academic_year_id: UUID
+    academic_term_id: UUID | None = None
+    section_id: UUID | None = None
+    title_en: str = Field(min_length=2, max_length=220)
+    title_ar: str = Field(min_length=2, max_length=220)
+    max_score: float = Field(default=100.0, gt=0.0, le=1000.0)
+    entry_date: date | None = None
+    exam_session_id: UUID | None = None
+    lms_assignment_id: UUID | None = None
+    display_order: int = Field(default=1, ge=0, le=500)
+
+
+class GradebookEntryUpdate(BaseModel):
+    category_id: UUID | None = None
+    title_en: str | None = Field(default=None, min_length=2, max_length=220)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=220)
+    max_score: float | None = Field(default=None, gt=0.0, le=1000.0)
+    entry_date: date | None = None
+    exam_session_id: UUID | None = None
+    lms_assignment_id: UUID | None = None
+    is_published: bool | None = None
+    is_locked: bool | None = None
+    display_order: int | None = None
+
+
+class GradebookScoreUpsertItem(BaseModel):
+    entry_id: UUID
+    student_id: UUID
+    raw_score: float | None = Field(default=None, ge=0.0)
+    excused: bool = False
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+class GradebookBulkScoresRequest(BaseModel):
+    items: list[GradebookScoreUpsertItem] = Field(min_length=1, max_length=1000)
+
+
+class GradebookSyncSourceRequest(BaseModel):
+    entry_id: UUID | None = None
+    source_type: Literal["REMOTE_EXAM", "LMS_ASSIGNMENT"] | None = None
+    source_id: UUID | None = None
+    category_id: UUID | None = None
+    subject_id: UUID | None = None
+    academic_year_id: UUID | None = None
+    academic_term_id: UUID | None = None
+    section_id: UUID | None = None
+    campus_id: UUID | None = None
+
+
+class GradebookModerateLockRequest(BaseModel):
+    entry_ids: list[UUID] | None = None
+    subject_id: UUID | None = None
+    academic_year_id: UUID | None = None
+    section_id: UUID | None = None
+    lock: bool = True
+
+
+class GradebookPublishRequest(BaseModel):
+    entry_ids: list[UUID] | None = None
+    subject_id: UUID | None = None
+    academic_year_id: UUID | None = None
+    section_id: UUID | None = None
+    publish: bool = True
+
+
+# ------------------------------------------------------------------
+# 1. Grading Scales CRUD
+# ------------------------------------------------------------------
+@academics_router.get("/gradebook/scales")
+async def list_grading_scales(
+    _user: AuthenticatedUser = Depends(_require_gradebook_read),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, campus_id::text AS campus_id, code,
+                       name_en, name_ar, is_default, bands_json,
+                       created_at::text AS created_at
+                FROM grading_scales
+                ORDER BY is_default DESC, created_at ASC
+                """
+            )
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@academics_router.post("/gradebook/scales", status_code=status.HTTP_201_CREATED)
+async def create_grading_scale(
+    payload: GradingScaleCreate,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    cid = str(payload.campus_id) if payload.campus_id else current_user.campus_id
+    if cid:
+        assert_campus_access(current_user, cid)
+    if payload.is_default:
+        await db.execute(text("UPDATE grading_scales SET is_default = FALSE WHERE is_default = TRUE"))
+    sid = str(uuid.uuid4())
+    bands = [b.model_dump() for b in payload.bands_json]
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO grading_scales (
+                    id, campus_id, code, name_en, name_ar, is_default, bands_json, created_by
+                )
+                VALUES (
+                    CAST(:id AS uuid), CAST(:cid AS uuid), :code, :nen, :nar,
+                    :def, CAST(:bands AS jsonb), CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, code, name_en, name_ar, is_default, bands_json
+                """
+            ),
+            {
+                "id": sid,
+                "cid": cid,
+                "code": payload.code.strip().upper(),
+                "nen": payload.name_en.strip(),
+                "nar": payload.name_ar.strip(),
+                "def": payload.is_default,
+                "bands": json.dumps(bands, ensure_ascii=False),
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.patch("/gradebook/scales/{scale_id}")
+async def update_grading_scale(
+    scale_id: UUID,
+    payload: GradingScaleUpdate,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT id::text, campus_id::text FROM grading_scales WHERE id = CAST(:id AS uuid)"),
+            {"id": str(scale_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grading scale not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+    if payload.is_default:
+        await db.execute(text("UPDATE grading_scales SET is_default = FALSE WHERE id <> CAST(:id AS uuid)"), {"id": str(scale_id)})
+
+    sets = ["updated_at = NOW()"]
+    params: dict[str, Any] = {"id": str(scale_id)}
+    if payload.name_en is not None:
+        sets.append("name_en = :nen")
+        params["nen"] = payload.name_en.strip()
+    if payload.name_ar is not None:
+        sets.append("name_ar = :nar")
+        params["nar"] = payload.name_ar.strip()
+    if payload.is_default is not None:
+        sets.append("is_default = :def")
+        params["def"] = payload.is_default
+    if payload.bands_json is not None:
+        sets.append("bands_json = CAST(:bands AS jsonb)")
+        params["bands"] = json.dumps([b.model_dump() for b in payload.bands_json], ensure_ascii=False)
+
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE grading_scales SET {', '.join(sets)}
+                WHERE id = CAST(:id AS uuid)
+                RETURNING id::text AS id, code, name_en, name_ar, is_default, bands_json
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.delete("/gradebook/scales/{scale_id}")
+async def delete_grading_scale(
+    scale_id: UUID,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT id::text, campus_id::text, is_default FROM grading_scales WHERE id = CAST(:id AS uuid)"),
+            {"id": str(scale_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grading scale not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+    if existing["is_default"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot delete the active default grading scale.")
+    await db.execute(text("DELETE FROM grading_scales WHERE id = CAST(:id AS uuid)"), {"id": str(scale_id)})
+    await db.commit()
+    return {"status": "deleted", "scale_id": str(scale_id)}
+
+
+# ------------------------------------------------------------------
+# 2. Gradebook Assessment Categories (with 100% Weight Enforcement)
+# ------------------------------------------------------------------
+async def _sum_category_weights(
+    db: AsyncSession,
+    *,
+    subject_id: str,
+    academic_year_id: str,
+    academic_term_id: str | None = None,
+    exclude_category_id: str | None = None,
+) -> float:
+    conds = [
+        "subject_id = CAST(:subj AS uuid)",
+        "academic_year_id = CAST(:ay AS uuid)",
+    ]
+    params: dict[str, Any] = {"subj": subject_id, "ay": academic_year_id}
+    if academic_term_id:
+        conds.append("academic_term_id = CAST(:tid AS uuid)")
+        params["tid"] = academic_term_id
+    else:
+        conds.append("academic_term_id IS NULL")
+    if exclude_category_id:
+        conds.append("id <> CAST(:ex AS uuid)")
+        params["ex"] = exclude_category_id
+
+    val = (
+        await db.execute(
+            text(f"SELECT COALESCE(SUM(weight_pct), 0)::float FROM gradebook_categories WHERE {' AND '.join(conds)}"),
+            params,
+        )
+    ).scalar_one()
+    return round(float(val or 0.0), 2)
+
+
+@academics_router.get("/gradebook/categories")
+async def list_gradebook_categories(
+    subject_id: UUID | None = None,
+    academic_year_id: UUID | None = None,
+    academic_term_id: UUID | None = None,
+    campus_id: UUID | None = None,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_read),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    eff_campus, allowed_campuses = resolve_campus_scope(current_user, campus_id)
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if eff_campus is not None:
+        conds.append("(gc.campus_id IS NULL OR gc.campus_id = CAST(:cid AS uuid))")
+        params["cid"] = str(eff_campus)
+    elif allowed_campuses is not None and allowed_campuses:
+        conds.append("(gc.campus_id IS NULL OR gc.campus_id = ANY(CAST(:acids AS uuid[])))")
+        params["acids"] = [str(c) for c in allowed_campuses]
+    if subject_id:
+        conds.append("gc.subject_id = CAST(:subj AS uuid)")
+        params["subj"] = str(subject_id)
+    if academic_year_id:
+        conds.append("gc.academic_year_id = CAST(:ay AS uuid)")
+        params["ay"] = str(academic_year_id)
+    if academic_term_id:
+        conds.append("(gc.academic_term_id IS NULL OR gc.academic_term_id = CAST(:tid AS uuid))")
+        params["tid"] = str(academic_term_id)
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT gc.id::text AS id, gc.campus_id::text AS campus_id,
+                       gc.subject_id::text AS subject_id,
+                       sc.code AS subject_code, sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       gc.academic_year_id::text AS academic_year_id,
+                       gc.academic_term_id::text AS academic_term_id,
+                       gc.program_grade_id::text AS program_grade_id,
+                       gc.code, gc.name_en, gc.name_ar,
+                       gc.weight_pct::float AS weight_pct,
+                       gc.drop_lowest_count, gc.display_order,
+                       (SELECT COUNT(*) FROM gradebook_entries ge WHERE ge.category_id = gc.id)::int AS entry_count
+                FROM gradebook_categories gc
+                JOIN subjects_courses sc ON sc.id = gc.subject_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY gc.display_order ASC, gc.created_at ASC
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    items = [dict(r) for r in rows]
+    total_w = round(sum(float(i["weight_pct"]) for i in items), 2)
+    return {
+        "categories": items,
+        "total_weight_pct": total_w,
+        "is_valid_100_pct": abs(total_w - 100.0) < 0.01,
+    }
+
+
+@academics_router.post("/gradebook/categories", status_code=status.HTTP_201_CREATED)
+async def create_gradebook_category(
+    payload: GradebookCategoryCreate,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    cid = str(payload.campus_id) if payload.campus_id else current_user.campus_id
+    if cid:
+        assert_campus_access(current_user, cid)
+
+    existing_sum = await _sum_category_weights(
+        db,
+        subject_id=str(payload.subject_id),
+        academic_year_id=str(payload.academic_year_id),
+        academic_term_id=str(payload.academic_term_id) if payload.academic_term_id else None,
+    )
+    projected = round(existing_sum + float(payload.weight_pct), 2)
+    if projected > 100.01:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Category weights cannot exceed 100% (current={existing_sum}%, adding={payload.weight_pct}%, total={projected}%).",
+        )
+
+    cat_id = str(uuid.uuid4())
+    code = (payload.code or re.sub(r"[^A-Za-z0-9]+", "_", payload.name_en.upper())).strip("_")[:40] or f"CAT_{cat_id[:6].upper()}"
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO gradebook_categories (
+                    id, campus_id, subject_id, academic_year_id, academic_term_id,
+                    program_grade_id, code, name_en, name_ar, weight_pct,
+                    drop_lowest_count, display_order, created_by
+                )
+                VALUES (
+                    CAST(:id AS uuid), CAST(:cid AS uuid), CAST(:subj AS uuid),
+                    CAST(:ay AS uuid), CAST(:tid AS uuid), CAST(:gid AS uuid),
+                    :code, :nen, :nar, :w, :drop, :ord, CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, subject_id::text AS subject_id,
+                          academic_year_id::text AS academic_year_id,
+                          academic_term_id::text AS academic_term_id,
+                          code, name_en, name_ar, weight_pct::float AS weight_pct,
+                          drop_lowest_count, display_order
+                """
+            ),
+            {
+                "id": cat_id,
+                "cid": cid,
+                "subj": str(payload.subject_id),
+                "ay": str(payload.academic_year_id),
+                "tid": str(payload.academic_term_id) if payload.academic_term_id else None,
+                "gid": str(payload.program_grade_id) if payload.program_grade_id else None,
+                "code": code,
+                "nen": payload.name_en.strip(),
+                "nar": payload.name_ar.strip(),
+                "w": Decimal(str(round(payload.weight_pct, 2))),
+                "drop": payload.drop_lowest_count,
+                "ord": payload.display_order,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {
+        **dict(row),
+        "total_weight_pct": projected,
+        "is_valid_100_pct": abs(projected - 100.0) < 0.01,
+    }
+
+
+@academics_router.post("/gradebook/categories/apply-preset", status_code=status.HTTP_201_CREATED)
+async def apply_standard_gradebook_preset(
+    payload: GradebookCategoryPresetRequest,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """One-click preset creating Homework 15%, Quizzes 15%, Midterm 25%, Final 45% (100% total)."""
+    cid = str(payload.campus_id) if payload.campus_id else current_user.campus_id
+    if cid:
+        assert_campus_access(current_user, cid)
+    existing_sum = await _sum_category_weights(
+        db,
+        subject_id=str(payload.subject_id),
+        academic_year_id=str(payload.academic_year_id),
+        academic_term_id=str(payload.academic_term_id) if payload.academic_term_id else None,
+    )
+    if existing_sum > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Categories already exist for this subject/year scope. Edit or remove them before applying preset.",
+        )
+
+    presets = [
+        ("HW", "Homework & Assignments", "الواجبات المنزلية والمهام", 15.0, 1),
+        ("QUIZ", "Quizzes & Classwork", "الاختبارات القصيرة والمشاركة", 15.0, 2),
+        ("MID", "Midterm Exam", "الاختبار النصفي", 25.0, 3),
+        ("FINAL", "Final Exam", "الاختبار النهائي", 45.0, 4),
+    ]
+    created: list[dict[str, Any]] = []
+    for code, nen, nar, w, ord_i in presets:
+        cat_id = str(uuid.uuid4())
+        row = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO gradebook_categories (
+                        id, campus_id, subject_id, academic_year_id, academic_term_id,
+                        program_grade_id, code, name_en, name_ar, weight_pct,
+                        drop_lowest_count, display_order, created_by
+                    )
+                    VALUES (
+                        CAST(:id AS uuid), CAST(:cid AS uuid), CAST(:subj AS uuid),
+                        CAST(:ay AS uuid), CAST(:tid AS uuid), CAST(:gid AS uuid),
+                        :code, :nen, :nar, :w, 0, :ord, CAST(:uid AS uuid)
+                    )
+                    RETURNING id::text AS id, code, name_en, name_ar, weight_pct::float AS weight_pct, display_order
+                    """
+                ),
+                {
+                    "id": cat_id,
+                    "cid": cid,
+                    "subj": str(payload.subject_id),
+                    "ay": str(payload.academic_year_id),
+                    "tid": str(payload.academic_term_id) if payload.academic_term_id else None,
+                    "gid": str(payload.program_grade_id) if payload.program_grade_id else None,
+                    "code": code,
+                    "nen": nen,
+                    "nar": nar,
+                    "w": Decimal(str(w)),
+                    "ord": ord_i,
+                    "uid": current_user.user_id,
+                },
+            )
+        ).mappings().one()
+        created.append(dict(row))
+    await db.commit()
+    return {"categories": created, "total_weight_pct": 100.0, "is_valid_100_pct": True}
+
+
+@academics_router.patch("/gradebook/categories/{category_id}")
+async def update_gradebook_category(
+    category_id: UUID,
+    payload: GradebookCategoryUpdate,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text, campus_id::text, subject_id::text, academic_year_id::text,
+                       academic_term_id::text, weight_pct::float AS weight_pct
+                FROM gradebook_categories WHERE id = CAST(:id AS uuid)
+                """
+            ),
+            {"id": str(category_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gradebook category not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+
+    other_sum = await _sum_category_weights(
+        db,
+        subject_id=existing["subject_id"],
+        academic_year_id=existing["academic_year_id"],
+        academic_term_id=existing["academic_term_id"],
+        exclude_category_id=str(category_id),
+    )
+    new_w = float(payload.weight_pct) if payload.weight_pct is not None else float(existing["weight_pct"])
+    projected = round(other_sum + new_w, 2)
+    if projected > 100.01:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Updated category weights cannot exceed 100% (projected={projected}%).",
+        )
+
+    sets = ["updated_at = NOW()"]
+    params: dict[str, Any] = {"id": str(category_id)}
+    if payload.name_en is not None:
+        sets.append("name_en = :nen")
+        params["nen"] = payload.name_en.strip()
+    if payload.name_ar is not None:
+        sets.append("name_ar = :nar")
+        params["nar"] = payload.name_ar.strip()
+    if payload.weight_pct is not None:
+        sets.append("weight_pct = :w")
+        params["w"] = Decimal(str(round(payload.weight_pct, 2)))
+    if payload.drop_lowest_count is not None:
+        sets.append("drop_lowest_count = :drop")
+        params["drop"] = payload.drop_lowest_count
+    if payload.display_order is not None:
+        sets.append("display_order = :ord")
+        params["ord"] = payload.display_order
+
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE gradebook_categories SET {', '.join(sets)}
+                WHERE id = CAST(:id AS uuid)
+                RETURNING id::text AS id, code, name_en, name_ar, weight_pct::float AS weight_pct,
+                          drop_lowest_count, display_order
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    await db.commit()
+    return {**dict(row), "total_weight_pct": projected, "is_valid_100_pct": abs(projected - 100.0) < 0.01}
+
+
+@academics_router.delete("/gradebook/categories/{category_id}")
+async def delete_gradebook_category(
+    category_id: UUID,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT id::text, campus_id::text FROM gradebook_categories WHERE id = CAST(:id AS uuid)"),
+            {"id": str(category_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gradebook category not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+    await db.execute(text("DELETE FROM gradebook_categories WHERE id = CAST(:id AS uuid)"), {"id": str(category_id)})
+    await db.commit()
+    return {"status": "deleted", "category_id": str(category_id)}
+
+
+# ------------------------------------------------------------------
+# 3. Gradebook Columns / Entries CRUD
+# ------------------------------------------------------------------
+@academics_router.get("/gradebook/entries")
+async def list_gradebook_entries(
+    subject_id: UUID | None = None,
+    academic_year_id: UUID | None = None,
+    academic_term_id: UUID | None = None,
+    section_id: UUID | None = None,
+    category_id: UUID | None = None,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_read),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if subject_id:
+        conds.append("ge.subject_id = CAST(:subj AS uuid)")
+        params["subj"] = str(subject_id)
+    if academic_year_id:
+        conds.append("ge.academic_year_id = CAST(:ay AS uuid)")
+        params["ay"] = str(academic_year_id)
+    if academic_term_id:
+        conds.append("(ge.academic_term_id IS NULL OR ge.academic_term_id = CAST(:tid AS uuid))")
+        params["tid"] = str(academic_term_id)
+    if section_id:
+        conds.append("(ge.section_id IS NULL OR ge.section_id = CAST(:sec AS uuid))")
+        params["sec"] = str(section_id)
+    if category_id:
+        conds.append("ge.category_id = CAST(:cat AS uuid)")
+        params["cat"] = str(category_id)
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT ge.id::text AS id, ge.campus_id::text AS campus_id,
+                       ge.category_id::text AS category_id,
+                       gc.name_en AS category_name_en, gc.name_ar AS category_name_ar,
+                       gc.weight_pct::float AS category_weight_pct,
+                       ge.subject_id::text AS subject_id,
+                       ge.academic_year_id::text AS academic_year_id,
+                       ge.academic_term_id::text AS academic_term_id,
+                       ge.section_id::text AS section_id,
+                       ge.title_en, ge.title_ar, ge.max_score::float AS max_score,
+                       ge.entry_date::text AS entry_date,
+                       ge.exam_session_id::text AS exam_session_id,
+                       ge.lms_assignment_id::text AS lms_assignment_id,
+                       ge.is_published, ge.published_at::text AS published_at,
+                       ge.is_locked, ge.locked_at::text AS locked_at,
+                       ge.display_order
+                FROM gradebook_entries ge
+                JOIN gradebook_categories gc ON gc.id = ge.category_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY gc.display_order ASC, ge.display_order ASC, ge.entry_date ASC
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@academics_router.post("/gradebook/entries", status_code=status.HTTP_201_CREATED)
+async def create_gradebook_entry(
+    payload: GradebookEntryCreate,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    cid = str(payload.campus_id) if payload.campus_id else current_user.campus_id
+    if cid:
+        assert_campus_access(current_user, cid)
+    cat = (
+        await db.execute(
+            text("SELECT id::text FROM gradebook_categories WHERE id = CAST(:cat AS uuid)"),
+            {"cat": str(payload.category_id)},
+        )
+    ).scalar_one_or_none()
+    if not cat:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gradebook category not found.")
+
+    eid = str(uuid.uuid4())
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO gradebook_entries (
+                    id, campus_id, category_id, subject_id, academic_year_id,
+                    academic_term_id, section_id, title_en, title_ar, max_score,
+                    entry_date, exam_session_id, lms_assignment_id, display_order, created_by
+                )
+                VALUES (
+                    CAST(:id AS uuid), CAST(:cid AS uuid), CAST(:cat AS uuid),
+                    CAST(:subj AS uuid), CAST(:ay AS uuid), CAST(:tid AS uuid),
+                    CAST(:sec AS uuid), :ten, :tar, :ms,
+                    :edate, CAST(:esid AS uuid), CAST(:laid AS uuid), :ord, CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, category_id::text AS category_id,
+                          subject_id::text AS subject_id, academic_year_id::text AS academic_year_id,
+                          academic_term_id::text AS academic_term_id, section_id::text AS section_id,
+                          title_en, title_ar, max_score::float AS max_score,
+                          entry_date::text AS entry_date,
+                          exam_session_id::text AS exam_session_id,
+                          lms_assignment_id::text AS lms_assignment_id,
+                          is_published, is_locked, display_order
+                """
+            ),
+            {
+                "id": eid,
+                "cid": cid,
+                "cat": str(payload.category_id),
+                "subj": str(payload.subject_id),
+                "ay": str(payload.academic_year_id),
+                "tid": str(payload.academic_term_id) if payload.academic_term_id else None,
+                "sec": str(payload.section_id) if payload.section_id else None,
+                "ten": payload.title_en.strip(),
+                "tar": payload.title_ar.strip(),
+                "ms": Decimal(str(round(payload.max_score, 2))),
+                "edate": payload.entry_date or date.today(),
+                "esid": str(payload.exam_session_id) if payload.exam_session_id else None,
+                "laid": str(payload.lms_assignment_id) if payload.lms_assignment_id else None,
+                "ord": payload.display_order,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.patch("/gradebook/entries/{entry_id}")
+async def update_gradebook_entry(
+    entry_id: UUID,
+    payload: GradebookEntryUpdate,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT id::text, campus_id::text, is_locked FROM gradebook_entries WHERE id = CAST(:id AS uuid)"),
+            {"id": str(entry_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gradebook entry not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+    if existing["is_locked"] and payload.is_locked is not False:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Gradebook column is locked. Unlock before editing.")
+
+    sets = ["updated_at = NOW()"]
+    params: dict[str, Any] = {"id": str(entry_id)}
+    if payload.category_id is not None:
+        sets.append("category_id = CAST(:cat AS uuid)")
+        params["cat"] = str(payload.category_id)
+    if payload.title_en is not None:
+        sets.append("title_en = :ten")
+        params["ten"] = payload.title_en.strip()
+    if payload.title_ar is not None:
+        sets.append("title_ar = :tar")
+        params["tar"] = payload.title_ar.strip()
+    if payload.max_score is not None:
+        sets.append("max_score = :ms")
+        params["ms"] = Decimal(str(round(payload.max_score, 2)))
+    if payload.entry_date is not None:
+        sets.append("entry_date = :edate")
+        params["edate"] = payload.entry_date
+    if payload.exam_session_id is not None:
+        sets.append("exam_session_id = CAST(:esid AS uuid)")
+        params["esid"] = str(payload.exam_session_id)
+    if payload.lms_assignment_id is not None:
+        sets.append("lms_assignment_id = CAST(:laid AS uuid)")
+        params["laid"] = str(payload.lms_assignment_id)
+    if payload.is_published is not None:
+        sets.append("is_published = :pub")
+        params["pub"] = payload.is_published
+        sets.append("published_at = CASE WHEN :pub THEN NOW() ELSE NULL END")
+    if payload.is_locked is not None:
+        sets.append("is_locked = :lck")
+        params["lck"] = payload.is_locked
+        sets.append("locked_at = CASE WHEN :lck THEN NOW() ELSE NULL END")
+        sets.append("locked_by = CASE WHEN :lck THEN CAST(:uid AS uuid) ELSE NULL END")
+        params["uid"] = current_user.user_id
+    if payload.display_order is not None:
+        sets.append("display_order = :ord")
+        params["ord"] = payload.display_order
+
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE gradebook_entries SET {', '.join(sets)}
+                WHERE id = CAST(:id AS uuid)
+                RETURNING id::text AS id, category_id::text AS category_id,
+                          title_en, title_ar, max_score::float AS max_score,
+                          entry_date::text AS entry_date, is_published, is_locked
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@academics_router.delete("/gradebook/entries/{entry_id}")
+async def delete_gradebook_entry(
+    entry_id: UUID,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT id::text, campus_id::text, is_locked FROM gradebook_entries WHERE id = CAST(:id AS uuid)"),
+            {"id": str(entry_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gradebook entry not found.")
+    if existing["campus_id"]:
+        assert_campus_access(current_user, existing["campus_id"])
+    if existing["is_locked"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot delete a locked gradebook column.")
+    await db.execute(text("DELETE FROM gradebook_entries WHERE id = CAST(:id AS uuid)"), {"id": str(entry_id)})
+    await db.commit()
+    return {"status": "deleted", "entry_id": str(entry_id)}
+
+
+# ------------------------------------------------------------------
+# 4. Weighted Gradebook Spreadsheet Grid (Auto-Calc %, Letter, GPA, Rank)
+# ------------------------------------------------------------------
+@academics_router.get("/gradebook/grid")
+async def get_weighted_gradebook_grid(
+    subject_id: UUID = Query(...),
+    academic_year_id: UUID = Query(...),
+    section_id: UUID | None = None,
+    academic_term_id: UUID | None = None,
+    campus_id: UUID | None = None,
+    grading_scale_id: UUID | None = None,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_read),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    eff_campus, allowed_campuses = resolve_campus_scope(current_user, campus_id)
+
+    scale = await _load_active_grading_scale(db, str(grading_scale_id) if grading_scale_id else None)
+    scale_bands = list(scale.get("bands_json") or [])
+
+    # Categories for subject/year(/term)
+    cat_conds = [
+        "subject_id = CAST(:subj AS uuid)",
+        "academic_year_id = CAST(:ay AS uuid)",
+    ]
+    cat_params: dict[str, Any] = {"subj": str(subject_id), "ay": str(academic_year_id)}
+    if academic_term_id:
+        cat_conds.append("(academic_term_id IS NULL OR academic_term_id = CAST(:tid AS uuid))")
+        cat_params["tid"] = str(academic_term_id)
+
+    categories = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT id::text AS id, code, name_en, name_ar,
+                           weight_pct::float AS weight_pct, drop_lowest_count, display_order
+                    FROM gradebook_categories
+                    WHERE {' AND '.join(cat_conds)}
+                    ORDER BY display_order ASC, created_at ASC
+                    """
+                ),
+                cat_params,
+            )
+        ).mappings().all()
+    ]
+    total_weight_pct = round(sum(float(c["weight_pct"]) for c in categories), 2)
+
+    # Entries
+    ent_conds = [
+        "ge.subject_id = CAST(:subj AS uuid)",
+        "ge.academic_year_id = CAST(:ay AS uuid)",
+    ]
+    ent_params: dict[str, Any] = {"subj": str(subject_id), "ay": str(academic_year_id)}
+    if academic_term_id:
+        ent_conds.append("(ge.academic_term_id IS NULL OR ge.academic_term_id = CAST(:tid AS uuid))")
+        ent_params["tid"] = str(academic_term_id)
+    if section_id:
+        ent_conds.append("(ge.section_id IS NULL OR ge.section_id = CAST(:sec AS uuid))")
+        ent_params["sec"] = str(section_id)
+
+    entries = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT ge.id::text AS id, ge.category_id::text AS category_id,
+                           ge.title_en, ge.title_ar, ge.max_score::float AS max_score,
+                           ge.entry_date::text AS entry_date,
+                           ge.exam_session_id::text AS exam_session_id,
+                           ge.lms_assignment_id::text AS lms_assignment_id,
+                           ge.is_published, ge.is_locked, ge.display_order
+                    FROM gradebook_entries ge
+                    JOIN gradebook_categories gc ON gc.id = ge.category_id
+                    WHERE {' AND '.join(ent_conds)}
+                    ORDER BY gc.display_order ASC, ge.display_order ASC, ge.entry_date ASC
+                    """
+                ),
+                ent_params,
+            )
+        ).mappings().all()
+    ]
+
+    # Enrolled students in scope (strict Campus ABAC)
+    st_conds = ["se.academic_year_id = CAST(:ay AS uuid)"]
+    st_params: dict[str, Any] = {"ay": str(academic_year_id)}
+    if section_id:
+        st_conds.append("se.section_id = CAST(:sec AS uuid)")
+        st_params["sec"] = str(section_id)
+    if eff_campus is not None:
+        st_conds.append("se.campus_id = CAST(:cid AS uuid)")
+        st_params["cid"] = str(eff_campus)
+    elif allowed_campuses is not None:
+        if not allowed_campuses:
+            st_conds.append("1=0")
+        else:
+            st_conds.append("se.campus_id = ANY(CAST(:acids AS uuid[]))")
+            st_params["acids"] = [str(c) for c in allowed_campuses]
+
+    students = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT DISTINCT ON (s.id)
+                           s.id::text AS student_id, s.admission_no,
+                           s.full_name_en, s.full_name_ar,
+                           COALESCE(se.roll_number, '') AS roll_number,
+                           se.section_id::text AS section_id,
+                           sec.name_en AS section_name_en, sec.name_ar AS section_name_ar
+                    FROM student_enrollments se
+                    JOIN students s ON s.id = se.student_id
+                    LEFT JOIN sections sec ON sec.id = se.section_id
+                    WHERE {' AND '.join(st_conds)}
+                    ORDER BY s.id, se.enrolled_at DESC
+                    """
+                ),
+                st_params,
+            )
+        ).mappings().all()
+    ]
+    students.sort(key=lambda x: (x.get("roll_number") or "", x.get("full_name_en") or ""))
+
+    # Load scores for entries
+    entry_ids = [e["id"] for e in entries]
+    scores_map: dict[tuple[str, str], dict[str, Any]] = {}
+    if entry_ids:
+        sc_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, entry_id::text AS entry_id, student_id::text AS student_id,
+                           raw_score::float AS raw_score, excused, comment,
+                           moderated_by::text AS moderated_by,
+                           locked_at::text AS locked_at, source_type
+                    FROM gradebook_scores
+                    WHERE entry_id = ANY(CAST(:eids AS uuid[]))
+                    """
+                ),
+                {"eids": entry_ids},
+            )
+        ).mappings().all()
+        for sr in sc_rows:
+            scores_map[(sr["student_id"], sr["entry_id"])] = dict(sr)
+
+    entries_by_cat: dict[str, list[dict[str, Any]]] = {}
+    for e in entries:
+        entries_by_cat.setdefault(e["category_id"], []).append(e)
+
+    # Calculate weighted %, letter grade, GPA per student
+    student_rows: list[dict[str, Any]] = []
+    for st in students:
+        sid = st["student_id"]
+        st_scores: dict[str, dict[str, Any]] = {}
+        cat_avgs: dict[str, float | None] = {}
+        weighted_num = 0.0
+        active_weight = 0.0
+
+        for cat in categories:
+            cid_key = cat["id"]
+            c_entries = entries_by_cat.get(cid_key, [])
+            scored_pairs: list[tuple[float, float, float]] = []  # (pct, raw, max)
+            for ent in c_entries:
+                eid = ent["id"]
+                sc = scores_map.get((sid, eid))
+                if sc:
+                    st_scores[eid] = sc
+                    if not sc["excused"] and sc["raw_score"] is not None:
+                        ms = float(ent["max_score"])
+                        rs = float(sc["raw_score"])
+                        scored_pairs.append(((rs / ms) * 100.0 if ms > 0 else 0.0, rs, ms))
+
+            drop_n = int(cat.get("drop_lowest_count") or 0)
+            if drop_n > 0 and len(scored_pairs) > drop_n:
+                scored_pairs.sort(key=lambda t: t[0])
+                scored_pairs = scored_pairs[drop_n:]
+
+            if scored_pairs:
+                sum_r = sum(t[1] for t in scored_pairs)
+                sum_m = sum(t[2] for t in scored_pairs)
+                c_pct = round((sum_r / sum_m) * 100.0, 2) if sum_m > 0 else 0.0
+                cat_avgs[cid_key] = c_pct
+                w = float(cat["weight_pct"])
+                weighted_num += c_pct * w
+                active_weight += w
+            else:
+                cat_avgs[cid_key] = None
+
+        weighted_pct = round(weighted_num / active_weight, 2) if active_weight > 0 else 0.0
+        letter, gpa = resolve_grade_from_scale(weighted_pct, scale_bands) if active_weight > 0 else ("—", 0.0)
+        student_rows.append(
+            {
+                **st,
+                "scores": st_scores,
+                "category_averages": cat_avgs,
+                "active_weight_pct": round(active_weight, 2),
+                "weighted_percentage": weighted_pct,
+                "letter_grade": letter,
+                "gpa_points": gpa,
+                "class_rank": None,
+            }
+        )
+
+    # Standard competition rank (1, 2, 2, 4...) among students who have at least one score
+    ranked_vals = sorted(
+        [r["weighted_percentage"] for r in student_rows if r["active_weight_pct"] > 0],
+        reverse=True,
+    )
+    rank_map: dict[float, int] = {}
+    for idx_r, v in enumerate(ranked_vals, start=1):
+        rank_map.setdefault(v, idx_r)
+    for r in student_rows:
+        if r["active_weight_pct"] > 0:
+            r["class_rank"] = rank_map.get(r["weighted_percentage"])
+
+    # Syncable Online Exam Sessions & LMS Assignments for this subject
+    exam_sources = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    """
+                    SELECT s.id::text AS id, s.exam_code, s.title_en, s.title_ar,
+                           s.grading_category_id::text AS grading_category_id,
+                           (SELECT COUNT(*) FROM exam_attempts a
+                            WHERE a.session_id = s.id AND a.status IN ('SUBMITTED','AUTO_SUBMITTED','GRADED'))::int AS graded_count
+                    FROM remote_exam_sessions s
+                    WHERE s.subject_id = CAST(:subj AS uuid)
+                    ORDER BY s.created_at DESC
+                    LIMIT 50
+                    """
+                ),
+                {"subj": str(subject_id)},
+            )
+        ).mappings().all()
+    ]
+    lms_sources = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    """
+                    SELECT a.id::text AS id, a.title_en, a.title_ar,
+                           a.max_score::float AS max_score,
+                           c.code AS course_code,
+                           (SELECT COUNT(*) FROM lms_assignment_submissions sub
+                            WHERE sub.assignment_id = a.id AND COALESCE(sub.final_score, sub.raw_score) IS NOT NULL)::int AS graded_count
+                    FROM lms_assignments a
+                    JOIN lms_courses c ON c.id = a.course_id
+                    WHERE c.subject_id = CAST(:subj AS uuid)
+                    ORDER BY a.created_at DESC
+                    LIMIT 50
+                    """
+                ),
+                {"subj": str(subject_id)},
+            )
+        ).mappings().all()
+    ]
+
+    return {
+        "subject_id": str(subject_id),
+        "academic_year_id": str(academic_year_id),
+        "academic_term_id": str(academic_term_id) if academic_term_id else None,
+        "section_id": str(section_id) if section_id else None,
+        "grading_scale": scale,
+        "categories": categories,
+        "total_weight_pct": total_weight_pct,
+        "is_valid_100_pct": abs(total_weight_pct - 100.0) < 0.01,
+        "entries": entries,
+        "students": student_rows,
+        "available_exam_sessions": exam_sources,
+        "available_lms_assignments": lms_sources,
+    }
+
+
+# ------------------------------------------------------------------
+# 5. Bulk Score Upsert, Auto-Sync from Exam/LMS, Lock & Publish
+# ------------------------------------------------------------------
+@academics_router.post("/gradebook/scores/bulk")
+async def bulk_upsert_gradebook_scores(
+    payload: GradebookBulkScoresRequest,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    entry_ids = list({str(item.entry_id) for item in payload.items})
+    erows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, campus_id::text AS campus_id,
+                       max_score::float AS max_score, is_locked
+                FROM gradebook_entries
+                WHERE id = ANY(CAST(:eids AS uuid[]))
+                """
+            ),
+            {"eids": entry_ids},
+        )
+    ).mappings().all()
+    entry_map = {r["id"]: dict(r) for r in erows}
+
+    saved = 0
+    for item in payload.items:
+        eid = str(item.entry_id)
+        ent = entry_map.get(eid)
+        if not ent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Gradebook entry '{eid}' not found.")
+        if ent["campus_id"]:
+            assert_campus_access(current_user, ent["campus_id"])
+        if ent["is_locked"]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Gradebook column '{eid}' is locked for moderation and cannot be modified.",
+            )
+        if item.raw_score is not None and float(item.raw_score) > float(ent["max_score"]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"raw_score ({item.raw_score}) exceeds column max_score ({ent['max_score']}).",
+            )
+
+        await db.execute(
+            text(
+                """
+                INSERT INTO gradebook_scores (
+                    id, entry_id, student_id, raw_score, excused, comment,
+                    source_type, updated_by, updated_at
+                )
+                VALUES (
+                    CAST(:id AS uuid), CAST(:eid AS uuid), CAST(:sid AS uuid),
+                    :rs, :ex, :cmt, 'MANUAL', CAST(:uid AS uuid), NOW()
+                )
+                ON CONFLICT (entry_id, student_id) DO UPDATE SET
+                    raw_score = EXCLUDED.raw_score,
+                    excused = EXCLUDED.excused,
+                    comment = EXCLUDED.comment,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = NOW()
+                WHERE gradebook_scores.locked_at IS NULL
+                """
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "eid": eid,
+                "sid": str(item.student_id),
+                "rs": Decimal(str(round(item.raw_score, 2))) if item.raw_score is not None else None,
+                "ex": item.excused,
+                "cmt": item.comment,
+                "uid": current_user.user_id,
+            },
+        )
+        saved += 1
+
+    await db.commit()
+    return {"saved_count": saved}
+
+
+@academics_router.post("/gradebook/sync-source")
+async def sync_scores_from_exam_or_lms(
+    payload: GradebookSyncSourceRequest,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """One-click sync of student scores from an Online Exam session or LMS Assignment into Gradebook."""
+    entry_row = None
+    if payload.entry_id:
+        entry_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, campus_id::text AS campus_id,
+                           max_score::float AS max_score, is_locked,
+                           exam_session_id::text AS exam_session_id,
+                           lms_assignment_id::text AS lms_assignment_id
+                    FROM gradebook_entries
+                    WHERE id = CAST(:eid AS uuid)
+                    """
+                ),
+                {"eid": str(payload.entry_id)},
+            )
+        ).mappings().first()
+        if not entry_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gradebook entry not found.")
+        if entry_row["campus_id"]:
+            assert_campus_access(current_user, entry_row["campus_id"])
+        if entry_row["is_locked"]:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Gradebook column is locked.")
+
+    source_type = payload.source_type
+    source_id = str(payload.source_id) if payload.source_id else None
+    if entry_row and not source_id:
+        if entry_row["exam_session_id"]:
+            source_type = "REMOTE_EXAM"
+            source_id = entry_row["exam_session_id"]
+        elif entry_row["lms_assignment_id"]:
+            source_type = "LMS_ASSIGNMENT"
+            source_id = entry_row["lms_assignment_id"]
+
+    if not source_type or not source_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide either a linked entry_id or (source_type + source_id).",
+        )
+
+    # Auto-create or resolve Gradebook Entry if entry_id was omitted
+    target_entry_id = entry_row["id"] if entry_row else None
+    target_max_score = float(entry_row["max_score"]) if entry_row else 100.0
+
+    if not target_entry_id:
+        if source_type == "REMOTE_EXAM":
+            existing_ent = (
+                await db.execute(
+                    text("SELECT id::text, max_score::float AS max_score, is_locked FROM gradebook_entries WHERE exam_session_id = CAST(:sid AS uuid) LIMIT 1"),
+                    {"sid": source_id},
+                )
+            ).mappings().first()
+        else:
+            existing_ent = (
+                await db.execute(
+                    text("SELECT id::text, max_score::float AS max_score, is_locked FROM gradebook_entries WHERE lms_assignment_id = CAST(:sid AS uuid) LIMIT 1"),
+                    {"sid": source_id},
+                )
+            ).mappings().first()
+
+        if existing_ent:
+            if existing_ent["is_locked"]:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Linked gradebook column is locked.")
+            target_entry_id = existing_ent["id"]
+            target_max_score = float(existing_ent["max_score"])
+        else:
+            # Resolve metadata from exam session or LMS assignment
+            if source_type == "REMOTE_EXAM":
+                src_meta = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT s.id::text, s.campus_id::text, s.subject_id::text, s.section_id::text,
+                                   s.grading_category_id::text, s.title_en, s.title_ar,
+                                   COALESCE(t.total_marks, 100.0)::float AS max_score
+                            FROM remote_exam_sessions s
+                            LEFT JOIN exam_templates t ON t.id = s.template_id
+                            WHERE s.id = CAST(:sid AS uuid)
+                            """
+                        ),
+                        {"sid": source_id},
+                    )
+                ).mappings().first()
+                if not src_meta:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Online exam session not found.")
+                resolved_cat = str(payload.category_id) if payload.category_id else src_meta["grading_category_id"]
+                resolved_subj = str(payload.subject_id) if payload.subject_id else src_meta["subject_id"]
+                resolved_sec = str(payload.section_id) if payload.section_id else src_meta["section_id"]
+                resolved_cid = str(payload.campus_id) if payload.campus_id else (src_meta["campus_id"] or current_user.campus_id)
+                title_en, title_ar = src_meta["title_en"], src_meta["title_ar"]
+                target_max_score = max(1.0, float(src_meta["max_score"] or 100.0))
+            else:
+                src_meta = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT a.id::text, a.title_en, a.title_ar, a.max_score::float AS max_score,
+                                   c.campus_id::text, c.subject_id::text, c.section_id::text,
+                                   c.academic_year_id::text, c.academic_term_id::text
+                            FROM lms_assignments a
+                            JOIN lms_courses c ON c.id = a.course_id
+                            WHERE a.id = CAST(:sid AS uuid)
+                            """
+                        ),
+                        {"sid": source_id},
+                    )
+                ).mappings().first()
+                if not src_meta:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="LMS assignment not found.")
+                resolved_cat = str(payload.category_id) if payload.category_id else None
+                resolved_subj = str(payload.subject_id) if payload.subject_id else src_meta["subject_id"]
+                resolved_sec = str(payload.section_id) if payload.section_id else src_meta["section_id"]
+                resolved_cid = str(payload.campus_id) if payload.campus_id else (src_meta["campus_id"] or current_user.campus_id)
+                title_en, title_ar = src_meta["title_en"], src_meta["title_ar"]
+                target_max_score = max(1.0, float(src_meta["max_score"] or 100.0))
+
+            if resolved_cid:
+                assert_campus_access(current_user, resolved_cid)
+
+            resolved_ay = str(payload.academic_year_id) if payload.academic_year_id else None
+            if not resolved_ay:
+                resolved_ay = (
+                    await db.execute(text("SELECT id::text FROM academic_years ORDER BY is_current DESC, start_date DESC LIMIT 1"))
+                ).scalar_one_or_none()
+            if not resolved_cat and resolved_subj and resolved_ay:
+                resolved_cat = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT id::text FROM gradebook_categories
+                            WHERE subject_id = CAST(:subj AS uuid) AND academic_year_id = CAST(:ay AS uuid)
+                            ORDER BY display_order ASC LIMIT 1
+                            """
+                        ),
+                        {"subj": resolved_subj, "ay": resolved_ay},
+                    )
+                ).scalar_one_or_none()
+            if not resolved_cat or not resolved_subj or not resolved_ay:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Create at least one Gradebook Category for this subject & academic year before syncing.",
+                )
+
+            target_entry_id = str(uuid.uuid4())
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO gradebook_entries (
+                        id, campus_id, category_id, subject_id, academic_year_id,
+                        academic_term_id, section_id, title_en, title_ar, max_score,
+                        exam_session_id, lms_assignment_id, created_by
+                    )
+                    VALUES (
+                        CAST(:id AS uuid), CAST(:cid AS uuid), CAST(:cat AS uuid),
+                        CAST(:subj AS uuid), CAST(:ay AS uuid), CAST(:tid AS uuid),
+                        CAST(:sec AS uuid), :ten, :tar, :ms,
+                        CAST(:esid AS uuid), CAST(:laid AS uuid), CAST(:uid AS uuid)
+                    )
+                    """
+                ),
+                {
+                    "id": target_entry_id,
+                    "cid": resolved_cid,
+                    "cat": resolved_cat,
+                    "subj": resolved_subj,
+                    "ay": resolved_ay,
+                    "tid": str(payload.academic_term_id) if payload.academic_term_id else None,
+                    "sec": resolved_sec,
+                    "ten": title_en[:220],
+                    "tar": title_ar[:220],
+                    "ms": Decimal(str(round(target_max_score, 2))),
+                    "esid": source_id if source_type == "REMOTE_EXAM" else None,
+                    "laid": source_id if source_type == "LMS_ASSIGNMENT" else None,
+                    "uid": current_user.user_id,
+                },
+            )
+
+    synced_count = 0
+    if source_type == "REMOTE_EXAM":
+        attempts = (
+            await db.execute(
+                text(
+                    """
+                    SELECT DISTINCT ON (student_id)
+                           id::text AS ref_id, student_id::text AS student_id,
+                           total_score::float AS score, max_score::float AS src_max
+                    FROM exam_attempts
+                    WHERE session_id = CAST(:sid AS uuid)
+                      AND status IN ('SUBMITTED', 'AUTO_SUBMITTED', 'GRADED')
+                    ORDER BY student_id, attempt_no DESC
+                    """
+                ),
+                {"sid": source_id},
+            )
+        ).mappings().all()
+        for a in attempts:
+            src_max = float(a["src_max"] or target_max_score)
+            scaled = (float(a["score"]) / src_max) * target_max_score if src_max > 0 else float(a["score"])
+            scaled = round(min(target_max_score, max(0.0, scaled)), 2)
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO gradebook_scores (
+                        id, entry_id, student_id, raw_score, excused,
+                        source_type, source_ref_id, updated_by, updated_at
+                    )
+                    VALUES (
+                        CAST(:id AS uuid), CAST(:eid AS uuid), CAST(:stid AS uuid),
+                        :rs, FALSE, 'REMOTE_EXAM', CAST(:ref AS uuid), CAST(:uid AS uuid), NOW()
+                    )
+                    ON CONFLICT (entry_id, student_id) DO UPDATE SET
+                        raw_score = EXCLUDED.raw_score,
+                        source_type = 'REMOTE_EXAM',
+                        source_ref_id = EXCLUDED.source_ref_id,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = NOW()
+                    WHERE gradebook_scores.locked_at IS NULL
+                    """
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "eid": target_entry_id,
+                    "stid": a["student_id"],
+                    "rs": Decimal(str(scaled)),
+                    "ref": a["ref_id"],
+                    "uid": current_user.user_id,
+                },
+            )
+            await db.execute(
+                text("UPDATE exam_attempts SET gradebook_synced_at = NOW(), updated_at = NOW() WHERE id = CAST(:aid AS uuid)"),
+                {"aid": a["ref_id"]},
+            )
+            synced_count += 1
+    else:
+        subs = (
+            await db.execute(
+                text(
+                    """
+                    SELECT DISTINCT ON (sub.student_id)
+                           sub.id::text AS ref_id, sub.student_id::text AS student_id,
+                           COALESCE(sub.final_score, sub.raw_score)::float AS score, a.max_score::float AS src_max
+                    FROM lms_assignment_submissions sub
+                    JOIN lms_assignments a ON a.id = sub.assignment_id
+                    WHERE sub.assignment_id = CAST(:aid AS uuid)
+                      AND COALESCE(sub.final_score, sub.raw_score) IS NOT NULL
+                    ORDER BY sub.student_id, sub.version_number DESC
+                    """
+                ),
+                {"aid": source_id},
+            )
+        ).mappings().all()
+        for s_row in subs:
+            src_max = float(s_row["src_max"] or target_max_score)
+            scaled = (float(s_row["score"]) / src_max) * target_max_score if src_max > 0 else float(s_row["score"])
+            scaled = round(min(target_max_score, max(0.0, scaled)), 2)
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO gradebook_scores (
+                        id, entry_id, student_id, raw_score, excused,
+                        source_type, source_ref_id, updated_by, updated_at
+                    )
+                    VALUES (
+                        CAST(:id AS uuid), CAST(:eid AS uuid), CAST(:stid AS uuid),
+                        :rs, FALSE, 'LMS_ASSIGNMENT', CAST(:ref AS uuid), CAST(:uid AS uuid), NOW()
+                    )
+                    ON CONFLICT (entry_id, student_id) DO UPDATE SET
+                        raw_score = EXCLUDED.raw_score,
+                        source_type = 'LMS_ASSIGNMENT',
+                        source_ref_id = EXCLUDED.source_ref_id,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = NOW()
+                    WHERE gradebook_scores.locked_at IS NULL
+                    """
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "eid": target_entry_id,
+                    "stid": s_row["student_id"],
+                    "rs": Decimal(str(scaled)),
+                    "ref": s_row["ref_id"],
+                    "uid": current_user.user_id,
+                },
+            )
+            synced_count += 1
+
+    await db.commit()
+    return {
+        "entry_id": target_entry_id,
+        "source_type": source_type,
+        "source_id": source_id,
+        "synced_count": synced_count,
+    }
+
+
+@academics_router.post("/gradebook/moderate-lock")
+async def moderate_lock_gradebook(
+    payload: GradebookModerateLockRequest,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {"lck": payload.lock, "uid": current_user.user_id}
+    if payload.entry_ids:
+        conds.append("id = ANY(CAST(:eids AS uuid[]))")
+        params["eids"] = [str(x) for x in payload.entry_ids]
+    else:
+        if not payload.subject_id or not payload.academic_year_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide entry_ids or (subject_id + academic_year_id).")
+        conds.append("subject_id = CAST(:subj AS uuid) AND academic_year_id = CAST(:ay AS uuid)")
+        params["subj"] = str(payload.subject_id)
+        params["ay"] = str(payload.academic_year_id)
+        if payload.section_id:
+            conds.append("(section_id IS NULL OR section_id = CAST(:sec AS uuid))")
+            params["sec"] = str(payload.section_id)
+
+    res = await db.execute(
+        text(
+            f"""
+            UPDATE gradebook_entries
+            SET is_locked = :lck,
+                locked_at = CASE WHEN :lck THEN NOW() ELSE NULL END,
+                locked_by = CASE WHEN :lck THEN CAST(:uid AS uuid) ELSE NULL END,
+                updated_at = NOW()
+            WHERE {' AND '.join(conds)}
+            RETURNING id::text
+            """
+        ),
+        params,
+    )
+    affected_ids = [r[0] for r in res.fetchall()]
+    if affected_ids:
+        await db.execute(
+            text(
+                """
+                UPDATE gradebook_scores
+                SET moderated_by = CASE WHEN :lck THEN CAST(:uid AS uuid) ELSE moderated_by END,
+                    moderated_at = CASE WHEN :lck THEN NOW() ELSE moderated_at END,
+                    locked_at = CASE WHEN :lck THEN NOW() ELSE NULL END,
+                    updated_at = NOW()
+                WHERE entry_id = ANY(CAST(:eids AS uuid[]))
+                """
+            ),
+            {"lck": payload.lock, "uid": current_user.user_id, "eids": affected_ids},
+        )
+    await db.commit()
+    return {"locked": payload.lock, "affected_entry_count": len(affected_ids)}
+
+
+@academics_router.post("/gradebook/publish")
+async def publish_gradebook_to_portal(
+    payload: GradebookPublishRequest,
+    current_user: AuthenticatedUser = Depends(_require_gradebook_write),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {"pub": payload.publish}
+    if payload.entry_ids:
+        conds.append("id = ANY(CAST(:eids AS uuid[]))")
+        params["eids"] = [str(x) for x in payload.entry_ids]
+    else:
+        if not payload.subject_id or not payload.academic_year_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide entry_ids or (subject_id + academic_year_id).")
+        conds.append("subject_id = CAST(:subj AS uuid) AND academic_year_id = CAST(:ay AS uuid)")
+        params["subj"] = str(payload.subject_id)
+        params["ay"] = str(payload.academic_year_id)
+        if payload.section_id:
+            conds.append("(section_id IS NULL OR section_id = CAST(:sec AS uuid))")
+            params["sec"] = str(payload.section_id)
+
+    res = await db.execute(
+        text(
+            f"""
+            UPDATE gradebook_entries
+            SET is_published = :pub,
+                published_at = CASE WHEN :pub THEN NOW() ELSE NULL END,
+                updated_at = NOW()
+            WHERE {' AND '.join(conds)}
+            RETURNING id::text
+            """
+        ),
+        params,
+    )
+    affected_ids = [r[0] for r in res.fetchall()]
+    await db.commit()
+    return {"published": payload.publish, "affected_entry_count": len(affected_ids)}
+
+
+@academics_router.get("/gradebook/portal/student/{student_id}")
+async def get_portal_student_weighted_gradebook(
+    student_id: UUID,
+    academic_year_id: UUID | None = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns published Weighted Gradebook breakdown for a student (Parent/Student Portal safe)."""
+    roles = {r.strip().upper() for r in (current_user.roles or [])}
+    is_staff = bool(roles - {"STUDENT", "PARENT"}) or "*" in set(current_user.permissions or [])
+    if not is_staff:
+        if "STUDENT" in roles:
+            own_id = (
+                await db.execute(
+                    text("SELECT id::text FROM students WHERE user_id = CAST(:uid AS uuid) LIMIT 1"),
+                    {"uid": current_user.user_id},
+                )
+            ).scalar_one_or_none()
+            if str(own_id) != str(student_id):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-student access forbidden.")
+        elif "PARENT" in roles:
+            linked = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT 1 FROM student_guardians sg
+                        JOIN guardians g ON g.id = sg.guardian_id
+                        WHERE g.user_id = CAST(:uid AS uuid) AND sg.student_id = CAST(:sid AS uuid)
+                        LIMIT 1
+                        """
+                    ),
+                    {"uid": current_user.user_id, "sid": str(student_id)},
+                )
+            ).scalar_one_or_none()
+            if not linked:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-student access forbidden.")
+        else:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    ay_id = str(academic_year_id) if academic_year_id else (
+        await db.execute(text("SELECT id::text FROM academic_years ORDER BY is_current DESC, start_date DESC LIMIT 1"))
+    ).scalar_one_or_none()
+    if not ay_id:
+        return {"student_id": str(student_id), "subjects": [], "overall_percentage": 0.0, "overall_gpa": 0.0, "overall_letter": "—"}
+
+    scale = await _load_active_grading_scale(db)
+    scale_bands = list(scale.get("bands_json") or [])
+
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT sc.id::text AS subject_id, sc.code AS subject_code,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       sc.credit_hours::float AS credit_hours,
+                       gc.id::text AS category_id, gc.name_en AS cat_en, gc.name_ar AS cat_ar,
+                       gc.weight_pct::float AS weight_pct,
+                       ge.id::text AS entry_id, ge.title_en AS entry_en, ge.title_ar AS entry_ar,
+                       ge.max_score::float AS max_score, ge.entry_date::text AS entry_date,
+                       gs.raw_score::float AS raw_score, gs.excused, gs.comment
+                FROM gradebook_scores gs
+                JOIN gradebook_entries ge ON ge.id = gs.entry_id
+                JOIN gradebook_categories gc ON gc.id = ge.category_id
+                JOIN subjects_courses sc ON sc.id = ge.subject_id
+                WHERE gs.student_id = CAST(:sid AS uuid)
+                  AND ge.academic_year_id = CAST(:ay AS uuid)
+                  AND ge.is_published = TRUE
+                ORDER BY sc.code ASC, gc.display_order ASC, ge.entry_date ASC
+                """
+            ),
+            {"sid": str(student_id), "ay": ay_id},
+        )
+    ).mappings().all()
+
+    by_subj: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        sb = by_subj.setdefault(
+            r["subject_id"],
+            {
+                "subject_id": r["subject_id"],
+                "subject_code": r["subject_code"],
+                "subject_name_en": r["subject_name_en"],
+                "subject_name_ar": r["subject_name_ar"],
+                "credit_hours": float(r["credit_hours"] or 1.0),
+                "categories": {},
+            },
+        )
+        cat = sb["categories"].setdefault(
+            r["category_id"],
+            {
+                "category_id": r["category_id"],
+                "name_en": r["cat_en"],
+                "name_ar": r["cat_ar"],
+                "weight_pct": float(r["weight_pct"]),
+                "entries": [],
+                "sum_raw": 0.0,
+                "sum_max": 0.0,
+            },
+        )
+        cat["entries"].append(
+            {
+                "entry_id": r["entry_id"],
+                "title_en": r["entry_en"],
+                "title_ar": r["entry_ar"],
+                "raw_score": r["raw_score"],
+                "max_score": r["max_score"],
+                "excused": r["excused"],
+                "comment": r["comment"],
+                "entry_date": r["entry_date"],
+            }
+        )
+        if not r["excused"] and r["raw_score"] is not None:
+            cat["sum_raw"] += float(r["raw_score"])
+            cat["sum_max"] += float(r["max_score"])
+
+    subjects_out: list[dict[str, Any]] = []
+    tot_w_pct = 0.0
+    tot_gpa = 0.0
+    tot_cred = 0.0
+    for sb in by_subj.values():
+        w_num = 0.0
+        act_w = 0.0
+        cat_list = []
+        for cat in sb["categories"].values():
+            c_pct = round((cat["sum_raw"] / cat["sum_max"]) * 100.0, 2) if cat["sum_max"] > 0 else None
+            if c_pct is not None:
+                w_num += c_pct * cat["weight_pct"]
+                act_w += cat["weight_pct"]
+            cat_list.append(
+                {
+                    "category_id": cat["category_id"],
+                    "name_en": cat["name_en"],
+                    "name_ar": cat["name_ar"],
+                    "weight_pct": cat["weight_pct"],
+                    "average_pct": c_pct,
+                    "entries": cat["entries"],
+                }
+            )
+        subj_pct = round(w_num / act_w, 2) if act_w > 0 else 0.0
+        letter, gpa = resolve_grade_from_scale(subj_pct, scale_bands) if act_w > 0 else ("—", 0.0)
+        cred = sb["credit_hours"]
+        if act_w > 0:
+            tot_w_pct += subj_pct * cred
+            tot_gpa += gpa * cred
+            tot_cred += cred
+        subjects_out.append(
+            {
+                "subject_id": sb["subject_id"],
+                "subject_code": sb["subject_code"],
+                "subject_name_en": sb["subject_name_en"],
+                "subject_name_ar": sb["subject_name_ar"],
+                "credit_hours": cred,
+                "weighted_percentage": subj_pct,
+                "letter_grade": letter,
+                "gpa_points": gpa,
+                "categories": cat_list,
+            }
+        )
+
+    overall_pct = round(tot_w_pct / tot_cred, 2) if tot_cred > 0 else 0.0
+    overall_gpa = round(tot_gpa / tot_cred, 2) if tot_cred > 0 else 0.0
+    overall_letter, _ = resolve_grade_from_scale(overall_pct, scale_bands) if tot_cred > 0 else ("—", 0.0)
+
+    return {
+        "student_id": str(student_id),
+        "academic_year_id": ay_id,
+        "grading_scale": {"code": scale["code"], "name_en": scale["name_en"], "name_ar": scale["name_ar"]},
+        "subjects": subjects_out,
+        "overall_percentage": overall_pct,
+        "overall_gpa": overall_gpa,
+        "overall_letter": overall_letter,
+    }

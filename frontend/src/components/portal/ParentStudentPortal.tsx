@@ -9,6 +9,7 @@ import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
 import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
 import PortalLmsCoursePlayer from "@/components/portal/PortalLmsCoursePlayer";
+import PortalExamPlayer from "@/components/portal/PortalExamPlayer";
 import BookDocumentPreviewModal, {
   type PreviewableDocument,
 } from "@/components/shared/BookDocumentPreviewModal";
@@ -248,6 +249,27 @@ export default function ParentStudentPortal() {
 
   // Messages
   const [threads, setThreads] = useState<ChatThreadRow[]>([]);
+  const [portalGradebook, setPortalGradebook] = useState<{
+    overall_percentage: number;
+    overall_gpa: number;
+    overall_letter: string;
+    subjects: Array<{
+      subject_id: string;
+      subject_code: string;
+      subject_name_en: string;
+      subject_name_ar: string;
+      weighted_percentage: number;
+      letter_grade: string;
+      gpa_points: number;
+      categories: Array<{
+        category_id: string;
+        name_en: string;
+        name_ar: string;
+        weight_pct: number;
+        average_pct: number | null;
+      }>;
+    }>;
+  } | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessageRow[]>([]);
   const [newMessage, setNewMessage] = useState("");
@@ -909,24 +931,40 @@ export default function ParentStudentPortal() {
             })()}
 
             {portalTab === "grades" && (
-              <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                <h2 className="text-sm font-bold">{isAr ? "نتائج الاختبارات والدرجات" : "Exam Results & Grades"}</h2>
-                {!activeChild || activeChild.grades.length === 0 ? (
-                  <div className="mt-4 text-xs text-slate-500">
-                    {isAr ? "لا توجد درجات منشورة بعد." : "No exam results published yet."}
-                  </div>
-                ) : (
-                  <div className="mt-4 divide-y text-xs">
-                    {activeChild.grades.map((g, i) => (
-                      <div key={i} className="flex items-center justify-between py-2.5">
-                        <span className="font-semibold">{isAr ? g.exam_ar : g.exam_en}</span>
-                        <span className="font-mono font-bold">
-                          {g.marks_obtained ?? "—"} / {g.max_marks ?? "—"} {g.grade_letter ? `(${g.grade_letter})` : ""}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+              <div className="space-y-5">
+                {/* Online Proctored Exams Player & Results */}
+                <PortalExamPlayer studentId={activeChild?.id} isAr={isAr} />
+
+                {/* Published Weighted Gradebook Summary */}
+                {activeChild && (
+                  <PortalWeightedGradebookCard
+                    studentId={activeChild.id}
+                    isAr={isAr}
+                    data={portalGradebook}
+                    onLoaded={setPortalGradebook}
+                  />
                 )}
+
+                {/* Legacy Exam Results Table */}
+                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "نتائج الاختبارات والدرجات" : "Exam Results & Grades"}</h2>
+                  {!activeChild || activeChild.grades.length === 0 ? (
+                    <div className="mt-4 text-xs text-slate-500">
+                      {isAr ? "لا توجد درجات منشورة بعد." : "No exam results published yet."}
+                    </div>
+                  ) : (
+                    <div className="mt-4 divide-y text-xs">
+                      {activeChild.grades.map((g, i) => (
+                        <div key={i} className="flex items-center justify-between py-2.5">
+                          <span className="font-semibold">{isAr ? g.exam_ar : g.exam_en}</span>
+                          <span className="font-mono font-bold">
+                            {g.marks_obtained ?? "—"} / {g.max_marks ?? "—"} {g.grade_letter ? `(${g.grade_letter})` : ""}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1369,6 +1407,115 @@ export default function ParentStudentPortal() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+function PortalWeightedGradebookCard({
+  studentId,
+  isAr,
+  data,
+  onLoaded,
+}: {
+  studentId: string;
+  isAr: boolean;
+  data: {
+    overall_percentage: number;
+    overall_gpa: number;
+    overall_letter: string;
+    subjects: Array<{
+      subject_id: string;
+      subject_code: string;
+      subject_name_en: string;
+      subject_name_ar: string;
+      weighted_percentage: number;
+      letter_grade: string;
+      gpa_points: number;
+      categories: Array<{
+        category_id: string;
+        name_en: string;
+        name_ar: string;
+        weight_pct: number;
+        average_pct: number | null;
+      }>;
+    }>;
+  } | null;
+  onLoaded: (
+    val: {
+      overall_percentage: number;
+      overall_gpa: number;
+      overall_letter: string;
+      subjects: Array<{
+        subject_id: string;
+        subject_code: string;
+        subject_name_en: string;
+        subject_name_ar: string;
+        weighted_percentage: number;
+        letter_grade: string;
+        gpa_points: number;
+        categories: Array<{
+          category_id: string;
+          name_en: string;
+          name_ar: string;
+          weight_pct: number;
+          average_pct: number | null;
+        }>;
+      }>;
+    } | null,
+  ) => void;
+}) {
+  useEffect(() => {
+    let active = true;
+    clientApiFetch<NonNullable<typeof data>>(`/api/v1/academics/gradebook/portal/student/${studentId}`)
+      .then((res) => {
+        if (active) onLoaded(res);
+      })
+      .catch(() => {
+        if (active) onLoaded(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [studentId, onLoaded]);
+
+  if (!data || data.subjects.length === 0) return null;
+
+  return (
+    <div className="rounded-2xl border border-emerald-200 bg-white p-5 space-y-4 dark:border-white/10 dark:bg-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-extrabold">
+          📊 {isAr ? "سجل الدرجات الموزون المنشور" : "Published Weighted Gradebook"}
+        </h3>
+        <div className="flex items-center gap-2 text-xs font-mono font-extrabold">
+          <span className="rounded-lg bg-emerald-100 px-2.5 py-1 text-emerald-800">
+            {data.overall_percentage.toFixed(1)}% ({data.overall_letter})
+          </span>
+          <span className="rounded-lg bg-indigo-100 px-2.5 py-1 text-indigo-800">
+            GPA {data.overall_gpa.toFixed(2)}
+          </span>
+        </div>
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        {data.subjects.map((sub) => (
+          <div key={sub.subject_id} className="rounded-xl border border-slate-200 p-3.5 text-xs space-y-2 dark:border-white/10">
+            <div className="flex items-center justify-between font-bold">
+              <span>{isAr ? sub.subject_name_ar : sub.subject_name_en} ({sub.subject_code})</span>
+              <span className="font-mono text-emerald-700">
+                {sub.weighted_percentage.toFixed(1)}% · {sub.letter_grade} ({sub.gpa_points.toFixed(2)})
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {sub.categories.map((cat) => (
+                <span key={cat.category_id} className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                  {isAr ? cat.name_ar : cat.name_en} ({cat.weight_pct}%):{" "}
+                  {cat.average_pct !== null ? `${cat.average_pct}%` : "—"}
+                </span>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

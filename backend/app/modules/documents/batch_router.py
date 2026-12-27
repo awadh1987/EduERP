@@ -560,13 +560,27 @@ async def batch_print_report_cards(
             detail="No students matched the report card batch scope.",
         )
 
-    items: list[dict[str, Any]] = []
+    reports_with_students: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for st in students:
         report = await _compute_student_term_report_data(db, student_id=st["id"], term_id=term_id_str)
+        reports_with_students.append((st, report))
+
+    # Compute class rank across the batch scope (standard competition rank)
+    sorted_pcts = sorted(
+        [float(rep["summary"]["overall_percentage"]) for _, rep in reports_with_students],
+        reverse=True,
+    )
+    rank_lookup: dict[float, int] = {}
+    for idx_r, pct_val in enumerate(sorted_pcts, start=1):
+        rank_lookup.setdefault(pct_val, idx_r)
+
+    items: list[dict[str, Any]] = []
+    for st, report in reports_with_students:
         st_name = st["full_name_ar"] if is_ar else st["full_name_en"]
         term_name = report["term"]["name_ar"] if is_ar else report["term"]["name_en"]
         ay_name = report["term"]["academic_year_ar"] if is_ar else report["term"]["academic_year_en"]
         summ = report["summary"]
+        class_rank = rank_lookup.get(float(summ["overall_percentage"]), 1)
 
         cols = (
             ["الرمز", "المادة الدراسية", "الساعات", "الدرجة", "العظمى", "النسبة %", "التقدير", "المعدل"]
@@ -617,19 +631,19 @@ async def batch_print_report_cards(
                     ("الرقم الأكاديمي" if is_ar else "Admission No", st["admission_no"]),
                     ("الصف" if is_ar else "Grade", (st["grade_name_ar"] if is_ar else st["grade_name_en"]) or "—"),
                     ("الشعبة / رقم الجلوس" if is_ar else "Section / Roll", f"{(st['section_name_ar'] if is_ar else st['section_name_en']) or '—'} / {st.get('roll_number') or '—'}"),
-                    ("الفصل الدراسي" if is_ar else "Term", term_name),
+                    ("الترتيب على الشعبة" if is_ar else "Class Rank", f"#{class_rank} / {len(reports_with_students)}"),
                 ],
                 "summary_cards": [
                     {"label": "النسبة الإجمالية" if is_ar else "Overall %", "value": f"{summ['overall_percentage']:.1f}%"},
                     {"label": "المعدل الفصلي" if is_ar else "Term GPA", "value": f"{summ['term_gpa']:.2f}"},
                     {"label": "التقدير العام" if is_ar else "Overall Grade", "value": str(summ["overall_grade_letter"])},
-                    {"label": "إجمالي الساعات" if is_ar else "Total Credits", "value": f"{summ['total_credit_hours']:.1f}"},
+                    {"label": "الترتيب" if is_ar else "Class Rank", "value": f"#{class_rank}"},
                 ],
                 "table_columns": cols,
                 "table_rows": trows,
                 "include_signatures": True,
                 "show_accountant_signature": False,
-                "metadata": {"term_id": term_id_str, "admission_no": st["admission_no"]},
+                "metadata": {"term_id": term_id_str, "admission_no": st["admission_no"], "class_rank": class_rank},
             }
         )
 

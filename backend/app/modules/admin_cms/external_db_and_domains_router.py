@@ -40,7 +40,7 @@ external_db_router = APIRouter(
     tags=["Super Admin External DB & Custom Domains"],
 )
 
-LATEST_TENANT_SCHEMA_VERSION = "0024_edu_phase2_lms_live_video_studio"
+LATEST_TENANT_SCHEMA_VERSION = "0025_edu_phase3_exams_ai_proctoring_gradebook"
 ALLOWED_EXTERNAL_SSL_MODES: frozenset[str] = frozenset({"require", "verify-full"})
 _DB_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{1,99}$")
 _HOSTNAME_RE = re.compile(

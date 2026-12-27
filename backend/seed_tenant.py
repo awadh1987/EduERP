@@ -316,6 +316,10 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         [
             "sis.*",
             "academics.*",
+            "remote_exams.*",
+            "academics:exams:read",
+            "academics:exams:write",
+            "academics:exams:approve",
             "lms.*",
             "attendance.*",
             "behavior.*",
@@ -381,6 +385,13 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "academics.structure.read",
             "academics.lessons.*",
             "academics.marks.write",
+            "academics.gradebook.read",
+            "academics.gradebook.write",
+            "academics.reports.read",
+            "academics:exams:read",
+            "academics:exams:write",
+            "remote_exams.read",
+            "remote_exams.write",
             "lms.*",
             "attendance.mark",
             "behavior.log.create",
@@ -409,6 +420,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "lms.courses.read",
             "lms.live.join",
             "lms.videos.read",
+            "academics.gradebook.portal.read",
+            "remote_exams.portal.read",
         ],
     ),
     "STUDENT": (
@@ -423,6 +436,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "lms.videos.read",
             "lms.assignments.submit",
             "lms.quizzes.attempt",
+            "academics:exams:take",
+            "remote_exams.take",
+            "academics.gradebook.portal.read",
         ],
     ),
 }
@@ -691,6 +707,44 @@ async def seed_tenant_database(
             ),
             {"cid": str(campus_id)},
         )
+
+        # Seed default Grading Scale (Education Upgrade Phase 3 — Migration 0025)
+        has_grading_scales_tbl = (
+            await conn.execute(
+                text("SELECT to_regclass('public.grading_scales') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_grading_scales_tbl:
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO grading_scales (code, name_en, name_ar, is_default, bands_json)
+                    VALUES (
+                        'STANDARD_4_0',
+                        'Standard 4.0 GPA Scale',
+                        'مقياس التقديرات القياسي (4.0)',
+                        TRUE,
+                        CAST(:bands AS jsonb)
+                    )
+                    ON CONFLICT (code) DO NOTHING
+                    """
+                ),
+                {
+                    "bands": json.dumps(
+                        [
+                            {"letter": "A+", "min_pct": 95, "max_pct": 100, "gpa": 4.00, "label_en": "Distinction", "label_ar": "ممتاز مرتفع"},
+                            {"letter": "A", "min_pct": 90, "max_pct": 94.99, "gpa": 3.75, "label_en": "Excellent", "label_ar": "ممتاز"},
+                            {"letter": "B+", "min_pct": 85, "max_pct": 89.99, "gpa": 3.50, "label_en": "Very Good High", "label_ar": "جيد جداً مرتفع"},
+                            {"letter": "B", "min_pct": 80, "max_pct": 84.99, "gpa": 3.00, "label_en": "Very Good", "label_ar": "جيد جداً"},
+                            {"letter": "C+", "min_pct": 75, "max_pct": 79.99, "gpa": 2.50, "label_en": "Good High", "label_ar": "جيد مرتفع"},
+                            {"letter": "C", "min_pct": 70, "max_pct": 74.99, "gpa": 2.00, "label_en": "Good", "label_ar": "جيد"},
+                            {"letter": "D", "min_pct": 60, "max_pct": 69.99, "gpa": 1.00, "label_en": "Pass", "label_ar": "مقبول"},
+                            {"letter": "F", "min_pct": 0, "max_pct": 59.99, "gpa": 0.00, "label_en": "Fail", "label_ar": "راسب"},
+                        ],
+                        ensure_ascii=False,
+                    )
+                },
+            )
 
         # Seed default multi-part installment plan templates (Annual / 3-Term / 10-Month)
         await conn.execute(

@@ -24,6 +24,8 @@ import SubjectsStudioPanel from "@/components/dashboard/SubjectsStudioPanel";
 import LmsCourseStudioPanel from "@/components/dashboard/LmsCourseStudioPanel";
 import LiveClassroomStudioPanel from "@/components/dashboard/LiveClassroomStudioPanel";
 import VideoMediaStudioPanel from "@/components/dashboard/VideoMediaStudioPanel";
+import ExamsProctoringStudioPanel from "@/components/dashboard/ExamsProctoringStudioPanel";
+import GradebookStudioPanel from "@/components/dashboard/GradebookStudioPanel";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -39,10 +41,8 @@ import {
   LiveAttendancePanel,
   LiveCampusLifeModulePanel,
   LiveCurriculaPanel,
-  LiveGradebookPanel,
   LiveHrPayrollPanel,
   LiveLibraryInventoryPanel,
-  LiveRemoteExamsPanel,
   LiveStudentsPanel,
   LiveTimetablePanel,
   LiveTransportPanel,
@@ -1118,9 +1118,9 @@ export default function SchoolAdminDashboard({
           {activeModule === "subjects_studio" && <SubjectsStudioPanel />}
           {activeModule === "attendance" && <LiveAttendancePanel />}
           {activeModule === "timetable" && <LiveTimetablePanel campusId={activeCampusId} yearId={activeYearId} />}
-          {activeModule === "gradebook" && <LiveGradebookPanel />}
+          {activeModule === "gradebook" && <GradebookStudioPanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "curricula" && <LiveCurriculaPanel />}
-          {activeModule === "remote_exams" && <LiveRemoteExamsPanel />}
+          {activeModule === "remote_exams" && <ExamsProctoringStudioPanel campusId={activeCampusId} />}
           {activeModule === "online_learning" && <LmsCourseStudioPanel campusId={activeCampusId} initialTab="catalog" />}
           {activeModule === "live_classrooms" && <LiveClassroomStudioPanel campusId={activeCampusId} />}
           {activeModule === "video_studio" && <VideoMediaStudioPanel campusId={activeCampusId} />}

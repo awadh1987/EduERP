@@ -326,9 +326,15 @@ class TestEduPhase2LmsLiveVideoStudioIntegration(unittest.TestCase):
                 hide_platform_branding=False,
             )
 
-            # 1. Verify Migration 0024 head & triggers
+            # 1. Verify Migration 0024+ head & triggers
             ver = (await db.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-            self.assertEqual(ver, "0024_edu_phase2_lms_live_video_studio")
+            self.assertIn(
+                ver,
+                {
+                    "0024_edu_phase2_lms_live_video_studio",
+                    "0025_edu_phase3_exams_ai_proctoring_gradebook",
+                },
+            )
             trig_count = int(
                 (
                     await db.execute(

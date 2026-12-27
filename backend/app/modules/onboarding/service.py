@@ -60,7 +60,7 @@ from app.modules.billing.service import (
 # Constants & Canonical Lists
 # ------------------------------------------------------------------
 DEFAULT_PLATFORM_BASE_DOMAIN: Final[str] = "edu-ye.online"
-LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0024_edu_phase2_lms_live_video_studio"
+LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0025_edu_phase3_exams_ai_proctoring_gradebook"
 
 REGISTRATION_OTP_TTL_MINUTES: Final[int] = 15
 REGISTRATION_OTP_MAX_ATTEMPTS: Final[int] = 5
