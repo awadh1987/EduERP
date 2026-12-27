@@ -309,8 +309,22 @@ class TestPhaseE91SecurityAndSchema(unittest.TestCase):
             )
             self.assertEqual(seeded["logo_light_url"], "/media/alwaha/branding/default-school-logo.svg")
             self.assertEqual(seeded["favicon_url"], "/media/alwaha/branding/default-favicon.svg")
-            self.assertTrue((root / "alwaha" / "branding" / "default-school-logo.svg").is_file())
-            self.assertTrue((root / "alwaha" / "branding" / "default-favicon.svg").is_file())
+            self.assertEqual(seeded["favicon_ico_url"], "/media/alwaha/branding/favicon.ico")
+            self.assertEqual(seeded["favicon_png_url"], "/media/alwaha/branding/favicon-32x32.png")
+            self.assertEqual(seeded["apple_touch_icon_url"], "/media/alwaha/branding/apple-touch-icon.png")
+            self.assertEqual(seeded["og_image_url"], "/media/alwaha/branding/og-image.jpg")
+            for brand_asset in (
+                "default-school-logo.svg",
+                "default-favicon.svg",
+                "favicon.ico",
+                "favicon-32x32.png",
+                "apple-touch-icon.png",
+                "og-image.jpg",
+            ):
+                asset_path = root / "alwaha" / "branding" / brand_asset
+                self.assertTrue(asset_path.is_file(), f"Missing seeded branding asset: {brand_asset}")
+                self.assertGreater(asset_path.stat().st_size, 0)
+            self.assertLess((root / "alwaha" / "branding" / "og-image.jpg").stat().st_size, 300 * 1024)
             for slide_name in (
                 "campus-panorama.jpg",
                 "stem-lab.jpg",
@@ -330,6 +344,8 @@ class TestPhaseE91SecurityAndSchema(unittest.TestCase):
             self.assertEqual(cfg["brand_name_ar"], "مدارس الواحة الدولية")
             self.assertEqual(cfg["logo_light_url"], "/media/alwaha/branding/default-school-logo.svg")
             self.assertEqual(cfg["favicon_url"], "/media/alwaha/branding/default-favicon.svg")
+            self.assertEqual(cfg["apple_touch_icon_url"], "/media/alwaha/branding/apple-touch-icon.png")
+            self.assertEqual(cfg["og_image_url"], "/media/alwaha/branding/og-image.jpg")
 
             with self.assertRaises(ValueError):
                 seed_tenant_media_assets("../escape", media_root=root)

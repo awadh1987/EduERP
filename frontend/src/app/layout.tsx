@@ -101,38 +101,243 @@ export async function fetchTenantBranding(): Promise<SchoolBranding> {
   };
 }
 
+function resolvePublicOrigin(host: string, protoHeader: string | null): string {
+  const cleanHost = (host || "").split(",")[0].trim().toLowerCase() || getBaseDomain();
+  const isLocal = cleanHost.startsWith("localhost") || cleanHost.startsWith("127.0.0.1");
+  const cleanProto = (protoHeader || "").split(",")[0].trim().toLowerCase();
+  const scheme = cleanProto === "http" && isLocal ? "http" : isLocal ? "http" : "https";
+  return `${scheme}://${cleanHost}`;
+}
+
+function isRasterImageUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  const cleaned = url.trim().toLowerCase().split("?")[0].split("#")[0];
+  return (
+    cleaned.endsWith(".jpg") ||
+    cleaned.endsWith(".jpeg") ||
+    cleaned.endsWith(".png") ||
+    cleaned.endsWith(".webp")
+  );
+}
+
+function resolveRasterMimeType(url: string): string {
+  const cleaned = url.trim().toLowerCase().split("?")[0].split("#")[0];
+  if (cleaned.endsWith(".png")) return "image/png";
+  if (cleaned.endsWith(".webp")) return "image/webp";
+  return "image/jpeg";
+}
+
+function toAbsoluteUrl(urlOrPath: string, origin: string): string {
+  const trimmed = (urlOrPath || "").trim();
+  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+    return trimmed;
+  }
+  const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return `${origin.replace(/\/+$/, "")}${normalizedPath}`;
+}
+
+async function fetchTenantLandingMeta(
+  host: string,
+  tenantSlug: string | null,
+): Promise<{
+  hero_subtitle_ar?: string | null;
+  hero_subtitle_en?: string | null;
+  about_ar?: string | null;
+  about_en?: string | null;
+  first_slide_media_url?: string | null;
+}> {
+  const apiInternalUrl = resolveInternalApiUrl();
+  const reqHeaders: Record<string, string> = {
+    Host: host,
+    "X-Forwarded-Host": host,
+  };
+  if (tenantSlug) {
+    reqHeaders["X-Tenant-Slug"] = tenantSlug;
+  }
+
+  const [landingResult, motionResult] = await Promise.all([
+    fetch(`${apiInternalUrl}/api/v1/cms/landing-page`, {
+      headers: reqHeaders,
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null),
+    fetch(`${apiInternalUrl}/api/v1/public/cms/landing-motion`, {
+      headers: reqHeaders,
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null),
+  ]);
+
+  const slides = motionResult?.landing_motion_config?.slides;
+  const firstSlideUrl =
+    Array.isArray(slides) && slides.length > 0 ? slides[0]?.media_url ?? null : null;
+
+  return {
+    hero_subtitle_ar: landingResult?.hero_subtitle_ar ?? null,
+    hero_subtitle_en: landingResult?.hero_subtitle_en ?? null,
+    about_ar: landingResult?.about_ar ?? null,
+    about_en: landingResult?.about_en ?? null,
+    first_slide_media_url: firstSlideUrl,
+  };
+}
+
 export async function generateMetadata(): Promise<Metadata> {
   const hdrs = await headers();
-  const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
+  const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || getBaseDomain();
+  const proto = hdrs.get("x-forwarded-proto");
+  const origin = resolvePublicOrigin(host, proto);
+  const metadataBase = new URL(origin);
   const explicitTenant = hdrs.get("x-tenant-slug");
+
   if (isRootPlatformHost(host) && !explicitTenant) {
+    const title = "سحابة التعليم المدرسي | School Education Cloud";
+    const description =
+      "منصة سحابية متعددة المدارس بقواعد بيانات PostgreSQL معزولة، تعليم إلكتروني متكامل، وفصول مباشرة — Multi-tenant School & University ERP Cloud with isolated databases, LMS, and AI Copilot.";
+    const ogImageUrl = toAbsoluteUrl("/media/platform/branding/og-image.jpg", origin);
+
     return {
+      metadataBase,
       title: {
-        default: "سحابة التعليم المدرسي | School Education Cloud",
+        default: title,
         template: "%s — School Education Cloud",
+      },
+      description,
+      alternates: {
+        canonical: `${origin}/`,
       },
       manifest: "/api/v1/platform/manifest.webmanifest",
       icons: {
-        icon: "/media/platform/branding/favicon.svg",
-        shortcut: "/media/platform/branding/favicon.svg",
-        apple: "/media/platform/branding/logo-light.svg",
+        icon: [
+          { url: "/media/platform/branding/favicon.ico", sizes: "any" },
+          { url: "/media/platform/branding/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+          { url: "/media/platform/branding/favicon.svg", type: "image/svg+xml" },
+        ],
+        shortcut: "/media/platform/branding/favicon.ico",
+        apple: [
+          {
+            url: "/media/platform/branding/apple-touch-icon.png",
+            sizes: "180x180",
+            type: "image/png",
+          },
+        ],
+      },
+      openGraph: {
+        type: "website",
+        url: `${origin}/`,
+        siteName: title,
+        title,
+        description,
+        locale: "ar_YE",
+        alternateLocale: ["en_US"],
+        images: [
+          {
+            url: ogImageUrl,
+            width: 1200,
+            height: 630,
+            alt: title,
+            type: "image/jpeg",
+          },
+        ],
+      },
+      twitter: {
+        card: "summary_large_image",
+        title,
+        description,
+        images: [ogImageUrl],
       },
     };
   }
 
-  const brand = await fetchTenantBranding();
+  const tenantSlug = resolveTenantSlugFromHost(host, explicitTenant);
+  const [brand, landingMeta] = await Promise.all([
+    fetchTenantBranding(),
+    fetchTenantLandingMeta(host, tenantSlug),
+  ]);
   const title = `${brand.brand_name_ar} | ${brand.brand_name_en}`;
 
+  const arDesc = (landingMeta.hero_subtitle_ar || landingMeta.about_ar || "").trim();
+  const enDesc = (landingMeta.hero_subtitle_en || landingMeta.about_en || "").trim();
+  const description =
+    arDesc && enDesc
+      ? `${arDesc} — ${enDesc}`.slice(0, 260)
+      : arDesc ||
+        enDesc ||
+        `${brand.brand_name_ar} — البوابة التعليمية الرسمية والقبول الإلكتروني | ${brand.brand_name_en} Official School Portal`;
+
+  const slug = brand.slug && brand.slug !== "alnoor-academy" ? brand.slug : tenantSlug;
+  let ogImagePath = slug ? `/media/${slug}/branding/og-image.jpg` : "/assets/og-school-default.jpg";
+  if (
+    landingMeta.first_slide_media_url &&
+    isRasterImageUrl(landingMeta.first_slide_media_url) &&
+    !landingMeta.first_slide_media_url.endsWith("/campus-panorama.jpg")
+  ) {
+    // Use custom-uploaded raster slide when customized; default tenants use optimized 1200x630 og-image.jpg
+    ogImagePath = landingMeta.first_slide_media_url;
+  } else if (brand.login_banner_url && isRasterImageUrl(brand.login_banner_url)) {
+    ogImagePath = brand.login_banner_url;
+  }
+  const ogImageUrl = toAbsoluteUrl(ogImagePath, origin);
+
+  const tenantIco = slug ? `/media/${slug}/branding/favicon.ico` : "/assets/favicon.ico";
+  const tenantPng32 = slug ? `/media/${slug}/branding/favicon-32x32.png` : "/assets/favicon-32x32.png";
+  const tenantAppleIcon =
+    brand.apple_touch_icon_url && isRasterImageUrl(brand.apple_touch_icon_url)
+      ? brand.apple_touch_icon_url
+      : slug
+        ? `/media/${slug}/branding/apple-touch-icon.png`
+        : "/assets/apple-touch-icon.png";
+
+  const iconList: Array<{ url: string; sizes?: string; type?: string }> = [
+    { url: tenantIco, sizes: "any" },
+    { url: tenantPng32, type: "image/png", sizes: "32x32" },
+  ];
+  if (brand.favicon_url && brand.favicon_url.toLowerCase().endsWith(".svg")) {
+    iconList.push({ url: brand.favicon_url, type: "image/svg+xml" });
+  } else if (brand.favicon_url && isRasterImageUrl(brand.favicon_url)) {
+    iconList.push({ url: brand.favicon_url, type: resolveRasterMimeType(brand.favicon_url) });
+  }
+
   return {
+    metadataBase,
     title: {
       default: title,
       template: `%s — ${brand.brand_name_en}`,
     },
+    description,
+    alternates: {
+      canonical: `${origin}/`,
+    },
     manifest: "/api/v1/branding/manifest.webmanifest",
     icons: {
-      icon: brand.favicon_url,
-      shortcut: brand.favicon_url,
-      apple: brand.apple_touch_icon_url || brand.favicon_url,
+      icon: iconList,
+      shortcut: tenantIco,
+      apple: [{ url: tenantAppleIcon, sizes: "180x180", type: "image/png" }],
+    },
+    openGraph: {
+      type: "website",
+      url: `${origin}/`,
+      siteName: title,
+      title,
+      description,
+      locale: "ar_YE",
+      alternateLocale: ["en_US"],
+      images: [
+        {
+          url: ogImageUrl,
+          width: 1200,
+          height: 630,
+          alt: title,
+          type: resolveRasterMimeType(ogImageUrl),
+        },
+      ],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [ogImageUrl],
     },
   };
 }

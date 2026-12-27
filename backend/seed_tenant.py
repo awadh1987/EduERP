@@ -92,6 +92,29 @@ def seed_tenant_media_assets(
             else:
                 dest.write_text(_FALLBACK_SCHOOL_LOGO_SVG, encoding="utf-8")
 
+    # Seed raster icons (.ico, 32x32 .png, 180x180 apple-touch-icon.png) for browsers & chat scrapers
+    raster_icon_templates: dict[str, list[Path]] = {
+        "favicon.ico": [
+            _REPO_ROOT / "frontend" / "public" / "assets" / "favicon.ico",
+            root / "platform" / "branding" / "favicon.ico",
+            _REPO_ROOT / "frontend" / "public" / "favicon.ico",
+        ],
+        "favicon-32x32.png": [
+            _REPO_ROOT / "frontend" / "public" / "assets" / "favicon-32x32.png",
+            root / "platform" / "branding" / "favicon-32x32.png",
+        ],
+        "apple-touch-icon.png": [
+            _REPO_ROOT / "frontend" / "public" / "assets" / "apple-touch-icon.png",
+            root / "platform" / "branding" / "apple-touch-icon.png",
+        ],
+    }
+    for filename, candidates in raster_icon_templates.items():
+        dest = branding_dir / filename
+        if not dest.exists() or dest.stat().st_size == 0:
+            src = _first_existing_path(candidates)
+            if src is not None:
+                shutil.copyfile(src, dest)
+
     src_images = _REPO_ROOT / "src" / "assets" / "images"
     platform_landing = root / "platform" / "landing"
 
@@ -135,10 +158,47 @@ def seed_tenant_media_assets(
         if dest.exists() and dest.stat().st_size > 0:
             seeded_slides.append(f"{base_url}/{slug}/landing/{filename}")
 
+    # Seed optimized 1200x630 (<300KB) Open Graph / WhatsApp preview JPEG
+    og_dest = branding_dir / "og-image.jpg"
+    if not og_dest.exists() or og_dest.stat().st_size == 0:
+        og_src = _first_existing_path(
+            [
+                _REPO_ROOT / "frontend" / "public" / "assets" / "og-school-default.jpg",
+                root / "platform" / "branding" / "og-image.jpg",
+            ]
+        )
+        if og_src is not None:
+            shutil.copyfile(og_src, og_dest)
+        else:
+            hero_src = landing_dir / "campus-panorama.jpg"
+            if hero_src.is_file() and hero_src.stat().st_size > 0:
+                try:
+                    from PIL import Image, ImageOps
+
+                    with Image.open(hero_src) as im:
+                        fitted = ImageOps.fit(
+                            im.convert("RGB"),
+                            (1200, 630),
+                            method=Image.Resampling.LANCZOS,
+                            centering=(0.5, 0.45),
+                        )
+                        fitted.save(
+                            og_dest,
+                            format="JPEG",
+                            quality=82,
+                            optimize=True,
+                            progressive=True,
+                        )
+                except Exception:
+                    shutil.copyfile(hero_src, og_dest)
+
     return {
         "logo_light_url": f"{base_url}/{slug}/branding/default-school-logo.svg",
         "favicon_url": f"{base_url}/{slug}/branding/default-favicon.svg",
-        "apple_touch_icon_url": f"{base_url}/{slug}/branding/default-school-logo.svg",
+        "favicon_ico_url": f"{base_url}/{slug}/branding/favicon.ico",
+        "favicon_png_url": f"{base_url}/{slug}/branding/favicon-32x32.png",
+        "apple_touch_icon_url": f"{base_url}/{slug}/branding/apple-touch-icon.png",
+        "og_image_url": f"{base_url}/{slug}/branding/og-image.jpg",
         "landing_urls": seeded_slides,
     }
 
@@ -157,16 +217,21 @@ def build_default_tenant_branding_config(
     if slug and _TENANT_SLUG_SAFE_RE.fullmatch(slug) and slug != "platform":
         logo_url = f"{base_url}/{slug}/branding/default-school-logo.svg"
         favicon_url = f"{base_url}/{slug}/branding/default-favicon.svg"
+        apple_touch_icon_url = f"{base_url}/{slug}/branding/apple-touch-icon.png"
+        og_image_url = f"{base_url}/{slug}/branding/og-image.jpg"
     else:
         logo_url = "/assets/default-school-logo.svg"
         favicon_url = "/assets/default-school-logo.svg"
+        apple_touch_icon_url = "/assets/apple-touch-icon.png"
+        og_image_url = "/assets/og-school-default.jpg"
 
     return {
         "brand_name_en": name_en,
         "brand_name_ar": name_ar,
         "logo_light_url": logo_url,
         "favicon_url": favicon_url,
-        "apple_touch_icon_url": logo_url,
+        "apple_touch_icon_url": apple_touch_icon_url,
+        "og_image_url": og_image_url,
         "primary_color": "#1E3A8A",
         "secondary_color": "#0D9488",
         "accent_color": "#D97706",
