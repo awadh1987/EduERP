@@ -603,21 +603,21 @@ export function NextApprovalsInboxPanel({
                       <NextActionButton
                         variant="primary"
                         pill
-                        onAction={(ctx) => handleDecide(selected, "approve", ctx.idempotencyKey)}
+                        onAction={(idempotencyKey) => handleDecide(selected, "approve", idempotencyKey)}
                       >
                         {isAr ? "اعتماد" : "Approve"}
                       </NextActionButton>
                       <NextActionButton
                         variant="secondary"
                         pill
-                        onAction={(ctx) => handleDecide(selected, "request-changes", ctx.idempotencyKey)}
+                        onAction={(idempotencyKey) => handleDecide(selected, "request-changes", idempotencyKey)}
                       >
                         {isAr ? "طلب تعديل" : "Request Changes"}
                       </NextActionButton>
                       <NextActionButton
                         variant="danger"
                         pill
-                        onAction={(ctx) => handleDecide(selected, "reject", ctx.idempotencyKey)}
+                        onAction={(idempotencyKey) => handleDecide(selected, "reject", idempotencyKey)}
                       >
                         {isAr ? "رفض" : "Reject"}
                       </NextActionButton>

@@ -417,7 +417,7 @@ export function NextStudent360Panel({
   forcedStudentId?: string;
 }) {
   const { locale, isAr, brand } = useLocale();
-  const slug = brand.subdomain || "future-academy-ye";
+  const slug = brand.slug || "future-academy-ye";
   const [students, setStudents] = useState<NextStudentDossier[]>(() => buildInitialStudents(slug));
   const [selectedId, setSelectedId] = useState<string>(forcedStudentId || "stu-1");
   const [activeTab, setActiveTab] = useState<
@@ -979,7 +979,7 @@ export function NextStudent360Panel({
 
 export function NextStaff360Panel({ readOnly = false }: { readOnly?: boolean }) {
   const { locale, isAr, brand } = useLocale();
-  const slug = brand.subdomain || "future-academy-ye";
+  const slug = brand.slug || "future-academy-ye";
   const [staffList, setStaffList] = useState<NextStaffDossier[]>(() => buildInitialStaff(slug));
   const [selectedId, setSelectedId] = useState<string>("emp-1");
   const [activeTab, setActiveTab] = useState<

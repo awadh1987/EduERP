@@ -1,4 +1,4 @@
-import { apiFetch } from "@/lib/api";
+import { clientApiFetch } from "@/lib/api";
 
 export type NextAIRoutingPolicy =
   | "CLOUD_GEMINI"
@@ -39,7 +39,7 @@ export interface NextCopilotQueryResponse {
 }
 
 export async function getAiPolicyApi(): Promise<NextAiPolicyResponse> {
-  return apiFetch<NextAiPolicyResponse>("/api/v1/ai/policy");
+  return clientApiFetch<NextAiPolicyResponse>("/api/v1/ai/policy");
 }
 
 export async function updateAiPolicyApi(payload: {
@@ -49,7 +49,7 @@ export async function updateAiPolicyApi(payload: {
   daily_request_quota?: number;
   daily_token_quota?: number;
 }): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>("/api/v1/ai/policy", {
+  return clientApiFetch<Record<string, unknown>>("/api/v1/ai/policy", {
     method: "PUT",
     body: JSON.stringify(payload),
   });
@@ -60,7 +60,7 @@ export async function queryAiCopilotApi(payload: {
   module_scope?: string;
   locale: "ar" | "en";
 }): Promise<NextCopilotQueryResponse> {
-  return apiFetch<NextCopilotQueryResponse>("/api/v1/ai/copilot/query", {
+  return clientApiFetch<NextCopilotQueryResponse>("/api/v1/ai/copilot/query", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -71,7 +71,7 @@ export async function ocrBankSlipToMakerCheckerApi(payload: {
   media_asset_url: string;
   currency_code?: string;
 }): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>("/api/v1/ai/finance/ocr-bank-slip", {
+  return clientApiFetch<Record<string, unknown>>("/api/v1/ai/finance/ocr-bank-slip", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -82,14 +82,14 @@ export async function askSocraticTutorApi(payload: {
   question: string;
   locale: "ar" | "en";
 }): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>("/api/v1/ai/tutor/socratic", {
+  return clientApiFetch<Record<string, unknown>>("/api/v1/ai/tutor/socratic", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
 export async function parseNlReportFiltersApi(query: string): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>("/api/v1/ai/system/nl-report-filters", {
+  return clientApiFetch<Record<string, unknown>>("/api/v1/ai/system/nl-report-filters", {
     method: "POST",
     body: JSON.stringify({ query }),
   });
