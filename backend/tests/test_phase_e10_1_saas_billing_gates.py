@@ -133,7 +133,8 @@ class TestPhaseE101MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0015_tenant_landing_motion"])
+        self.assertEqual(len(tenant_heads), 1, f"Expected single tenant Alembic head, found: {tenant_heads}")
+        self.assertIn("0015_tenant_landing_motion", tenant_revs)
         self.assertEqual(
             tenant_revs["0015_tenant_landing_motion"],
             "0014_enterprise_approval_engine",

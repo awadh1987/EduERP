@@ -54,6 +54,13 @@ from app.modules.onboarding.router import (
     tenant_infrastructure_router,
 )
 from app.modules.operations.router import operations_router
+from app.modules.payments.router import (
+    finance_payment_gateways_router,
+    hr_payouts_router,
+    public_payment_webhooks_router,
+    saas_billing_checkout_router,
+    super_admin_payment_gateways_router,
+)
 from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
 from app.modules.sync.cloud_sync_router import cloud_sync_router
@@ -158,7 +165,10 @@ app.include_router(branding_router)
 app.include_router(comms_router)
 app.include_router(super_admin_router)
 app.include_router(super_admin_billing_router)
+app.include_router(super_admin_payment_gateways_router)
 app.include_router(tenant_billing_router)
+app.include_router(saas_billing_checkout_router)
+app.include_router(public_payment_webhooks_router)
 app.include_router(public_onboarding_router)
 app.include_router(tenant_infrastructure_router)
 app.include_router(external_db_router)
@@ -176,8 +186,10 @@ app.include_router(lms_router)
 app.include_router(documents_router)
 app.include_router(media_pipeline_router)
 app.include_router(finance_router)
+app.include_router(finance_payment_gateways_router)
 app.include_router(subledgers_router)
 app.include_router(hr_router)
+app.include_router(hr_payouts_router)
 app.include_router(library_router)
 app.include_router(campus_life_router)
 app.include_router(operations_router)

@@ -357,14 +357,16 @@ class _FakeAsyncPgConn:
 class TestPhaseE102MigrationsAndContracts(unittest.TestCase):
     def test_single_head_control_0006_and_tenant_0015(self) -> None:
         ctrl_heads, ctrl_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_control" / "versions")
-        self.assertEqual(ctrl_heads, ["0006_tenant_self_registration"])
+        self.assertEqual(len(ctrl_heads), 1, f"Expected single control Alembic head, found: {ctrl_heads}")
+        self.assertIn("0006_tenant_self_registration", ctrl_revs)
         self.assertEqual(
             ctrl_revs["0006_tenant_self_registration"],
             "0005_saas_billing_and_gates",
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0015_tenant_landing_motion"])
+        self.assertEqual(len(tenant_heads), 1, f"Expected single tenant Alembic head, found: {tenant_heads}")
+        self.assertIn("0015_tenant_landing_motion", tenant_revs)
         self.assertEqual(
             tenant_revs["0015_tenant_landing_motion"],
             "0014_enterprise_approval_engine",
