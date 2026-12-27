@@ -797,11 +797,11 @@ export function NextMyProfileDrawer({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex justify-end bg-slate-950/50"
+      className="fixed inset-0 z-[110] flex justify-end bg-slate-950/50 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="flex h-full w-full max-w-md flex-col space-y-4 overflow-y-auto border-s border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#111827]"
+        className="erp-thin-scroll flex h-full w-full max-w-md flex-col space-y-4 overflow-y-auto border-s border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#111827]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">

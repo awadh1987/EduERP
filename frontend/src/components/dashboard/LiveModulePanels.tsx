@@ -665,8 +665,12 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
       </CrudModal>
 
       {vaultStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 px-4 pt-6 pb-6 backdrop-blur-xs"
+        >
+          <div className="erp-thin-scroll max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900">
             <div className="mb-3 flex items-center justify-between border-b pb-3 dark:border-white/10">
               <div>
                 <h3 className="text-sm font-extrabold">
@@ -3183,11 +3187,13 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
 
       {staffInviteShare && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 px-4 pt-6 pb-6 backdrop-blur-xs"
           onClick={() => setStaffInviteShare(null)}
         >
           <div
-            className="w-full max-w-lg space-y-3 rounded-2xl border border-emerald-200 bg-white p-5 text-xs shadow-2xl dark:border-emerald-500/30 dark:bg-slate-900"
+            className="erp-thin-scroll max-h-[88vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl border border-emerald-200 bg-white p-5 text-xs shadow-2xl dark:border-emerald-500/30 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b pb-2.5">
@@ -3249,8 +3255,12 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} actionType={deleting?.actionType || "delete"} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
 
       {vaultStaff && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 px-4 pt-6 pb-6 backdrop-blur-xs"
+        >
+          <div className="erp-thin-scroll max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900">
             <div className="mb-3 flex items-center justify-between border-b pb-3 dark:border-white/10">
               <div>
                 <h3 className="text-sm font-extrabold">

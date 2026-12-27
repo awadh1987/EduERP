@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { BulkImportExportWizard } from "@/components/shared/BulkImportExportWizard";
 
 // ------------------------------------------------------------------
@@ -476,6 +476,8 @@ export function CrudToolbar({
 }: CrudToolbarProps) {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardMode, setWizardMode] = useState<"import" | "export">("import");
+  const toolbarUid = useId().replace(/:/g, "");
+  const fieldPrefix = bulkModuleKey ? `crud-${bulkModuleKey}-${toolbarUid}` : `crud-${toolbarUid}`;
 
   const showImportBtn = Boolean(onBulkImportClick || bulkModuleKey);
   const showExportBtn = Boolean(onBulkExportClick || bulkModuleKey);
@@ -574,6 +576,9 @@ export function CrudToolbar({
             {onSearchChange && (
               <div className="relative min-w-[200px] flex-1">
                 <input
+                  id={`${fieldPrefix}-search`}
+                  name={`${fieldPrefix}_search`}
+                  aria-label={isAr ? searchPlaceholderAr : searchPlaceholderEn}
                   type="search"
                   value={search ?? ""}
                   onChange={(e) => onSearchChange(e.target.value)}
@@ -584,6 +589,9 @@ export function CrudToolbar({
             )}
             {filterOptions && onFilterChange && (
               <select
+                id={`${fieldPrefix}-filter`}
+                name={`${fieldPrefix}_filter`}
+                aria-label={isAr ? "تصفية النتائج" : "Filter records"}
                 value={filterValue ?? ""}
                 onChange={(e) => onFilterChange(e.target.value)}
                 className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 outline-none focus:border-blue-500"
@@ -656,16 +664,18 @@ export function CrudModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/55 px-4 pt-6 pb-6 backdrop-blur-xs"
       dir={isAr ? "rtl" : "ltr"}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
       <div
-        className={`w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl`}
+        className={`erp-thin-scroll w-full ${maxWidthClass} max-h-[88vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/10 dark:bg-slate-900`}
       >
-        <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white/95 px-5 py-4 backdrop-blur-md dark:border-white/10 dark:bg-slate-900/95">
           <div>
             <h3 className="text-base font-bold text-slate-900">{title}</h3>
             {subtitle && <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>}
@@ -763,13 +773,15 @@ export function ConfirmDeleteModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 px-4 pt-6 pb-6 backdrop-blur-xs"
       dir={isAr ? "rtl" : "ltr"}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
     >
-      <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-5 shadow-2xl">
+      <div className="erp-thin-scroll max-h-[88vh] w-full max-w-md overflow-y-auto rounded-2xl border border-rose-200 bg-white p-5 shadow-2xl dark:border-rose-500/30 dark:bg-slate-900">
         <div className="flex items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-lg font-bold text-rose-700">
             !

@@ -682,6 +682,62 @@ class UserProfilesAvatarsAuthP4IntegrationTest(unittest.IsolatedAsyncioTestCase)
             )
             self.assertEqual(cross_login.status_code, 401, cross_login.text)
 
+            # ------------------------------------------------------------------
+            # 5. Phase P5: Institution-Adapted /api/v1/users/roles & Zero K-12 Leakage
+            # ------------------------------------------------------------------
+            msu_roles_resp = await client.get(
+                "/api/v1/users/roles",
+                headers=self._headers(self.msu_slug, self.msu_admin_token),
+            )
+            self.assertEqual(msu_roles_resp.status_code, 200, msu_roles_resp.text)
+            msu_roles = msu_roles_resp.json()
+            msu_roles_by_code = {r["code"]: r for r in msu_roles}
+
+            # Zero K-12 textbook leakage anywhere on COLLEGE_UNIVERSITY
+            for r in msu_roles:
+                self.assertNotIn("الكتب المدرسية", r["description_ar"], f"K-12 leakage in {r['code']}")
+                self.assertNotIn("الكتب المدرسية", r["name_ar"], f"K-12 leakage in {r['code']}")
+
+            self.assertIn("LIBRARIAN_STORE", msu_roles_by_code)
+            self.assertIn(
+                "إدارة المكتبة الجامعية والإعارة والمراجع الأكاديمية والمستودعات",
+                msu_roles_by_code["LIBRARIAN_STORE"]["description_ar"],
+            )
+            # Transport is disabled by default on COLLEGE_UNIVERSITY -> hidden when unused
+            self.assertNotIn("TRANSPORT_MANAGER", msu_roles_by_code)
+
+            # When include_disabled=true, TRANSPORT_MANAGER is returned marked module_enabled=False
+            msu_roles_all_resp = await client.get(
+                "/api/v1/users/roles?include_disabled=true",
+                headers=self._headers(self.msu_slug, self.msu_admin_token),
+            )
+            self.assertEqual(msu_roles_all_resp.status_code, 200, msu_roles_all_resp.text)
+            msu_all_by_code = {r["code"]: r for r in msu_roles_all_resp.json()}
+            self.assertIn("TRANSPORT_MANAGER", msu_all_by_code)
+            self.assertFalse(msu_all_by_code["TRANSPORT_MANAGER"]["module_enabled"])
+
+            # On K12_SCHOOL (Al-Waha), K-12 textbook copy & TRANSPORT_MANAGER remain enabled
+            alwaha_roles_resp = await client.get(
+                "/api/v1/users/roles",
+                headers=self._headers(self.alwaha_slug, self.alwaha_admin_token),
+            )
+            self.assertEqual(alwaha_roles_resp.status_code, 200, alwaha_roles_resp.text)
+            alwaha_roles_by_code = {r["code"]: r for r in alwaha_roles_resp.json()}
+            self.assertIn("LIBRARIAN_STORE", alwaha_roles_by_code)
+            self.assertIn("الكتب المدرسية", alwaha_roles_by_code["LIBRARIAN_STORE"]["description_ar"])
+            self.assertIn("TRANSPORT_MANAGER", alwaha_roles_by_code)
+            self.assertTrue(alwaha_roles_by_code["TRANSPORT_MANAGER"]["module_enabled"])
+
+            # Also verify TRAINING_INSTITUTE & LIBRARIAN alias via adapt_role_metadata
+            inst_lib = users_service_mod.adapt_role_metadata(
+                "LIBRARIAN", "Librarian", "أمين المكتبة", "TRAINING_INSTITUTE"
+            )
+            self.assertIn(
+                "إدارة المكتبة الجامعية والإعارة والمراجع الأكاديمية والمستودعات",
+                inst_lib["description_ar"],
+            )
+            self.assertNotIn("الكتب المدرسية", inst_lib["description_ar"])
+
 
 if __name__ == "__main__":
     unittest.main()

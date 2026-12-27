@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch, type SchoolLandingData } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
@@ -11,6 +11,14 @@ import {
   type CanonicalSectorType,
   type SectorInstitutionPolicy,
 } from "@/lib/institutionTerms";
+import CollapsibleGlassSidebar, {
+  getSidebarSectionsMeta,
+  SIDEBAR_MODE_STORAGE_KEY,
+  SidebarSectionIcon,
+  type SidebarMode,
+  type SidebarNavItem,
+  type SidebarSectionId,
+} from "@/components/dashboard/CollapsibleGlassSidebar";
 import AppropriationsGrantsPanel from "@/components/dashboard/AppropriationsGrantsPanel";
 import NurseryCareLogPanel from "@/components/dashboard/NurseryCareLogPanel";
 import GroupExecutiveOverviewPanel from "@/components/dashboard/GroupExecutiveOverviewPanel";
@@ -117,54 +125,294 @@ type ModuleId =
 const MODULE_NAV: Array<{
   id: ModuleId;
   group: "academic" | "finance_ops" | "platform";
+  sectionId: SidebarSectionId;
   label_en: string;
   label_ar: string;
   moduleKey?: string;
 }> = [
-  { id: "group_executive", group: "academic", label_en: "Group HQ Cross-Campus Overview", label_ar: "النظرة التنفيذية الموحدة للفروع", moduleKey: "group_consolidation" },
-  { id: "university_admissions", group: "academic", label_en: "University Admissions & Affairs", label_ar: "القبول الجامعي وشؤون الطلاب", moduleKey: "higher_ed_admissions" },
-  { id: "admissions", group: "academic", label_en: "Admissions & Registration", label_ar: "القبول والتسجيل" },
-  { id: "students", group: "academic", label_en: "Student Affairs", label_ar: "شؤون الطلاب" },
-  { id: "academic_grades", group: "academic", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
-  { id: "subjects_studio", group: "academic", label_en: "Subjects Studio", label_ar: "استوديو المواد الدراسية" },
-  { id: "attendance", group: "academic", label_en: "Attendance", label_ar: "الحضور والغياب", moduleKey: "biometric_attendance" },
-  { id: "nursery_care", group: "academic", label_en: "Daily Care & Pickup Log", label_ar: "سجل الرعاية اليومي والاستلام", moduleKey: "nursery_care_log" },
-  { id: "timetable", group: "academic", label_en: "Timetable", label_ar: "الجدول الدراسي" },
-  { id: "gradebook", group: "academic", label_en: "Gradebook", label_ar: "سجل الدرجات" },
-  { id: "curricula", group: "academic", label_en: "Curriculum Studio", label_ar: "استوديو المناهج العلمية" },
-  { id: "remote_exams", group: "academic", label_en: "Online Exams & Proctoring", label_ar: "الاختبارات عن بُعد والمراقبة", moduleKey: "remote_exams" },
-  { id: "online_learning", group: "academic", label_en: "LMS Course Studio", label_ar: "استوديو المقررات (LMS)", moduleKey: "lms" },
-  { id: "live_classrooms", group: "academic", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة", moduleKey: "lms" },
-  { id: "video_studio", group: "academic", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط", moduleKey: "lms" },
-  { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني", moduleKey: "lms" },
-  { id: "stackable_credentials", group: "academic", label_en: "Stackable Programs & Credentials", label_ar: "البرامج التراكمية والشهادات الموثّقة", moduleKey: "stackable_credentials" },
-  { id: "cefr_studio", group: "academic", label_en: "CEFR Language & Placement Studio", label_ar: "استوديو اختبارات اللغات (CEFR)", moduleKey: "cefr_language_tests" },
-  { id: "corporate_teams", group: "finance_ops", label_en: "Corporate For Teams Licenses", label_ar: "تراخيص مقاعد المؤسسات والفرق", moduleKey: "corporate_team_licenses" },
-  { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
-  { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
-  { id: "finance_gl", group: "finance_ops", label_en: "General Ledger & Reports", label_ar: "المحاسبة العامة والتقارير" },
-  { id: "finance", group: "finance_ops", label_en: "Finance & Receipts", label_ar: "المالية والإيصالات" },
-  { id: "finance_treasury", group: "finance_ops", label_en: "Treasury, Banks & Closing", label_ar: "الخزينة والبنوك والإقفال" },
-  { id: "finance_payables", group: "finance_ops", label_en: "Accounts Payable & Vendors", label_ar: "الموردون والذمم الدائنة" },
-  { id: "finance_assets_cc", group: "finance_ops", label_en: "Fixed Assets & Cost Centers", label_ar: "الأصول الثابتة ومراكز التكلفة" },
-  { id: "budget_vs_actual", group: "finance_ops", label_en: "Budget vs. Actual", label_ar: "الميزانية مقابل الفعلي" },
-  { id: "shareholders_equity", group: "finance_ops", label_en: "Partners & Equity", label_ar: "الشركاء وحقوق الملكية" },
-  { id: "hr_payroll", group: "finance_ops", label_en: "HR & Payroll", label_ar: "الموارد والرواتب" },
-  { id: "transport", group: "finance_ops", label_en: "School Transport", label_ar: "النقل المدرسي", moduleKey: "transport" },
-  { id: "library_inventory", group: "finance_ops", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية", moduleKey: "library" },
-  { id: "inventory_textbooks", group: "finance_ops", label_en: "Inventory & Textbooks Studio", label_ar: "استوديو المخزون والكتب المدرسية", moduleKey: "textbook_kits" },
-  { id: "health_counseling", group: "finance_ops", label_en: "Clinic & Counseling", label_ar: "العيادة والإرشاد" },
-  { id: "canteen_wallet", group: "finance_ops", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف", moduleKey: "canteen_wallet" },
-  { id: "campus_life_hub", group: "finance_ops", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
-  { id: "users_roles", group: "platform", label_en: "Users & Roles", label_ar: "المستخدمون والصلاحيات" },
-  { id: "institution_policy", group: "platform", label_en: "Institution, Sector & Modules", label_ar: "إعدادات المنشأة والقطاع والوحدات" },
-  { id: "billing_infra", group: "platform", label_en: "Billing & Infrastructure", label_ar: "الفوترة والبنية التحتية" },
-  { id: "branding", group: "platform", label_en: "Branding & Colors", label_ar: "الهوية والألوان" },
-  { id: "cms", group: "platform", label_en: "Website CMS & Motion Studio", label_ar: "إدارة الموقع" },
-  { id: "media", group: "platform", label_en: "Media & Document Vault", label_ar: "مدير الوسائط والوثائق" },
-  { id: "templates", group: "platform", label_en: "Notification Templates", label_ar: "قوالب الإشعارات" },
-  { id: "backups", group: "platform", label_en: "School Backups", label_ar: "النسخ الاحتياطي" },
+  // 1. Executive & Setup
+  { id: "group_executive", group: "academic", sectionId: "executive_setup", label_en: "Group HQ Cross-Campus Overview", label_ar: "النظرة التنفيذية الموحدة للفروع", moduleKey: "group_consolidation" },
+  { id: "institution_policy", group: "platform", sectionId: "executive_setup", label_en: "Institution, Sector & Modules", label_ar: "إعدادات المنشأة والقطاع والوحدات" },
+  { id: "users_roles", group: "platform", sectionId: "executive_setup", label_en: "Users & Roles", label_ar: "المستخدمون والصلاحيات" },
+  { id: "approvals", group: "finance_ops", sectionId: "executive_setup", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
+  { id: "approval_workflows", group: "finance_ops", sectionId: "executive_setup", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
+  { id: "branding", group: "platform", sectionId: "executive_setup", label_en: "Branding & Official Stamp", label_ar: "الهوية والألوان والختم الرسمي" },
+  { id: "cms", group: "platform", sectionId: "executive_setup", label_en: "Website CMS & Motion Studio", label_ar: "إدارة الموقع الإلكتروني" },
+  { id: "templates", group: "platform", sectionId: "executive_setup", label_en: "Notification Templates", label_ar: "قوالب الإشعارات" },
+
+  // 2. Admissions & Student Affairs
+  { id: "admissions", group: "academic", sectionId: "admissions_students", label_en: "Admissions & Registration", label_ar: "القبول والتسجيل" },
+  { id: "university_admissions", group: "academic", sectionId: "admissions_students", label_en: "University Admissions & Affairs", label_ar: "القبول الجامعي وشؤون الطلاب", moduleKey: "higher_ed_admissions" },
+  { id: "students", group: "academic", sectionId: "admissions_students", label_en: "Student Affairs & SIS", label_ar: "شؤون الطلاب والسجلات" },
+  { id: "attendance", group: "academic", sectionId: "admissions_students", label_en: "Attendance & Biometrics", label_ar: "الحضور والغياب والبصمة", moduleKey: "biometric_attendance" },
+  { id: "nursery_care", group: "academic", sectionId: "admissions_students", label_en: "Daily Care & Pickup Log", label_ar: "سجل الرعاية اليومي والاستلام", moduleKey: "nursery_care_log" },
+  { id: "media", group: "platform", sectionId: "admissions_students", label_en: "Official Document Vault & Certificates", label_ar: "خزنة الوثائق الرسمية والشهادات" },
+
+  // 3. Academics, LMS & Credentials
+  { id: "academic_grades", group: "academic", sectionId: "academics_lms", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
+  { id: "subjects_studio", group: "academic", sectionId: "academics_lms", label_en: "Subjects Studio", label_ar: "استوديو المواد الدراسية" },
+  { id: "curricula", group: "academic", sectionId: "academics_lms", label_en: "Curriculum Studio", label_ar: "استوديو المناهج العلمية" },
+  { id: "timetable", group: "academic", sectionId: "academics_lms", label_en: "Timetables & Halls", label_ar: "الجداول والقاعات الدراسية" },
+  { id: "online_learning", group: "academic", sectionId: "academics_lms", label_en: "LMS Course Studio", label_ar: "استوديو المقررات (LMS)", moduleKey: "lms" },
+  { id: "live_classrooms", group: "academic", sectionId: "academics_lms", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة", moduleKey: "lms" },
+  { id: "video_studio", group: "academic", sectionId: "academics_lms", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط", moduleKey: "lms" },
+  { id: "lms_insights", group: "academic", sectionId: "academics_lms", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني", moduleKey: "lms" },
+  { id: "remote_exams", group: "academic", sectionId: "academics_lms", label_en: "Online Exams & Proctoring", label_ar: "الاختبارات عن بُعد والمراقبة", moduleKey: "remote_exams" },
+  { id: "gradebook", group: "academic", sectionId: "academics_lms", label_en: "Exams, Control & Gradebook", label_ar: "سجل الدرجات والكنترول" },
+  { id: "stackable_credentials", group: "academic", sectionId: "academics_lms", label_en: "Stackable Programs & Credentials", label_ar: "البرامج التراكمية والشهادات الموثّقة", moduleKey: "stackable_credentials" },
+  { id: "cefr_studio", group: "academic", sectionId: "academics_lms", label_en: "CEFR Language & Placement Studio", label_ar: "استوديو اختبارات اللغات (CEFR)", moduleKey: "cefr_language_tests" },
+  { id: "corporate_teams", group: "finance_ops", sectionId: "academics_lms", label_en: "Corporate B2B Teams Licenses", label_ar: "تراخيص مقاعد المؤسسات والفرق", moduleKey: "corporate_team_licenses" },
+
+  // 4. Finance, GL & Budget
+  { id: "finance", group: "finance_ops", sectionId: "finance_budget", label_en: "Tuition & Billing", label_ar: "الرسوم والمالية والإيصالات" },
+  { id: "budget_vs_actual", group: "finance_ops", sectionId: "finance_budget", label_en: "6-Sheet Budget vs. Actual", label_ar: "الميزانية مقابل الفعلي" },
+  { id: "finance_gl", group: "finance_ops", sectionId: "finance_budget", label_en: "General Ledger & Journal Entries", label_ar: "المحاسبة العامة والقيود" },
+  { id: "finance_treasury", group: "finance_ops", sectionId: "finance_budget", label_en: "Treasury, Banks & Period Closing", label_ar: "الخزينة والبنوك والإقفال" },
+  { id: "finance_payables", group: "finance_ops", sectionId: "finance_budget", label_en: "Vendors & Accounts Payable", label_ar: "الموردون والذمم الدائنة" },
+  { id: "finance_assets_cc", group: "finance_ops", sectionId: "finance_budget", label_en: "Fixed Assets & Cost Centers", label_ar: "الأصول الثابتة ومراكز التكلفة" },
+  { id: "shareholders_equity", group: "finance_ops", sectionId: "finance_budget", label_en: "Partners & Equity", label_ar: "الشركاء وحقوق الملكية" },
+
+  // 5. HR & Biometric Payroll
+  { id: "hr_payroll", group: "finance_ops", sectionId: "hr_payroll", label_en: "Staff Profiles, Biometrics & Payroll", label_ar: "الموارد البشرية والبصمة والرواتب" },
+
+  // 6. Campus Operations & Platform
+  { id: "campus_life_hub", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
+  { id: "library_inventory", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية", moduleKey: "library" },
+  { id: "inventory_textbooks", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Inventory & Textbooks Studio", label_ar: "استوديو المخزون والكتب المدرسية", moduleKey: "textbook_kits" },
+  { id: "health_counseling", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Clinic & Counseling", label_ar: "العيادة والإرشاد" },
+  { id: "canteen_wallet", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف", moduleKey: "canteen_wallet" },
+  { id: "transport", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "School Transport", label_ar: "النقل المدرسي", moduleKey: "transport" },
+  { id: "billing_infra", group: "platform", sectionId: "campus_ops_platform", label_en: "Subscription, Backups & Domains", label_ar: "الاشتراك والنطاقات والبنية التحتية" },
+  { id: "backups", group: "platform", sectionId: "campus_ops_platform", label_en: "Encrypted Backups", label_ar: "النسخ الاحتياطي المشفّر" },
 ];
+
+const FULL_ACCESS_ROLES = new Set([
+  "SUPER_ADMIN",
+  "SCHOOL_ADMIN",
+  "PRINCIPAL",
+  "ADMIN",
+  "OWNER",
+  "PLATFORM_ADMIN",
+]);
+
+const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
+  FINANCE_MANAGER: new Set<ModuleId>([
+    "finance",
+    "budget_vs_actual",
+    "finance_gl",
+    "finance_treasury",
+    "finance_payables",
+    "finance_assets_cc",
+    "shareholders_equity",
+    "corporate_teams",
+    "hr_payroll",
+    "approvals",
+    "approval_workflows",
+    "students",
+    "admissions",
+    "media",
+    "billing_infra",
+  ]),
+  ACCOUNTANT: new Set<ModuleId>([
+    "finance",
+    "budget_vs_actual",
+    "finance_gl",
+    "finance_treasury",
+    "finance_payables",
+    "finance_assets_cc",
+    "shareholders_equity",
+    "corporate_teams",
+    "students",
+    "media",
+  ]),
+  HR_MANAGER: new Set<ModuleId>([
+    "hr_payroll",
+    "attendance",
+    "users_roles",
+    "approvals",
+    "media",
+  ]),
+  REGISTRAR: new Set<ModuleId>([
+    "admissions",
+    "university_admissions",
+    "students",
+    "attendance",
+    "nursery_care",
+    "academic_grades",
+    "subjects_studio",
+    "timetable",
+    "gradebook",
+    "stackable_credentials",
+    "cefr_studio",
+    "media",
+    "approvals",
+    "templates",
+  ]),
+  ACADEMIC_COORDINATOR: new Set<ModuleId>([
+    "academic_grades",
+    "subjects_studio",
+    "curricula",
+    "timetable",
+    "online_learning",
+    "live_classrooms",
+    "video_studio",
+    "lms_insights",
+    "remote_exams",
+    "gradebook",
+    "stackable_credentials",
+    "cefr_studio",
+    "students",
+    "attendance",
+    "campus_life_hub",
+    "approvals",
+    "media",
+  ]),
+  TEACHER: new Set<ModuleId>([
+    "students",
+    "attendance",
+    "nursery_care",
+    "timetable",
+    "subjects_studio",
+    "curricula",
+    "online_learning",
+    "live_classrooms",
+    "video_studio",
+    "lms_insights",
+    "remote_exams",
+    "gradebook",
+    "cefr_studio",
+    "campus_life_hub",
+  ]),
+  INSTRUCTOR: new Set<ModuleId>([
+    "students",
+    "attendance",
+    "timetable",
+    "subjects_studio",
+    "curricula",
+    "online_learning",
+    "live_classrooms",
+    "video_studio",
+    "lms_insights",
+    "remote_exams",
+    "gradebook",
+    "cefr_studio",
+  ]),
+  FACULTY: new Set<ModuleId>([
+    "students",
+    "attendance",
+    "timetable",
+    "subjects_studio",
+    "curricula",
+    "online_learning",
+    "live_classrooms",
+    "video_studio",
+    "lms_insights",
+    "remote_exams",
+    "gradebook",
+    "stackable_credentials",
+    "cefr_studio",
+  ]),
+  LIBRARIAN_STORE: new Set<ModuleId>([
+    "library_inventory",
+    "inventory_textbooks",
+    "media",
+  ]),
+  LIBRARIAN: new Set<ModuleId>([
+    "library_inventory",
+    "inventory_textbooks",
+    "media",
+  ]),
+  TRANSPORT_MANAGER: new Set<ModuleId>([
+    "transport",
+    "students",
+    "attendance",
+  ]),
+  TRANSPORT_SUPERVISOR: new Set<ModuleId>([
+    "transport",
+    "students",
+    "attendance",
+  ]),
+  MINISTRY_AUDITOR: new Set<ModuleId>([
+    "group_executive",
+    "admissions",
+    "university_admissions",
+    "students",
+    "attendance",
+    "academic_grades",
+    "gradebook",
+    "finance_gl",
+    "budget_vs_actual",
+    "shareholders_equity",
+    "approvals",
+    "media",
+    "backups",
+  ]),
+};
+
+function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): boolean {
+  if (perms.has("*")) return true;
+  const hasPrefix = (prefix: string) => {
+    for (const p of perms) {
+      if (p === prefix || p.startsWith(`${prefix}.`)) return true;
+    }
+    return false;
+  };
+  switch (modId) {
+    case "users_roles":
+      return hasPrefix("users") || hasPrefix("roles");
+    case "finance":
+    case "finance_gl":
+    case "finance_treasury":
+    case "finance_payables":
+    case "finance_assets_cc":
+    case "budget_vs_actual":
+    case "shareholders_equity":
+      return hasPrefix("finance") || hasPrefix("billing");
+    case "hr_payroll":
+      return hasPrefix("hr") || hasPrefix("payroll");
+    case "admissions":
+    case "university_admissions":
+    case "students":
+    case "attendance":
+    case "nursery_care":
+      return hasPrefix("sis") || hasPrefix("admissions") || hasPrefix("attendance") || hasPrefix("higher_ed");
+    case "academic_grades":
+    case "subjects_studio":
+    case "curricula":
+    case "timetable":
+    case "gradebook":
+      return hasPrefix("academics") || hasPrefix("curricula");
+    case "online_learning":
+    case "live_classrooms":
+    case "video_studio":
+    case "lms_insights":
+      return hasPrefix("lms");
+    case "remote_exams":
+      return hasPrefix("exams") || hasPrefix("remote_exams");
+    case "library_inventory":
+    case "inventory_textbooks":
+      return hasPrefix("library") || hasPrefix("inventory");
+    case "transport":
+      return hasPrefix("operations.transport") || hasPrefix("transport");
+    case "approvals":
+    case "approval_workflows":
+      return hasPrefix("approvals");
+    case "branding":
+      return hasPrefix("branding");
+    case "cms":
+      return hasPrefix("cms");
+    case "media":
+      return hasPrefix("documents") || hasPrefix("media");
+    case "templates":
+      return hasPrefix("communications");
+    case "backups":
+    case "billing_infra":
+    case "institution_policy":
+      return hasPrefix("system") || hasPrefix("settings");
+    default:
+      return false;
+  }
+}
 
 interface SchoolAdminDashboardProps {
   tenantSlug?: string;
@@ -186,6 +434,11 @@ export default function SchoolAdminDashboard({
   const { locale, dir, isAr, brand, updateBrandMeta } = useLocale();
   const [activeModule, setActiveModule] = useState<ModuleId>("admissions");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("RAIL_AUTOHIDE");
+  const [sidebarForcePeek, setSidebarForcePeek] = useState(false);
+  const lastAutoHideModeRef = useRef<SidebarMode>("RAIL_AUTOHIDE");
+  const [currentUserRoles, setCurrentUserRoles] = useState<string[]>([]);
+  const [currentUserPermissions, setCurrentUserPermissions] = useState<string[]>([]);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [activeCampusId, setActiveCampusId] = useState("");
   const [activeYearId, setActiveYearId] = useState("");
@@ -372,12 +625,74 @@ export default function SchoolAdminDashboard({
   }, [locale, brand.institution_type, updateBrandMeta]);
 
   useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY);
+      if (stored === "RAIL_AUTOHIDE" || stored === "EDGE_AUTOHIDE" || stored === "PINNED") {
+        setSidebarMode(stored);
+        if (stored !== "PINNED") lastAutoHideModeRef.current = stored;
+      }
+    } catch {
+      // ignore storage access errors
+    }
+  }, []);
+
+  const handleSidebarModeChange = useCallback((next: SidebarMode) => {
+    setSidebarMode(next);
+    if (next !== "PINNED") {
+      lastAutoHideModeRef.current = next;
+    }
+    setSidebarForcePeek(false);
+    try {
+      window.localStorage.setItem(SIDEBAR_MODE_STORAGE_KEY, next);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        if (typeof window !== "undefined" && window.innerWidth < 1024) {
+          setMobileMenuOpen((v) => !v);
+          return;
+        }
+        setSidebarMode((prev) => {
+          const next: SidebarMode = prev === "PINNED" ? lastAutoHideModeRef.current : "PINNED";
+          try {
+            window.localStorage.setItem(SIDEBAR_MODE_STORAGE_KEY, next);
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        setSidebarForcePeek(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
     refreshApprovalsCount();
     clientApiFetch<{ entitlements?: { status?: NextSubscriptionStatus } }>("/api/v1/billing/subscription", { locale })
       .then((res) => {
         if (res?.entitlements?.status) setBillingStatus(res.entitlements.status);
       })
       .catch(() => {});
+    clientApiFetch<{ roles?: string[]; permissions?: string[] }>("/api/v1/users/me/profile", { locale })
+      .then((me) => {
+        if (Array.isArray(me?.roles)) setCurrentUserRoles(me.roles);
+        if (Array.isArray(me?.permissions)) setCurrentUserPermissions(me.permissions);
+      })
+      .catch(() => {
+        clientApiFetch<{ roles?: string[]; permissions?: string[] }>("/api/v1/auth/me/profile", { locale })
+          .then((me) => {
+            if (Array.isArray(me?.roles)) setCurrentUserRoles(me.roles);
+            if (Array.isArray(me?.permissions)) setCurrentUserPermissions(me.permissions);
+          })
+          .catch(() => {});
+      });
     void loadBootstrapPolicy();
   }, [locale, refreshApprovalsCount, loadBootstrapPolicy]);
 
@@ -916,9 +1231,30 @@ export default function SchoolAdminDashboard({
     return templates.filter((t) => !q || JSON.stringify(t).toLowerCase().includes(q));
   }, [templates, tplSearch]);
 
+  const isModuleAllowedForCurrentUser = useCallback(
+    (modId: ModuleId): boolean => {
+      if (currentUserRoles.length === 0 && currentUserPermissions.length === 0) {
+        return true;
+      }
+      const normRoles = currentUserRoles.map((r) => String(r || "").toUpperCase());
+      if (normRoles.some((r) => FULL_ACCESS_ROLES.has(r))) {
+        return true;
+      }
+      const permSet = new Set(currentUserPermissions.map((p) => String(p || "")));
+      if (permSet.has("*")) return true;
+      for (const r of normRoles) {
+        const allowSet = ROLE_MODULE_ALLOWLIST[r];
+        if (allowSet && allowSet.has(modId)) return true;
+      }
+      return isModuleAllowedByPermissions(modId, permSet);
+    },
+    [currentUserRoles, currentUserPermissions],
+  );
+
   const visibleModuleNav = useMemo(() => {
     return MODULE_NAV.filter((m) => {
-      // Always keep Users & Roles and Institution, Sector & Modules settings accessible
+      if (!isModuleAllowedForCurrentUser(m.id)) return false;
+      // Always keep Users & Roles and Institution, Sector & Modules settings accessible when role allows
       if (m.id === "users_roles" || m.id === "institution_policy") return true;
       if (m.id === "university_admissions") {
         const instNorm = (institutionType || "").toUpperCase();
@@ -953,7 +1289,14 @@ export default function SchoolAdminDashboard({
       }
       return true;
     });
-  }, [enabledModules, institutionType, tenantPolicy.equity_module_mode]);
+  }, [enabledModules, institutionType, tenantPolicy.equity_module_mode, isModuleAllowedForCurrentUser]);
+
+  // If role/policy filtering removes the current active module, safely select the first visible one
+  useEffect(() => {
+    if (visibleModuleNav.length > 0 && !visibleModuleNav.some((m) => m.id === activeModule)) {
+      setActiveModule(visibleModuleNav[0].id);
+    }
+  }, [visibleModuleNav, activeModule]);
 
   const navLabelFor = useCallback(
     (m: (typeof MODULE_NAV)[number], lang: "ar" | "en") => {
@@ -986,7 +1329,16 @@ export default function SchoolAdminDashboard({
         return tLang.campusLifeHubTitle;
       }
       if (m.id === "backups") {
-        return lang === "ar" ? "النسخ الاحتياطي" : "Tenant Backups";
+        return lang === "ar" ? "النسخ الاحتياطي المشفّر" : "Encrypted Backups";
+      }
+      if (m.id === "hr_payroll") {
+        if (institutionType === "COLLEGE_UNIVERSITY") {
+          return lang === "ar" ? "هيئة التدريس والبصمة والرواتب" : "Faculty, Biometric Shifts & Payroll";
+        }
+        if (institutionType === "TRAINING_INSTITUTE") {
+          return lang === "ar" ? "المدربون والموارد والرواتب" : "Trainers, HR & Biometric Payroll";
+        }
+        return lang === "ar" ? "الموارد البشرية والبصمة والرواتب" : "HR, Biometric Shifts & Payroll";
       }
       if (m.id === "shareholders_equity") {
         if (tenantPolicy.equity_module_mode === "GOVERNMENT_APPROPRIATIONS") {
@@ -1026,91 +1378,64 @@ export default function SchoolAdminDashboard({
   );
 
   const currentNav = visibleModuleNav.find((m) => m.id === activeModule) || visibleModuleNav[0] || MODULE_NAV[0];
-  const sidebarContent = (
-    <div className="flex h-full flex-col overflow-y-auto bg-white p-4 dark:bg-slate-900">
-      <div className="mb-4 border-b pb-3 dark:border-white/10">
-        <div className="text-sm font-bold" style={{ color: "var(--brand-primary)" }}>
-          {isAr ? brand.brand_name_ar : brand.brand_name_en}
-        </div>
-        <div className="mt-1.5 inline-flex flex-wrap items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/60 dark:text-indigo-200">
-          <span>{terms.entityTypeLabel}</span>
-          <span>•</span>
-          <span>{isAr ? sectorMeta.short_ar : sectorMeta.short_en}</span>
-        </div>
-        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-500">
-          <Link href="/" target="_blank" className="hover:underline">
-            {terms.publicSiteLabel} ↗
-          </Link>
-          <span>·</span>
-          <Link href="/portal" className="hover:underline">
-            {terms.portalTitle}
-          </Link>
-        </div>
-      </div>
 
-      {(["academic", "finance_ops", "platform"] as const).map((grp) => {
-        const grpItems = visibleModuleNav.filter((m) => m.group === grp);
-        if (grpItems.length === 0) return null;
-        return (
-          <div key={grp} className="mb-4">
-            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              {grp === "academic"
-                ? isAr
-                  ? `الشؤون الأكاديمية — ${terms.academicUnits}`
-                  : `Academic · ${terms.academicUnits}`
-                : grp === "finance_ops"
-                  ? isAr
-                    ? "المالية والعمليات"
-                    : "Finance & Operations"
-                  : isAr
-                    ? "المنصة والإعدادات"
-                    : "Platform & Site"}
-            </div>
-            <div className="space-y-0.5">
-              {grpItems.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveModule(m.id);
-                    setNotice(null);
-                    setErrorMsg(null);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-start text-xs font-semibold transition ${
-                    activeModule === m.id
-                      ? "bg-indigo-600 text-white"
-                      : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                  }`}
-                >
-                  <span>{navLabelFor(m, locale)}</span>
-                  {m.id === "approvals" && pendingApprovalsCount > 0 && (
-                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      {pendingApprovalsCount}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-        );
-      })}
-    </div>
+  const sidebarItems = useMemo<Array<SidebarNavItem<ModuleId>>>(
+    () =>
+      visibleModuleNav.map((m) => ({
+        id: m.id,
+        sectionId: m.sectionId,
+        labelAr: navLabelFor(m, "ar"),
+        labelEn: navLabelFor(m, "en"),
+        badgeCount: m.id === "approvals" && pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+        badgeTone: "rose",
+        keywords: `${m.label_ar} ${m.label_en} ${m.id}`,
+      })),
+    [visibleModuleNav, navLabelFor, pendingApprovalsCount],
   );
+
+  const sidebarSections = useMemo(
+    () => getSidebarSectionsMeta(institutionType),
+    [institutionType],
+  );
+
+  const currentSectionMeta = useMemo(
+    () =>
+      sidebarSections.find((s) => s.id === currentNav.sectionId) ||
+      sidebarSections[0],
+    [sidebarSections, currentNav.sectionId],
+  );
+
+  const handleSelectSidebarModule = useCallback((id: ModuleId) => {
+    setActiveModule(id);
+    setNotice(null);
+    setErrorMsg(null);
+  }, []);
+
+  const handleCloseMobileSidebar = useCallback(() => setMobileMenuOpen(false), []);
+  const handleCloseForcePeek = useCallback(() => setSidebarForcePeek(false), []);
 
   return (
     <div dir={dir} className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <aside className="hidden w-64 shrink-0 border-e border-slate-200 dark:border-white/10 lg:block">
-        {sidebarContent}
-      </aside>
-
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex bg-slate-900/50 lg:hidden" onClick={() => setMobileMenuOpen(false)}>
-          <div className="h-full w-72 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            {sidebarContent}
-          </div>
-        </div>
-      )}
+      <CollapsibleGlassSidebar
+        items={sidebarItems}
+        activeId={activeModule}
+        onSelect={handleSelectSidebarModule}
+        institutionType={institutionType}
+        tenantSlug={effectiveSlug || brand.slug}
+        isAr={isAr}
+        dir={dir}
+        brandName={isAr ? brand.brand_name_ar : brand.brand_name_en}
+        entityTypeLabel={terms.entityTypeLabel}
+        sectorShortLabel={isAr ? sectorMeta.short_ar : sectorMeta.short_en}
+        publicSiteLabel={terms.publicSiteLabel}
+        portalTitle={terms.portalTitle}
+        mobileOpen={mobileMenuOpen}
+        onMobileClose={handleCloseMobileSidebar}
+        mode={sidebarMode}
+        onModeChange={handleSidebarModeChange}
+        forcePeekOpen={sidebarForcePeek}
+        onForcePeekClose={handleCloseForcePeek}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <NextPersistentTopbar
@@ -1153,7 +1478,75 @@ export default function SchoolAdminDashboard({
           />
 
           <div className="relative z-10 mt-1 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3.5 dark:border-white/10">
-            <h1 className="text-lg font-extrabold tracking-tight">{navLabelFor(currentNav, locale)}</h1>
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              {/* Interactive Sidebar Summon / Toggle Pill (especially handy in EDGE_AUTOHIDE mode) */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                    setMobileMenuOpen(true);
+                  } else if (sidebarMode === "EDGE_AUTOHIDE") {
+                    setSidebarForcePeek((v) => !v);
+                  } else if (sidebarMode === "RAIL_AUTOHIDE") {
+                    setSidebarForcePeek((v) => !v);
+                  } else {
+                    handleSidebarModeChange("RAIL_AUTOHIDE");
+                  }
+                }}
+                title={
+                  sidebarMode === "PINNED"
+                    ? isAr
+                      ? "تفعيل الإخفاء التلقائي للقائمة (Ctrl+B)"
+                      : "Switch to Auto-Hide Sidebar (Ctrl+B)"
+                    : isAr
+                      ? "إظهار القائمة الجانبية (Ctrl+B)"
+                      : "Open Glass Sidebar (Ctrl+B)"
+                }
+                aria-label={isAr ? "تبديل القائمة الجانبية" : "Toggle Glass Sidebar"}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-indigo-200/80 bg-white/75 px-3 py-1 text-[11px] font-bold text-indigo-700 shadow-2xs backdrop-blur-md transition hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-400/30 dark:bg-slate-900/70 dark:text-indigo-200 dark:hover:bg-indigo-950/60"
+              >
+                <span className="text-xs leading-none">
+                  {sidebarMode === "EDGE_AUTOHIDE" ? "☰" : sidebarMode === "PINNED" ? "📌" : "👁️"}
+                </span>
+                <span>
+                  {sidebarMode === "EDGE_AUTOHIDE"
+                    ? isAr
+                      ? "الأقسام"
+                      : "Menu"
+                    : sidebarMode === "PINNED"
+                      ? isAr
+                        ? "مثبتة"
+                        : "Pinned"
+                      : isAr
+                        ? "القائمة"
+                        : "Sidebar"}
+                </span>
+              </button>
+
+              {/* Interactive Breadcrumb */}
+              <nav aria-label={isAr ? "مسار التنقل" : "Breadcrumb"} className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                      setMobileMenuOpen(true);
+                    } else {
+                      setSidebarForcePeek(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/70 px-2.5 py-0.5 font-bold text-slate-600 transition hover:border-indigo-300 hover:text-indigo-700 dark:border-white/10 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:text-indigo-200"
+                >
+                  <SidebarSectionIcon sectionId={currentSectionMeta.id} className="h-3.5 w-3.5 text-indigo-500" />
+                  <span>{isAr ? currentSectionMeta.titleAr : currentSectionMeta.titleEn}</span>
+                </button>
+                <span className="font-bold text-slate-400" aria-hidden="true">
+                  {isAr ? "‹" : "›"}
+                </span>
+                <h1 className="truncate text-base font-extrabold tracking-tight sm:text-lg">
+                  {navLabelFor(currentNav, locale)}
+                </h1>
+              </nav>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1300,6 +1693,8 @@ export default function SchoolAdminDashboard({
                       <tr>
                         <th className="w-10 px-3 py-3">
                           <input
+                            id="admissions-select-all"
+                            name="admissions_select_all"
                             type="checkbox"
                             aria-label="Select all admissions"
                             checked={appsSel.allVisibleSelected}
@@ -1317,7 +1712,10 @@ export default function SchoolAdminDashboard({
                         <tr key={String(a.id)} className={appsSel.isSelected(String(a.id)) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
                           <td className="px-3 py-2.5">
                             <input
+                              id={`admission-select-${String(a.id)}`}
+                              name="admission_selected_ids"
                               type="checkbox"
+                              aria-label={`Select admission ${String(a.application_no || a.id)}`}
                               checked={appsSel.isSelected(String(a.id))}
                               onChange={() => appsSel.toggleOne(String(a.id))}
                             />

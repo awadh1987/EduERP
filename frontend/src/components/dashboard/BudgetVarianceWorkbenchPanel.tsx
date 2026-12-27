@@ -1902,8 +1902,12 @@ export default function BudgetVarianceWorkbenchPanel({
 
       {/* MODAL 3: Live GL Journal Entries Drill-Down */}
       {drilldownOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-          <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/60 px-4 pt-6 pb-6 backdrop-blur-sm"
+        >
+          <div className="erp-thin-scroll max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900">
             <div className="flex items-center justify-between border-b pb-3 dark:border-white/10">
               <div>
                 <h3 className="text-sm font-extrabold">
@@ -1971,8 +1975,12 @@ export default function BudgetVarianceWorkbenchPanel({
 
       {/* MODAL 4: 6-Sheet XLSX / CSV Import Wizard */}
       {importOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-          <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/60 px-4 pt-6 pb-6 backdrop-blur-sm"
+        >
+          <div className="erp-thin-scroll max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900">
             <div className="flex items-center justify-between border-b pb-3 dark:border-white/10">
               <h3 className="text-sm font-extrabold">
                 {isAr ? "استيراد الموازنة (ملف Excel من 6 أوراق أو CSV)" : "Import Budget (6-Sheet XLSX or CSV)"}

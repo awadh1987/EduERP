@@ -15,6 +15,7 @@ interface RoleCatalogItem {
   is_system: boolean;
   user_count: number;
   permissions: string[];
+  module_enabled?: boolean;
 }
 
 interface TenantUserItem {
@@ -660,6 +661,9 @@ export default function TenantUsersAndRolesPanel() {
           {/* Search & Filters */}
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs dark:border-white/10 dark:bg-slate-900">
             <input
+              id="users-directory-search"
+              name="users_search"
+              aria-label={isAr ? "بحث في دليل المستخدمين" : "Search user directory"}
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -671,6 +675,9 @@ export default function TenantUsersAndRolesPanel() {
               className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-2 dark:border-white/15 dark:bg-slate-950"
             />
             <select
+              id="users-directory-role-filter"
+              name="users_role_filter"
+              aria-label={isAr ? "تصفية حسب الدور" : "Filter by role"}
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
               className="rounded-lg border border-slate-300 px-3 py-2 dark:border-white/15 dark:bg-slate-950"
@@ -683,6 +690,9 @@ export default function TenantUsersAndRolesPanel() {
               ))}
             </select>
             <select
+              id="users-directory-status-filter"
+              name="users_status_filter"
+              aria-label={isAr ? "تصفية حسب الحالة" : "Filter by status"}
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as "all" | "active" | "inactive" | "pending")}
               className="rounded-lg border border-slate-300 px-3 py-2 dark:border-white/15 dark:bg-slate-950"
@@ -813,6 +823,8 @@ export default function TenantUsersAndRolesPanel() {
                           <label className="cursor-pointer rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-200">
                             📷 {isAr ? "صورة" : "Photo"}
                             <input
+                              id={`user-photo-upload-${u.id}`}
+                              name={`user_photo_${u.id}`}
                               type="file"
                               accept="image/png,image/jpeg,image/webp"
                               className="hidden"
@@ -884,6 +896,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "خادم SMTP (Host)" : "SMTP Host"}</span>
               <input
+                id="tenant-smtp-host"
+                name="smtp_host"
                 dir="ltr"
                 value={smtpForm.host}
                 onChange={(e) => setSmtpForm({ ...smtpForm, host: e.target.value })}
@@ -894,6 +908,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "المنفذ (Port)" : "Port"}</span>
               <input
+                id="tenant-smtp-port"
+                name="smtp_port"
                 type="number"
                 dir="ltr"
                 value={smtpForm.port}
@@ -904,6 +920,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "اسم المستخدم (Username)" : "SMTP Username"}</span>
               <input
+                id="tenant-smtp-username"
+                name="smtp_username"
                 dir="ltr"
                 value={smtpForm.username}
                 onChange={(e) => setSmtpForm({ ...smtpForm, username: e.target.value })}
@@ -921,6 +939,8 @@ export default function TenantUsersAndRolesPanel() {
                 )}
               </span>
               <input
+                id="tenant-smtp-password"
+                name="smtp_password"
                 type="password"
                 dir="ltr"
                 value={smtpForm.password}
@@ -932,6 +952,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "البريد المرسل (From Email)" : "From Email"}</span>
               <input
+                id="tenant-smtp-from-email"
+                name="smtp_from_email"
                 dir="ltr"
                 value={smtpForm.from_email}
                 onChange={(e) => setSmtpForm({ ...smtpForm, from_email: e.target.value })}
@@ -942,6 +964,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "اسم المرسل (From Name)" : "From Display Name"}</span>
               <input
+                id="tenant-smtp-from-name"
+                name="smtp_from_name"
                 value={smtpForm.from_name}
                 onChange={(e) => setSmtpForm({ ...smtpForm, from_name: e.target.value })}
                 placeholder={isAr ? "إدارة المنشأة" : "Institution Portal"}
@@ -952,6 +976,8 @@ export default function TenantUsersAndRolesPanel() {
             <div className="flex flex-wrap items-center gap-4 pt-1 sm:col-span-2">
               <label className="flex items-center gap-2 font-semibold">
                 <input
+                  id="tenant-smtp-use-tls"
+                  name="smtp_use_tls"
                   type="checkbox"
                   checked={smtpForm.use_tls}
                   onChange={(e) => setSmtpForm({ ...smtpForm, use_tls: e.target.checked })}
@@ -960,6 +986,8 @@ export default function TenantUsersAndRolesPanel() {
               </label>
               <label className="flex items-center gap-2 font-semibold">
                 <input
+                  id="tenant-smtp-use-ssl"
+                  name="smtp_use_ssl"
                   type="checkbox"
                   checked={smtpForm.use_ssl}
                   onChange={(e) => setSmtpForm({ ...smtpForm, use_ssl: e.target.checked })}
@@ -968,6 +996,8 @@ export default function TenantUsersAndRolesPanel() {
               </label>
               <label className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
                 <input
+                  id="tenant-smtp-is-enabled"
+                  name="smtp_is_enabled"
                   type="checkbox"
                   checked={smtpForm.is_enabled}
                   onChange={(e) => setSmtpForm({ ...smtpForm, is_enabled: e.target.checked })}
@@ -986,6 +1016,9 @@ export default function TenantUsersAndRolesPanel() {
               </button>
               <div className="flex flex-1 items-center gap-2">
                 <input
+                  id="tenant-smtp-test-recipient"
+                  name="smtp_test_recipient"
+                  aria-label={isAr ? "بريد لاختبار الإرسال" : "Test recipient email"}
                   type="email"
                   dir="ltr"
                   value={smtpTestRecipient}
@@ -1047,6 +1080,8 @@ export default function TenantUsersAndRolesPanel() {
               <label className="mt-1.5 inline-block cursor-pointer rounded-lg border border-indigo-300 bg-white px-3 py-1 font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-500/40 dark:bg-slate-900 dark:text-indigo-200">
                 {isAr ? "اختيار صورة" : "Choose Image"}
                 <input
+                  id="user-modal-avatar-file"
+                  name="avatar_file"
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
                   className="hidden"
@@ -1060,6 +1095,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "الاسم الكامل (عربي)" : "Full Name (AR)"}</span>
               <input
+                id="user-modal-full-name-ar"
+                name="full_name_ar"
                 required
                 dir="rtl"
                 value={userForm.full_name_ar}
@@ -1070,6 +1107,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "الاسم الكامل (إنجليزي)" : "Full Name (EN)"}</span>
               <input
+                id="user-modal-full-name-en"
+                name="full_name_en"
                 required
                 dir="ltr"
                 value={userForm.full_name_en}
@@ -1080,6 +1119,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "البريد الإلكتروني" : "Email"}</span>
               <input
+                id="user-modal-email"
+                name="email"
                 type="email"
                 dir="ltr"
                 value={userForm.email}
@@ -1091,6 +1132,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "رقم الهاتف / واتساب" : "Phone / WhatsApp"}</span>
               <input
+                id="user-modal-phone"
+                name="phone"
                 type="tel"
                 dir="ltr"
                 value={userForm.phone}
@@ -1102,6 +1145,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "المسمى الوظيفي (عربي)" : "Job Title (AR)"}</span>
               <input
+                id="user-modal-job-title-ar"
+                name="job_title_ar"
                 dir="rtl"
                 value={userForm.job_title_ar}
                 onChange={(e) => setUserForm({ ...userForm, job_title_ar: e.target.value })}
@@ -1111,6 +1156,8 @@ export default function TenantUsersAndRolesPanel() {
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "المسمى الوظيفي (إنجليزي)" : "Job Title (EN)"}</span>
               <input
+                id="user-modal-job-title-en"
+                name="job_title_en"
                 dir="ltr"
                 value={userForm.job_title_en}
                 onChange={(e) => setUserForm({ ...userForm, job_title_en: e.target.value })}
@@ -1137,13 +1184,22 @@ export default function TenantUsersAndRolesPanel() {
                     }`}
                   >
                     <input
+                      id={`user-role-${r.code}`}
+                      name="role_codes"
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleRoleCode(r.code)}
                       className="mt-0.5"
                     />
                     <div>
-                      <div className="font-bold">{isAr ? r.name_ar : r.name_en}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                        <span>{isAr ? r.name_ar : r.name_en}</span>
+                        {r.module_enabled === false && (
+                          <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
+                            {isAr ? "الوحدة معطّلة" : "Module Disabled"}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[10px] text-slate-500">{isAr ? r.description_ar : r.description_en}</div>
                     </div>
                   </label>
@@ -1185,6 +1241,9 @@ export default function TenantUsersAndRolesPanel() {
               {userForm.credential_mode === "temp_password" ? (
                 <div className="space-y-2">
                   <input
+                    id="user-modal-initial-password"
+                    name="initial_password"
+                    aria-label={isAr ? "كلمة المرور المؤقتة" : "Temporary Password"}
                     type="text"
                     dir="ltr"
                     value={userForm.initial_password}
@@ -1194,6 +1253,8 @@ export default function TenantUsersAndRolesPanel() {
                   />
                   <label className="flex items-center gap-2">
                     <input
+                      id="user-modal-must-change-password"
+                      name="must_change_password"
                       type="checkbox"
                       checked={userForm.must_change_password}
                       onChange={(e) => setUserForm({ ...userForm, must_change_password: e.target.checked })}
@@ -1220,11 +1281,13 @@ export default function TenantUsersAndRolesPanel() {
       {/* 1-Click Share Reset / Activation Link Dialog */}
       {shareModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 px-4 pt-6 pb-6 backdrop-blur-xs"
           onClick={() => setShareModal(null)}
         >
           <div
-            className="w-full max-w-lg space-y-4 rounded-2xl border border-emerald-200 bg-white p-5 text-xs shadow-2xl dark:border-emerald-500/30 dark:bg-slate-900"
+            className="erp-thin-scroll max-h-[88vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-emerald-200 bg-white p-5 text-xs shadow-2xl dark:border-emerald-500/30 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b pb-3 dark:border-white/10">

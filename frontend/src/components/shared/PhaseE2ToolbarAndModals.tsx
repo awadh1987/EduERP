@@ -310,6 +310,8 @@ export function NextPersistentTopbar({
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {!hideTenantSelectors && campuses.length > 0 && (
               <select
+                id="topbar-campus-select"
+                name="campus_id"
                 aria-label={isAr ? "تبديل الفرع" : "Switch Campus"}
                 value={selectedCampus}
                 onChange={(e) => {
@@ -329,6 +331,8 @@ export function NextPersistentTopbar({
 
             {!hideTenantSelectors && years.length > 0 && (
               <select
+                id="topbar-academic-year-select"
+                name="academic_year_id"
                 aria-label={isAr ? "السنة الدراسية" : "Academic Year"}
                 value={selectedYear}
                 onChange={(e) => {
@@ -449,13 +453,15 @@ export function NextPersistentTopbar({
       {forcePwdModalOpen && (
         <div
           dir={dir}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 px-4 pt-6 pb-6 backdrop-blur-xs"
           onClick={() => setForcePwdModalOpen(false)}
         >
           <form
             onSubmit={handleCompleteForcedPassword}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+            className="erp-thin-scroll max-h-[88vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 text-xs shadow-2xl dark:border-slate-700 dark:bg-slate-900"
           >
             <div className="flex items-center justify-between border-b pb-2.5 dark:border-slate-800">
               <h3 className="text-sm font-extrabold">{isAr ? "تعيين كلمة مرورك الجديدة" : "Set Your Personal Password"}</h3>
@@ -465,6 +471,8 @@ export function NextPersistentTopbar({
               <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700">{forcePwdErr}</div>
             )}
             <input
+              id="topbar-force-new-password"
+              name="new_password"
               required
               type="password"
               value={forceNewPwd}
@@ -473,6 +481,8 @@ export function NextPersistentTopbar({
               className="w-full rounded-lg border px-3 py-2 dark:border-white/15 dark:bg-slate-950"
             />
             <input
+              id="topbar-force-confirm-password"
+              name="confirm_password"
               required
               type="password"
               value={forceConfirmPwd}
@@ -495,7 +505,9 @@ export function NextPersistentTopbar({
       {paletteOpen && (
         <div
           dir={dir}
-          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/50 px-4 pt-20"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-start justify-center bg-slate-900/50 px-4 pt-20 pb-6 backdrop-blur-xs"
           onClick={() => setPaletteOpen(false)}
         >
           <div
@@ -504,6 +516,9 @@ export function NextPersistentTopbar({
           >
             <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <input
+                id="topbar-quick-search"
+                name="quick_search"
+                aria-label={isAr ? "بحث سريع" : "Quick Search"}
                 autoFocus
                 type="text"
                 value={searchQuery}
@@ -580,7 +595,9 @@ export function NextPersistentTopbar({
       {chatOpen && (
         <div
           dir={dir}
-          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex justify-end bg-slate-900/40 backdrop-blur-xs"
           onClick={() => setChatOpen(false)}
         >
           <div
@@ -647,6 +664,9 @@ export function NextPersistentTopbar({
             {activeThreadId && (
               <div className="flex gap-2 border-t p-3 dark:border-slate-800">
                 <input
+                  id="topbar-chat-message"
+                  name="chat_message"
+                  aria-label={isAr ? "اكتب رسالة" : "Write a message"}
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder={isAr ? "اكتب رسالة..." : "Write a message..."}

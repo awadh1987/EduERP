@@ -22,6 +22,7 @@ from app.core.security import (
     set_pg_audit_actor,
     verify_password,
 )
+from app.core.sector_rules import merge_effective_enabled_modules
 from app.core.tenancy import (
     TenantContext,
     encrypt_secret,
@@ -661,6 +662,7 @@ async def generate_self_recovery_code(
 # ------------------------------------------------------------------
 @users_router.get("/roles")
 async def list_tenant_roles(
+    include_disabled: bool = Query(default=False),
     tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_tenant_db),
@@ -671,6 +673,15 @@ async def list_tenant_roles(
         or has_permission(current_user.permissions, "roles.assign")
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing permission to view roles.")
+
+    overrides = tenant.workspace_policy_json if isinstance(tenant.workspace_policy_json, dict) else {}
+    effective_modules = merge_effective_enabled_modules(
+        tenant.institution_type,
+        tenant.institution_sector,
+        workspace_modules=tenant.enabled_modules if isinstance(tenant.enabled_modules, dict) else None,
+        super_admin_overrides=overrides,
+    )
+    transport_enabled = bool(effective_modules.get("transport", True))
 
     rows = (
         await db.execute(
@@ -694,7 +705,9 @@ async def list_tenant_roles(
                         WHEN 'ACADEMIC_COORDINATOR' THEN 7
                         WHEN 'TEACHER' THEN 8
                         WHEN 'LIBRARIAN_STORE' THEN 9
+                        WHEN 'LIBRARIAN' THEN 9
                         WHEN 'TRANSPORT_MANAGER' THEN 10
+                        WHEN 'TRANSPORT_SUPERVISOR' THEN 10
                         WHEN 'MINISTRY_AUDITOR' THEN 11
                         WHEN 'PARENT' THEN 12
                         WHEN 'STUDENT' THEN 13
@@ -708,17 +721,24 @@ async def list_tenant_roles(
 
     result = []
     for r in rows:
-        adapted = adapt_role_metadata(r["code"], r["name_en"], r["name_ar"], tenant.institution_type)
+        code = str(r["code"] or "").upper()
+        user_count = int(r["user_count"] or 0)
+        is_transport_role = code in {"TRANSPORT_MANAGER", "TRANSPORT_SUPERVISOR"}
+        module_enabled = transport_enabled if is_transport_role else True
+        if is_transport_role and not transport_enabled and user_count == 0 and not include_disabled:
+            continue
+        adapted = adapt_role_metadata(code, r["name_en"], r["name_ar"], tenant.institution_type)
         result.append(
             {
                 "id": r["id"],
-                "code": r["code"],
+                "code": code,
                 "name_en": adapted["name_en"],
                 "name_ar": adapted["name_ar"],
                 "description_en": adapted["description_en"],
                 "description_ar": adapted["description_ar"],
                 "is_system": bool(r["is_system"]),
-                "user_count": int(r["user_count"] or 0),
+                "user_count": user_count,
+                "module_enabled": module_enabled,
                 "permissions": sorted(list(r["permissions"] or [])),
             }
         )
