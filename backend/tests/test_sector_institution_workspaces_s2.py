@@ -409,6 +409,7 @@ class TestSectorInstitutionWorkspacesPhaseS2(unittest.TestCase):
                                 "0032_stackable_programs_and_verifiable_credentials",
                                 "0033_cefr_language_tests_and_team_seats",
                                 "0034_multi_sheet_annual_budget_and_capex_recovery",
+                                "0035_biometrics_attendance_deprivation_and_payroll_sync",
                             },
                         )
                         uni_admin = await self._seed_admin_user(udb, "SUPER_ADMIN")

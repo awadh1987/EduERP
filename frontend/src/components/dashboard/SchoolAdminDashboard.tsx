@@ -54,10 +54,10 @@ import {
 } from "@/components/shared/CrudPrimitives";
 import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
+import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
 import {
   LiveAcademicGradesPanel,
   LiveApprovalsPanel,
-  LiveAttendancePanel,
   LiveCampusLifeModulePanel,
   LiveCurriculaPanel,
   LiveHrPayrollPanel,
@@ -1389,7 +1389,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "students" && <LiveStudentsPanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "academic_grades" && <LiveAcademicGradesPanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "subjects_studio" && <SubjectsStudioPanel />}
-          {activeModule === "attendance" && <LiveAttendancePanel />}
+          {activeModule === "attendance" && <AdaptiveAttendanceAndBiometricsPanel campusId={activeCampusId} />}
           {activeModule === "nursery_care" && <NurseryCareLogPanel campusId={activeCampusId} />}
           {activeModule === "timetable" && <LiveTimetablePanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "gradebook" && (

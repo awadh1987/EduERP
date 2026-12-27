@@ -1348,8 +1348,64 @@ export function LiveCampusLifeModulePanel({
       />
 
       <div className="grid gap-4 md:grid-cols-2">
+        {terms.type === "COLLEGE_UNIVERSITY" && (
+          <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+            <div className="font-bold">
+              {isAr
+                ? `السكن الجامعي (${dataB.length})`
+                : `University Housing Allocations (${dataB.length})`}
+            </div>
+            {dataB.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد غرف مسكنة." : "No university housing allocated yet."}</p> : (
+              <ul className="mt-2 space-y-1">
+                {dataB.map((h) => (
+                  <li key={String(h.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                    <span>{String(h.building_name)} · {String(h.room_no)}/{String(h.bed_no)}</span>
+                    <button type="button" onClick={() => setDeleting({ url: `/api/v1/campus-life/hostel/allocations/${String(h.id)}`, label: `${String(h.building_name)} ${String(h.room_no)}` })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `ملفات الجودة والاعتماد (${dataC.length})` : `QA Accreditation Packs (${dataC.length})`}</div>
+          <div className="font-bold">
+            {terms.type === "COLLEGE_UNIVERSITY"
+              ? isAr
+                ? `المؤتمرات والفعاليات الأكاديمية (${events.length})`
+                : `Academic Conferences & Events (${events.length})`
+              : `${terms.eventsLabel} (${events.length})`}
+          </div>
+          {events.length === 0 ? (
+            <p className="mt-2 text-slate-400">{isAr ? "لا توجد فعاليات مجدولة." : "No campus events scheduled."}</p>
+          ) : (
+            <ul className="mt-2 space-y-1.5">
+              {events.map((ev) => (
+                <li key={String(ev.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                  <span>{String(isAr ? ev.title_ar : ev.title_en)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDeleting({ url: `/api/v1/campus-life/events/${String(ev.id)}`, label: String(isAr ? ev.title_ar : ev.title_en) })}
+                    className="text-rose-600 hover:underline"
+                  >
+                    {isAr ? "حذف" : "Delete"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+          <div className="font-bold">
+            {terms.type === "COLLEGE_UNIVERSITY"
+              ? isAr
+                ? `الجودة والاعتماد الأكاديمي (${dataC.length})`
+                : `Academic Quality & Accreditation (${dataC.length})`
+              : isAr
+                ? `ملفات الجودة والاعتماد (${dataC.length})`
+                : `QA Accreditation Packs (${dataC.length})`}
+          </div>
           {dataC.length === 0 ? (
             <p className="mt-2 text-slate-400">{isAr ? "لا توجد ملفات جودة." : "No QA evidence packs yet."}</p>
           ) : (
@@ -1383,56 +1439,32 @@ export function LiveCampusLifeModulePanel({
           )}
         </div>
 
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{`${terms.eventsLabel} (${events.length})`}</div>
-          {events.length === 0 ? (
-            <p className="mt-2 text-slate-400">{isAr ? "لا توجد فعاليات مجدولة." : "No campus events scheduled."}</p>
-          ) : (
-            <ul className="mt-2 space-y-1.5">
-              {events.map((ev) => (
-                <li key={String(ev.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
-                  <span>{String(isAr ? ev.title_ar : ev.title_en)}</span>
-                  <button
-                    type="button"
-                    onClick={() => setDeleting({ url: `/api/v1/campus-life/events/${String(ev.id)}`, label: String(isAr ? ev.title_ar : ev.title_en) })}
-                    className="text-rose-600 hover:underline"
-                  >
-                    {isAr ? "حذف" : "Delete"}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        {terms.type !== "COLLEGE_UNIVERSITY" && (
+          <>
+            <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+              <div className="font-bold">{`${terms.substitutionsLabel} (${dataA.length})`}</div>
+              {dataA.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد بدائل مسجلة." : "No substitute assignments yet."}</p> : (
+                <ul className="mt-2 space-y-1">{dataA.map((s) => <li key={String(s.id)} className="rounded border p-2 dark:border-white/10">{String(s.sub_date)} · P{String(s.period_no)} ({String(s.status)})</li>)}</ul>
+              )}
+            </div>
 
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{`${terms.substitutionsLabel} (${dataA.length})`}</div>
-          {dataA.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد بدائل مسجلة." : "No substitute assignments yet."}</p> : (
-            <ul className="mt-2 space-y-1">{dataA.map((s) => <li key={String(s.id)} className="rounded border p-2 dark:border-white/10">{String(s.sub_date)} · P{String(s.period_no)} ({String(s.status)})</li>)}</ul>
-          )}
-        </div>
-
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">
-            {isAr
-              ? terms.type === "COLLEGE_UNIVERSITY"
-                ? `السكن الجامعي (${dataB.length})`
-                : `السكن الطلابي (${dataB.length})`
-              : terms.type === "COLLEGE_UNIVERSITY"
-                ? `University Housing Allocations (${dataB.length})`
-                : `Hostel Allocations (${dataB.length})`}
-          </div>
-          {dataB.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد غرف مسكنة." : "No hostel beds allocated yet."}</p> : (
-            <ul className="mt-2 space-y-1">
-              {dataB.map((h) => (
-                <li key={String(h.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
-                  <span>{String(h.building_name)} · {String(h.room_no)}/{String(h.bed_no)}</span>
-                  <button type="button" onClick={() => setDeleting({ url: `/api/v1/campus-life/hostel/allocations/${String(h.id)}`, label: `${String(h.building_name)} ${String(h.room_no)}` })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+            <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+              <div className="font-bold">
+                {isAr ? `السكن الطلابي (${dataB.length})` : `Hostel Allocations (${dataB.length})`}
+              </div>
+              {dataB.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد غرف مسكنة." : "No hostel beds allocated yet."}</p> : (
+                <ul className="mt-2 space-y-1">
+                  {dataB.map((h) => (
+                    <li key={String(h.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                      <span>{String(h.building_name)} · {String(h.room_no)}/{String(h.bed_no)}</span>
+                      <button type="button" onClick={() => setDeleting({ url: `/api/v1/campus-life/hostel/allocations/${String(h.id)}`, label: `${String(h.building_name)} ${String(h.room_no)}` })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       <CrudModal open={qaModal} isAr={isAr} title={editingQa ? (isAr ? "تعديل ملف الجودة" : "Edit QA Pack") : isAr ? "إضافة ملف جودة" : "Add QA Pack"} onClose={() => setQaModal(false)} onSubmit={handleSaveQa} busy={busy} error={modalErr}>

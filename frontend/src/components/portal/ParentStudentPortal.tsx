@@ -76,6 +76,16 @@ interface PortalChild {
   attendance_rate: number;
   gpa_pct: number | null;
   recent_attendance: Array<{ date: string; status: string; note: string }>;
+  lecture_deprivation?: Array<{
+    course_code: string;
+    course_name_ar: string;
+    course_name_en: string;
+    total_sessions: number;
+    absent_sessions: number;
+    excused_sessions: number;
+    absence_percent: number;
+    deprivation_status: string;
+  }>;
   grades: Array<{
     exam_en: string;
     exam_ar: string;
@@ -1157,6 +1167,62 @@ export default function ParentStudentPortal() {
                           </table>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {Array.isArray(activeChild.lecture_deprivation) && activeChild.lecture_deprivation.length > 0 && (
+                    <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                      <h2 className="text-sm font-bold">
+                        {isAr ? "⚠️ نسب الغياب والإنذارات الأكاديمية والحرمان (DN)" : "⚠️ Course Absence % & Exam Deprivation (DN)"}
+                      </h2>
+                      <div className="mt-3 overflow-x-auto">
+                        <table className="w-full text-start text-xs">
+                          <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                            <tr>
+                              <th className="px-3 py-2">{isAr ? "المقرر" : "Course"}</th>
+                              <th className="px-3 py-2 text-center">{isAr ? "المحاضرات" : "Sessions"}</th>
+                              <th className="px-3 py-2 text-center">{isAr ? "الغياب" : "Absent"}</th>
+                              <th className="px-3 py-2 text-center">{isAr ? "النسبة %" : "Absence %"}</th>
+                              <th className="px-3 py-2">{isAr ? "الحالة" : "Status"}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y dark:divide-white/5">
+                            {activeChild.lecture_deprivation.map((d, idx) => (
+                              <tr key={`${d.course_code}-${idx}`}>
+                                <td className="px-3 py-2 font-semibold">
+                                  <span className="font-mono">{d.course_code}</span> — {isAr ? d.course_name_ar : d.course_name_en}
+                                </td>
+                                <td className="px-3 py-2 text-center font-mono">{d.total_sessions}</td>
+                                <td className="px-3 py-2 text-center font-mono font-bold text-rose-700">{d.absent_sessions}</td>
+                                <td className="px-3 py-2 text-center font-mono font-extrabold">{d.absence_percent}%</td>
+                                <td className="px-3 py-2">
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                      d.deprivation_status === "DEPRIVED_DN"
+                                        ? "bg-rose-100 text-rose-800"
+                                        : d.deprivation_status === "WARNING_15"
+                                          ? "bg-amber-100 text-amber-800"
+                                          : "bg-emerald-100 text-emerald-800"
+                                    }`}
+                                  >
+                                    {d.deprivation_status === "DEPRIVED_DN"
+                                      ? isAr
+                                        ? "محروم من الامتحان (DN)"
+                                        : "Deprived (DN)"
+                                      : d.deprivation_status === "WARNING_15"
+                                        ? isAr
+                                          ? "إنذار غياب (15%+)"
+                                          : "Warning (15%+)"
+                                        : isAr
+                                          ? "منتظم"
+                                          : "Good Standing"}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
 

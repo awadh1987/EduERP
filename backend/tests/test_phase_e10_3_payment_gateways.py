@@ -238,7 +238,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0034_multi_sheet_annual_budget_and_capex_recovery"])
+        self.assertEqual(tenant_heads, ["0035_biometrics_attendance_deprivation_and_payroll_sync"])
+        self.assertEqual(
+            tenant_revs["0035_biometrics_attendance_deprivation_and_payroll_sync"],
+            "0034_multi_sheet_annual_budget_and_capex_recovery",
+        )
         self.assertEqual(
             tenant_revs["0034_multi_sheet_annual_budget_and_capex_recovery"],
             "0033_cefr_language_tests_and_team_seats",

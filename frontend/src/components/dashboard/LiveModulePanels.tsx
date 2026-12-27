@@ -13,6 +13,7 @@ import {
   downloadBulkBinary,
   useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
+import { HrBiometricPayrollWorkbench } from "@/components/dashboard/HrBiometricPayrollWorkbench";
 import { ContextualMiniVault } from "@/components/dashboard/DocumentVaultPanel";
 import CurriculumStudioPanel from "@/components/dashboard/CurriculumStudioPanel";
 import SubjectsStudioPanel from "@/components/dashboard/SubjectsStudioPanel";
@@ -2066,7 +2067,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
   const isInstitute = terms.type === "TRAINING_INSTITUTE";
   const defaultDesigEn = isUniversity ? "Assistant Professor" : isInstitute ? "Trainer" : "Teacher";
   const defaultDesigAr = isUniversity ? "أستاذ مساعد" : isInstitute ? "مدرب" : "معلم";
-  const [subTab, setSubTab] = useState<"staff" | "leaves" | "payroll">("staff");
+  const [subTab, setSubTab] = useState<"staff" | "staff_matrix" | "biometric_payroll" | "leaves" | "payroll">("staff");
   const [staff, setStaff] = useState<Array<Record<string, unknown>>>([]);
   const [leaves, setLeaves] = useState<Array<Record<string, unknown>>>([]);
   const [runs, setRuns] = useState<Array<Record<string, unknown>>>([]);
@@ -2095,6 +2096,15 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
     basic_salary: 600,
     bank_iban: "",
     max_weekly_periods: 24,
+    biometric_enroll_id: "",
+    rfid_card_uid: "",
+    shift_start_time: "08:00",
+    shift_end_time: "14:00",
+    grace_minutes: 15,
+    working_days_per_month: 26,
+    hourly_overtime_rate: 0,
+    credit_hour_teaching_rate: 0,
+    academic_rank: "",
     is_active: true,
   });
 
@@ -2169,6 +2179,15 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       basic_salary: 600,
       bank_iban: "",
       max_weekly_periods: isUniversity ? 12 : 24,
+      biometric_enroll_id: "",
+      rfid_card_uid: "",
+      shift_start_time: "08:00",
+      shift_end_time: "14:00",
+      grace_minutes: 15,
+      working_days_per_month: 26,
+      hourly_overtime_rate: 0,
+      credit_hour_teaching_rate: 0,
+      academic_rank: isUniversity ? "ASST_PROFESSOR" : "TEACHER",
       is_active: true,
     });
     setStaffModal(true);
@@ -2190,6 +2209,15 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       basic_salary: Number(s.basic_salary) || 0,
       bank_iban: String(s.bank_iban || ""),
       max_weekly_periods: Number(s.max_weekly_periods) || 24,
+      biometric_enroll_id: String(s.biometric_enroll_id || ""),
+      rfid_card_uid: String(s.rfid_card_uid || ""),
+      shift_start_time: String(s.shift_start_time || "08:00").slice(0, 5),
+      shift_end_time: String(s.shift_end_time || "14:00").slice(0, 5),
+      grace_minutes: Number(s.grace_minutes ?? 15),
+      working_days_per_month: Number(s.working_days_per_month || 26),
+      hourly_overtime_rate: Number(s.hourly_overtime_rate || 0),
+      credit_hour_teaching_rate: Number(s.credit_hour_teaching_rate || 0),
+      academic_rank: String(s.academic_rank || ""),
       is_active: s.is_active !== false,
     });
     setStaffModal(true);
@@ -2214,6 +2242,15 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             basic_salary: Number(staffForm.basic_salary),
             bank_iban: staffForm.bank_iban.trim() || null,
             max_weekly_periods: Number(staffForm.max_weekly_periods),
+            biometric_enroll_id: staffForm.biometric_enroll_id.trim() || null,
+            rfid_card_uid: staffForm.rfid_card_uid.trim() || null,
+            shift_start_time: staffForm.shift_start_time || "08:00",
+            shift_end_time: staffForm.shift_end_time || "14:00",
+            grace_minutes: Number(staffForm.grace_minutes),
+            working_days_per_month: Number(staffForm.working_days_per_month),
+            hourly_overtime_rate: Number(staffForm.hourly_overtime_rate),
+            credit_hour_teaching_rate: Number(staffForm.credit_hour_teaching_rate),
+            academic_rank: staffForm.academic_rank || null,
             is_active: staffForm.is_active,
           }),
         });
@@ -2236,6 +2273,15 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             basic_salary: Number(staffForm.basic_salary),
             bank_iban: staffForm.bank_iban.trim() || undefined,
             max_weekly_periods: Number(staffForm.max_weekly_periods),
+            biometric_enroll_id: staffForm.biometric_enroll_id.trim() || undefined,
+            rfid_card_uid: staffForm.rfid_card_uid.trim() || undefined,
+            shift_start_time: staffForm.shift_start_time || "08:00",
+            shift_end_time: staffForm.shift_end_time || "14:00",
+            grace_minutes: Number(staffForm.grace_minutes),
+            working_days_per_month: Number(staffForm.working_days_per_month),
+            hourly_overtime_rate: Number(staffForm.hourly_overtime_rate),
+            credit_hour_teaching_rate: Number(staffForm.credit_hour_teaching_rate),
+            academic_rank: staffForm.academic_rank || undefined,
           }),
         });
         setNotice(isAr ? "تم إضافة الموظف وحفظه في قاعدة البيانات." : "Employee created and persisted.");
@@ -2272,7 +2318,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
     setError(null);
     try {
       await clientApiFetch(`/api/v1/hr/leaves/${id}/decision`, {
-        method: "POST",
+        method: "PATCH",
         locale,
         body: JSON.stringify({ decision }),
       });
@@ -2406,8 +2452,10 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
         {(
           [
             ["staff", `Employees (${staff.length})`, `الكادر الوظيفي (${staff.length})`],
+            ["staff_matrix", "Staff 30-Day Biometrics", "البصمة الشهرية للكادر"],
+            ["biometric_payroll", "Biometric Payroll & GL", "مسير الرواتب بالبصمة"],
             ["leaves", `Leaves (${leaves.length})`, `الإجازات (${leaves.length})`],
-            ["payroll", `Payroll Runs (${runs.length})`, `مسيرات الرواتب (${runs.length})`],
+            ["payroll", `Legacy Payroll Runs (${runs.length})`, `مسيرات الرواتب (${runs.length})`],
           ] as const
         ).map(([id, en, ar]) => (
           <button key={id} type="button" onClick={() => setSubTab(id)} className={`rounded-lg px-3.5 py-2 text-xs font-bold ${subTab === id ? "bg-indigo-600 text-white" : "border bg-white text-slate-700"}`}>
@@ -2603,6 +2651,9 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
           )}
         </>
       )}
+
+      {subTab === "staff_matrix" && <HrBiometricPayrollWorkbench mode="staff_matrix" campusId={campusId} />}
+      {subTab === "biometric_payroll" && <HrBiometricPayrollWorkbench mode="biometric_payroll" campusId={campusId} />}
 
       {subTab === "leaves" && (
         <>
@@ -2833,6 +2884,58 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             <span className="font-semibold text-slate-600">{isAr ? "رقم الحساب البنكي (IBAN)" : "Bank IBAN"}</span>
             <input dir="ltr" value={staffForm.bank_iban} onChange={(e) => setStaffForm({ ...staffForm, bank_iban: e.target.value })} placeholder="YE00..." className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
+          <div className="mt-1 border-t pt-2 sm:col-span-2">
+            <div className="mb-2 text-[11px] font-extrabold text-indigo-700">
+              {isAr ? "🔐 إعدادات جهاز البصمة والدوام والأجور الإضافية" : "🔐 Biometric Identity, Shift Rules & Overtime Rates"}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "رقم البصمة (Biometric Enroll ID)" : "Biometric Enroll ID"}</span>
+                <input dir="ltr" value={staffForm.biometric_enroll_id} onChange={(e) => setStaffForm({ ...staffForm, biometric_enroll_id: e.target.value })} placeholder="e.g. 2001" className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "بطاقة RFID (اختياري)" : "RFID Card UID"}</span>
+                <input dir="ltr" value={staffForm.rfid_card_uid} onChange={(e) => setStaffForm({ ...staffForm, rfid_card_uid: e.target.value })} placeholder="e.g. RF-8841" className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "بداية الدوام" : "Shift Start"}</span>
+                <input type="time" value={staffForm.shift_start_time} onChange={(e) => setStaffForm({ ...staffForm, shift_start_time: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "نهاية الدوام" : "Shift End"}</span>
+                <input type="time" value={staffForm.shift_end_time} onChange={(e) => setStaffForm({ ...staffForm, shift_end_time: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "دقائق السماح للتأخير" : "Grace Minutes"}</span>
+                <input type="number" min={0} max={180} value={staffForm.grace_minutes} onChange={(e) => setStaffForm({ ...staffForm, grace_minutes: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "أيام العمل بالشهر" : "Working Days / Month"}</span>
+                <input type="number" min={1} max={31} value={staffForm.working_days_per_month} onChange={(e) => setStaffForm({ ...staffForm, working_days_per_month: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "أجر ساعة العمل الإضافي" : "Hourly Overtime Rate"}</span>
+                <input type="number" min={0} step="0.01" value={staffForm.hourly_overtime_rate} onChange={(e) => setStaffForm({ ...staffForm, hourly_overtime_rate: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-600">{isAr ? "أجر الساعة التدريسية المعتمدة" : "Credit-Hour Teaching Rate"}</span>
+                <input type="number" min={0} step="0.01" value={staffForm.credit_hour_teaching_rate} onChange={(e) => setStaffForm({ ...staffForm, credit_hour_teaching_rate: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+              </label>
+              <label className="space-y-1 sm:col-span-2">
+                <span className="font-semibold text-slate-600">{isAr ? "الرتبة الأكاديمية / الفئة" : "Academic Rank / Category"}</span>
+                <select value={staffForm.academic_rank} onChange={(e) => setStaffForm({ ...staffForm, academic_rank: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+                  <option value="">{isAr ? "غير محدد" : "Unspecified"}</option>
+                  <option value="PROFESSOR">{isAr ? "أستاذ (PROFESSOR)" : "PROFESSOR"}</option>
+                  <option value="ASSOC_PROFESSOR">{isAr ? "أستاذ مشارك (ASSOC_PROFESSOR)" : "ASSOC_PROFESSOR"}</option>
+                  <option value="ASST_PROFESSOR">{isAr ? "أستاذ مساعد (ASST_PROFESSOR)" : "ASST_PROFESSOR"}</option>
+                  <option value="LECTURER">{isAr ? "محاضر (LECTURER)" : "LECTURER"}</option>
+                  <option value="TEACHING_ASSISTANT">{isAr ? "معيد (TEACHING_ASSISTANT)" : "TEACHING_ASSISTANT"}</option>
+                  <option value="TEACHER">{isAr ? "معلم (TEACHER)" : "TEACHER"}</option>
+                  <option value="ADMIN_STAFF">{isAr ? "كادر إداري (ADMIN_STAFF)" : "ADMIN_STAFF"}</option>
+                </select>
+              </label>
+            </div>
+          </div>
         </div>
         {editingStaff && (
           <label className="flex items-center gap-2 text-xs">

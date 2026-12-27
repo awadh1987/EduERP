@@ -24,6 +24,7 @@ from app.core.tenancy import (
     settings,
     validate_production_secrets,
 )
+from app.modules.academics.attendance_matrix_router import attendance_matrix_router
 from app.modules.academics.router import academics_router
 from app.modules.admin_cms.external_db_and_domains_router import external_db_router
 from app.modules.admin_cms.landing_motion_router import landing_motion_router
@@ -45,6 +46,7 @@ from app.modules.billing.router import (
     super_admin_billing_router,
     tenant_billing_router,
 )
+from app.modules.biometrics.router import biometrics_router
 from app.modules.branding.branding_router import branding_router, platform_branding_router
 from app.modules.campus_life.router import campus_life_router
 from app.modules.cefr.router import cefr_router
@@ -66,6 +68,7 @@ from app.modules.finance.router import finance_router
 from app.modules.finance.subledgers_router import subledgers_router
 from app.modules.finance.tuition_router import tuition_router
 from app.modules.higher_ed.router import higher_ed_router
+from app.modules.hr.biometric_payroll_router import biometric_payroll_router
 from app.modules.hr.router import hr_router
 from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
@@ -261,6 +264,7 @@ app.include_router(super_admin_backup_v1_router)
 app.include_router(auth_router)
 app.include_router(sis_router)
 app.include_router(academics_router)
+app.include_router(attendance_matrix_router)
 app.include_router(higher_ed_router)
 app.include_router(credentials_router)
 app.include_router(public_credentials_router)
@@ -269,6 +273,7 @@ app.include_router(teams_router)
 app.include_router(curricula_router)
 app.include_router(remote_exams_router)
 app.include_router(attendance_router)
+app.include_router(biometrics_router)
 app.include_router(lms_router)
 app.include_router(documents_router)
 app.include_router(bulk_documents_router)
@@ -285,6 +290,7 @@ app.include_router(tuition_router)
 app.include_router(cash_bank_router)
 app.include_router(core_accounting_router)
 app.include_router(hr_router)
+app.include_router(biometric_payroll_router)
 app.include_router(hr_payouts_router)
 app.include_router(library_router)
 app.include_router(campus_life_router)

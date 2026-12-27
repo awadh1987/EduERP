@@ -1387,6 +1387,7 @@ async def list_students_directory(
                 SELECT s.id::text AS id, s.admission_no, s.national_id,
                        s.full_name_en, s.full_name_ar, s.date_of_birth, s.gender,
                        s.status, s.qr_badge_token,
+                       s.biometric_enroll_id, s.rfid_card_uid,
                        se.campus_id::text AS campus_id, c.code AS campus_code,
                        c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
                        ay.code AS academic_year_code,
@@ -1785,6 +1786,8 @@ class StudentProfileUpdatePayload(BaseModel):
     blood_group: str | None = Field(default=None, max_length=10)
     emergency_contact_json: dict[str, Any] | None = None
     address: str | None = Field(default=None, max_length=500)
+    biometric_enroll_id: str | None = Field(default=None, max_length=64)
+    rfid_card_uid: str | None = Field(default=None, max_length=64)
 
 
 class StudentDocumentVerifyPayload(BaseModel):
@@ -1855,6 +1858,12 @@ async def update_student_360_profile(
     if payload.address is not None:
         updates.append("address = :address")
         params["address"] = payload.address.strip()
+    if payload.biometric_enroll_id is not None:
+        updates.append("biometric_enroll_id = :bio_id")
+        params["bio_id"] = payload.biometric_enroll_id.strip() or None
+    if payload.rfid_card_uid is not None:
+        updates.append("rfid_card_uid = :rfid_uid")
+        params["rfid_uid"] = payload.rfid_card_uid.strip() or None
 
     updated = (
         await db.execute(
@@ -1864,6 +1873,7 @@ async def update_student_360_profile(
                 SET {', '.join(updates)}
                 WHERE id = CAST(:sid AS uuid)
                 RETURNING id::text AS id, photo_url, nationality, blood_group,
+                          biometric_enroll_id, rfid_card_uid,
                           emergency_contact_json, address, updated_at
                 """
             ),
@@ -2247,6 +2257,8 @@ class DirectStudentPatchPayload(BaseModel):
     national_id: str | None = Field(default=None, max_length=60)
     blood_group: str | None = Field(default=None, max_length=10)
     address: str | None = Field(default=None, max_length=500)
+    biometric_enroll_id: str | None = Field(default=None, max_length=64)
+    rfid_card_uid: str | None = Field(default=None, max_length=64)
     status: Literal["ACTIVE", "GRADUATED", "TRANSFERRED", "WITHDRAWN", "SUSPENDED"] | None = None
 
 
@@ -2259,6 +2271,9 @@ async def update_student_direct(
 ) -> dict[str, Any]:
     await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
     data = payload.model_dump(exclude_none=True)
+    for k in ("biometric_enroll_id", "rfid_card_uid"):
+        if k in data and isinstance(data[k], str):
+            data[k] = data[k].strip() or None
     if not data:
         raise HTTPException(status_code=400, detail="No student fields supplied.")
     sets = [f"{k} = :{k}" for k in data] + ["updated_at = NOW()"]
@@ -2269,7 +2284,8 @@ async def update_student_direct(
                 UPDATE students SET {', '.join(sets)}
                 WHERE id = CAST(:sid AS uuid)
                 RETURNING id::text AS id, admission_no, full_name_en, full_name_ar,
-                          date_of_birth::text AS date_of_birth, gender, national_id, blood_group, status
+                          date_of_birth::text AS date_of_birth, gender, national_id, blood_group,
+                          biometric_enroll_id, rfid_card_uid, status
                 """
             ),
             {**data, "sid": str(student_id)},
@@ -2641,6 +2657,56 @@ async def get_portal_overview(
                     item["created_at"] = item["created_at"].isoformat()
                 nursery_care_logs.append(item)
 
+        lecture_deprivation: list[dict[str, Any]] = []
+        has_lec_tbl = (
+            await db.execute(text("SELECT to_regclass('public.course_lecture_attendance_records') IS NOT NULL"))
+        ).scalar_one()
+        if has_lec_tbl:
+            dep_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT
+                            COALESCE(sc.code, lc.code, 'COURSE') AS course_code,
+                            COALESCE(sc.name_ar, lc.title_ar, 'مقرر دراسي') AS course_name_ar,
+                            COALESCE(sc.name_en, lc.title_en, 'Course') AS course_name_en,
+                            COUNT(*)::int AS total_sessions,
+                            SUM(CASE WHEN r.status = 'ABSENT' THEN 1 ELSE 0 END)::int AS absent_sessions,
+                            SUM(CASE WHEN r.status = 'EXCUSED_MEDICAL' THEN 1 ELSE 0 END)::int AS excused_sessions,
+                            MIN(cs.first_warning_pct)::float AS first_warning_pct,
+                            MIN(cs.max_absence_deprivation_pct)::float AS max_absence_deprivation_pct
+                        FROM course_lecture_attendance_records r
+                        JOIN course_lecture_attendance_sessions cs ON cs.id = r.session_id
+                        LEFT JOIN subjects_courses sc ON sc.id = cs.subject_course_id
+                        LEFT JOIN lms_courses lc ON lc.id = cs.lms_course_id
+                        WHERE r.student_id = CAST(:sid AS uuid)
+                        GROUP BY cs.subject_course_id, cs.lms_course_id, sc.code, sc.name_ar, sc.name_en, lc.code, lc.title_ar, lc.title_en
+                        ORDER BY (SUM(CASE WHEN r.status = 'ABSENT' THEN 1 ELSE 0 END)::float / GREATEST(COUNT(*), 1)) DESC
+                        """
+                    ),
+                    {"sid": sid},
+                )
+            ).mappings().all()
+            for dr in dep_rows:
+                tot = int(dr["total_sessions"] or 0)
+                ab = int(dr["absent_sessions"] or 0)
+                pct = round((ab / tot) * 100.0, 2) if tot > 0 else 0.0
+                w1 = float(dr["first_warning_pct"] or 15.0)
+                dn_t = float(dr["max_absence_deprivation_pct"] or 25.0)
+                dep_st = "DEPRIVED_DN" if pct >= dn_t else ("WARNING_15" if pct >= w1 else "GOOD_STANDING")
+                lecture_deprivation.append(
+                    {
+                        "course_code": dr["course_code"],
+                        "course_name_ar": dr["course_name_ar"],
+                        "course_name_en": dr["course_name_en"],
+                        "total_sessions": tot,
+                        "absent_sessions": ab,
+                        "excused_sessions": int(dr["excused_sessions"] or 0),
+                        "absence_percent": pct,
+                        "deprivation_status": dep_st,
+                    }
+                )
+
         children.append(
             {
                 "id": sid,
@@ -2660,6 +2726,7 @@ async def get_portal_overview(
                 "attendance_rate": att_rate,
                 "gpa_pct": gpa_pct,
                 "recent_attendance": [dict(a) for a in att_rows],
+                "lecture_deprivation": lecture_deprivation,
                 "grades": [
                     {
                         "exam_en": g["exam_en"],

@@ -388,6 +388,7 @@ class TestCefrAndTeamsPhaseU4(unittest.IsolatedAsyncioTestCase):
                     {
                         "0033_cefr_language_tests_and_team_seats",
                         "0034_multi_sheet_annual_budget_and_capex_recovery",
+                        "0035_biometrics_attendance_deprivation_and_payroll_sync",
                     },
                 )
                 for tbl in (

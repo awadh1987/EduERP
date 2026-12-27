@@ -5,7 +5,7 @@ import calendar
 import json
 import os
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -72,6 +72,23 @@ class StaffProfileCreate(BaseModel):
     allowances_json: dict[str, Decimal] = Field(default_factory=dict)
     bank_iban: str | None = Field(default=None, max_length=64)
     hire_date: date | None = None
+    biometric_enroll_id: str | None = Field(default=None, max_length=64)
+    rfid_card_uid: str | None = Field(default=None, max_length=64)
+    shift_start_time: time | None = None
+    shift_end_time: time | None = None
+    grace_minutes: int | None = Field(default=None, ge=0, le=180)
+    working_days_per_month: int | None = Field(default=None, ge=1, le=31)
+    hourly_overtime_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    credit_hour_teaching_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    academic_rank: Literal[
+        "PROFESSOR",
+        "ASSOC_PROFESSOR",
+        "ASST_PROFESSOR",
+        "LECTURER",
+        "TEACHING_ASSISTANT",
+        "TEACHER",
+        "ADMIN_STAFF",
+    ] | None = None
 
 
 class StaffAttendanceEntry(BaseModel):
@@ -209,16 +226,24 @@ async def create_staff_profile(
                 INSERT INTO staff_profiles (
                     user_id, campus_id, employee_code, designation_en, designation_ar,
                     contract_type, civil_service_grade, basic_salary, allowances_json,
-                    bank_iban, hire_date, max_weekly_periods
+                    bank_iban, hire_date, max_weekly_periods,
+                    biometric_enroll_id, rfid_card_uid, shift_start_time, shift_end_time,
+                    grace_minutes, working_days_per_month, hourly_overtime_rate,
+                    credit_hour_teaching_rate, academic_rank
                 )
                 VALUES (
                     :user_id, :campus_id, :employee_code, :designation_en, :designation_ar,
                     :contract_type, :civil_service_grade, :basic_salary, CAST(:allowances AS jsonb),
-                    :bank_iban, :hire_date, :mwp
+                    :bank_iban, :hire_date, :mwp,
+                    :bio_id, :rfid_uid, COALESCE(:s_start, TIME '08:00'), COALESCE(:s_end, TIME '14:00'),
+                    COALESCE(:grace_m, 15), COALESCE(:wd_pm, 26), COALESCE(:ot_rate, 0.00),
+                    COALESCE(:ch_rate, 0.00), :ac_rank
                 )
                 RETURNING id, user_id, campus_id, employee_code, designation_en, designation_ar,
                           contract_type, civil_service_grade, basic_salary, allowances_json,
-                          hire_date, is_active
+                          hire_date, is_active, biometric_enroll_id, rfid_card_uid,
+                          shift_start_time, shift_end_time, grace_minutes, working_days_per_month,
+                          hourly_overtime_rate, credit_hour_teaching_rate, academic_rank
                 """
             ),
             {
@@ -234,6 +259,15 @@ async def create_staff_profile(
                 "bank_iban": payload.bank_iban,
                 "hire_date": eff_hire_date,
                 "mwp": payload.max_weekly_periods,
+                "bio_id": payload.biometric_enroll_id.strip() if payload.biometric_enroll_id and payload.biometric_enroll_id.strip() else None,
+                "rfid_uid": payload.rfid_card_uid.strip() if payload.rfid_card_uid and payload.rfid_card_uid.strip() else None,
+                "s_start": payload.shift_start_time,
+                "s_end": payload.shift_end_time,
+                "grace_m": payload.grace_minutes,
+                "wd_pm": payload.working_days_per_month,
+                "ot_rate": quantize_money(payload.hourly_overtime_rate) if payload.hourly_overtime_rate is not None else None,
+                "ch_rate": quantize_money(payload.credit_hour_teaching_rate) if payload.credit_hour_teaching_rate is not None else None,
+                "ac_rank": payload.academic_rank,
             },
         )
     ).mappings().one()
@@ -249,6 +283,15 @@ async def create_staff_profile(
         "civil_service_grade": row["civil_service_grade"],
         "basic_salary": float(row["basic_salary"]),
         "allowances_json": row["allowances_json"],
+        "biometric_enroll_id": row["biometric_enroll_id"],
+        "rfid_card_uid": row["rfid_card_uid"],
+        "shift_start_time": str(row["shift_start_time"])[:5] if row["shift_start_time"] else "08:00",
+        "shift_end_time": str(row["shift_end_time"])[:5] if row["shift_end_time"] else "14:00",
+        "grace_minutes": int(row["grace_minutes"] if row["grace_minutes"] is not None else 15),
+        "working_days_per_month": int(row["working_days_per_month"] or 26),
+        "hourly_overtime_rate": float(row["hourly_overtime_rate"] or 0),
+        "credit_hour_teaching_rate": float(row["credit_hour_teaching_rate"] or 0),
+        "academic_rank": row["academic_rank"],
         "institution_sector": tenant.institution_sector,
     }
 
@@ -284,7 +327,11 @@ async def list_staff_profiles(
                        u.full_name_en, u.full_name_ar, u.email, u.phone,
                        sp.designation_en, sp.designation_ar, sp.contract_type,
                        sp.civil_service_grade, sp.basic_salary, sp.allowances_json,
-                       sp.bank_iban, sp.max_weekly_periods, sp.hire_date, sp.is_active
+                       sp.bank_iban, sp.max_weekly_periods, sp.hire_date, sp.is_active,
+                       sp.biometric_enroll_id, sp.rfid_card_uid,
+                       sp.shift_start_time, sp.shift_end_time, sp.grace_minutes,
+                       sp.working_days_per_month, sp.hourly_overtime_rate,
+                       sp.credit_hour_teaching_rate, sp.academic_rank
                 FROM staff_profiles sp
                 JOIN users u ON u.id = sp.user_id
                 WHERE {' AND '.join(conditions)}
@@ -315,6 +362,15 @@ async def list_staff_profiles(
             "max_weekly_periods": int(r["max_weekly_periods"] or 24),
             "hire_date": str(r["hire_date"]),
             "is_active": bool(r["is_active"]),
+            "biometric_enroll_id": r["biometric_enroll_id"],
+            "rfid_card_uid": r["rfid_card_uid"],
+            "shift_start_time": str(r["shift_start_time"])[:5] if r["shift_start_time"] else "08:00",
+            "shift_end_time": str(r["shift_end_time"])[:5] if r["shift_end_time"] else "14:00",
+            "grace_minutes": int(r["grace_minutes"] if r["grace_minutes"] is not None else 15),
+            "working_days_per_month": int(r["working_days_per_month"] or 26),
+            "hourly_overtime_rate": float(r["hourly_overtime_rate"] or 0),
+            "credit_hour_teaching_rate": float(r["credit_hour_teaching_rate"] or 0),
+            "academic_rank": r["academic_rank"],
         }
         for r in rows
     ]
@@ -1537,6 +1593,23 @@ class StaffAmendPayload(BaseModel):
     bank_iban: str | None = Field(default=None, max_length=64)
     max_weekly_periods: int | None = Field(default=None, ge=1, le=60)
     is_active: bool | None = None
+    biometric_enroll_id: str | None = Field(default=None, max_length=64)
+    rfid_card_uid: str | None = Field(default=None, max_length=64)
+    shift_start_time: time | None = None
+    shift_end_time: time | None = None
+    grace_minutes: int | None = Field(default=None, ge=0, le=180)
+    working_days_per_month: int | None = Field(default=None, ge=1, le=31)
+    hourly_overtime_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    credit_hour_teaching_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    academic_rank: Literal[
+        "PROFESSOR",
+        "ASSOC_PROFESSOR",
+        "ASST_PROFESSOR",
+        "LECTURER",
+        "TEACHING_ASSISTANT",
+        "TEACHER",
+        "ADMIN_STAFF",
+    ] | None = None
 
 
 @hr_router.patch("/staff/{staff_id}")
@@ -1558,14 +1631,34 @@ async def amend_staff_contract_and_profile(
 
     sp_sets: list[str] = []
     sp_params: dict[str, Any] = {"sid": str(staff_id)}
-    for col in ("designation_en", "designation_ar", "contract_type", "civil_service_grade", "bank_iban", "max_weekly_periods", "is_active"):
+    for col in (
+        "designation_en",
+        "designation_ar",
+        "contract_type",
+        "civil_service_grade",
+        "bank_iban",
+        "max_weekly_periods",
+        "is_active",
+        "shift_start_time",
+        "shift_end_time",
+        "grace_minutes",
+        "working_days_per_month",
+        "academic_rank",
+    ):
         val = getattr(payload, col)
         if val is not None:
             sp_sets.append(f"{col} = :{col}")
             sp_params[col] = val.strip() if isinstance(val, str) else val
-    if payload.basic_salary is not None:
-        sp_sets.append("basic_salary = :basic_salary")
-        sp_params["basic_salary"] = quantize_money(payload.basic_salary)
+    for opt_str_col in ("biometric_enroll_id", "rfid_card_uid"):
+        val = getattr(payload, opt_str_col)
+        if val is not None:
+            sp_sets.append(f"{opt_str_col} = :{opt_str_col}")
+            sp_params[opt_str_col] = val.strip() or None
+    for money_col in ("basic_salary", "hourly_overtime_rate", "credit_hour_teaching_rate"):
+        val = getattr(payload, money_col)
+        if val is not None:
+            sp_sets.append(f"{money_col} = :{money_col}")
+            sp_params[money_col] = quantize_money(val)
 
     if sp_sets:
         await db.execute(text(f"UPDATE staff_profiles SET {', '.join(sp_sets)} WHERE id = CAST(:sid AS uuid)"), sp_params)
@@ -1592,6 +1685,13 @@ async def amend_staff_contract_and_profile(
                 SELECT sp.id::text AS id, sp.employee_code, sp.designation_en, sp.designation_ar,
                        sp.contract_type, sp.civil_service_grade, sp.basic_salary::float AS basic_salary,
                        sp.bank_iban, sp.max_weekly_periods, sp.is_active,
+                       sp.biometric_enroll_id, sp.rfid_card_uid,
+                       sp.shift_start_time::text AS shift_start_time,
+                       sp.shift_end_time::text AS shift_end_time,
+                       sp.grace_minutes, sp.working_days_per_month,
+                       sp.hourly_overtime_rate::float AS hourly_overtime_rate,
+                       sp.credit_hour_teaching_rate::float AS credit_hour_teaching_rate,
+                       sp.academic_rank,
                        u.full_name_en, u.full_name_ar, u.email, u.phone
                 FROM staff_profiles sp
                 LEFT JOIN users u ON u.id = sp.user_id

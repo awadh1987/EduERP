@@ -64,7 +64,7 @@ from app.modules.billing.service import (
 # Constants & Canonical Lists
 # ------------------------------------------------------------------
 DEFAULT_PLATFORM_BASE_DOMAIN: Final[str] = "edu-ye.online"
-LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0034_multi_sheet_annual_budget_and_capex_recovery"
+LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0035_biometrics_attendance_deprivation_and_payroll_sync"
 
 REGISTRATION_OTP_TTL_MINUTES: Final[int] = 15
 REGISTRATION_OTP_MAX_ATTEMPTS: Final[int] = 5

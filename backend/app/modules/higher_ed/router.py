@@ -9,6 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
@@ -25,6 +26,7 @@ from app.core.security import (
     resolve_campus_scope,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
+from app.modules.academics.attendance_matrix_router import build_deprivation_report
 from app.modules.documents.pdf_engine import render_branded_pdf
 from app.modules.higher_ed.service import (
     ALLOWED_HIGH_SCHOOL_STREAMS,
@@ -1579,6 +1581,14 @@ async def get_student_financial_clearance(
     clearance = await evaluate_student_financial_clearance(
         db, student_id=student["id"], default_currency=tenant.currency_code
     )
+    dep_courses: list[dict[str, Any]] = []
+    has_lec_tbl = (
+        await db.execute(text("SELECT to_regclass('public.course_lecture_attendance_records') IS NOT NULL"))
+    ).scalar_one()
+    if has_lec_tbl:
+        dep_rep = await build_deprivation_report(db, student_id=UUID(student["id"]))
+        dep_courses = [r for r in dep_rep["rows"] if r["deprivation_status"] == "DEPRIVED_DN"]
+
     return {
         **clearance,
         "academic_no": student["admission_no"],
@@ -1588,6 +1598,9 @@ async def get_student_financial_clearance(
         "faculty_name_en": student.get("faculty_name_en"),
         "specialization_name_ar": student.get("spec_name_ar") or student.get("program_name_ar"),
         "specialization_name_en": student.get("spec_name_en") or student.get("program_name_en"),
+        "deprived_dn_count": len(dep_courses),
+        "deprived_courses": dep_courses,
+        "exam_attendance_clearance_ok": len(dep_courses) == 0,
     }
 
 
@@ -1823,6 +1836,13 @@ async def download_exam_entry_permit_or_enrollment_proof_pdf(
     clearance = await evaluate_student_financial_clearance(
         db, student_id=student["id"], default_currency=tenant.currency_code
     )
+    dep_courses: list[dict[str, Any]] = []
+    has_lec_tbl = (
+        await db.execute(text("SELECT to_regclass('public.course_lecture_attendance_records') IS NOT NULL"))
+    ).scalar_one()
+    if has_lec_tbl:
+        dep_rep = await build_deprivation_report(db, student_id=UUID(student["id"]))
+        dep_courses = [r for r in dep_rep["rows"] if r["deprivation_status"] == "DEPRIVED_DN"]
 
     can_override = allow_financial_override and (
         has_permission(current_user.permissions, "higher_ed.student_affairs.decide")
@@ -1861,6 +1881,16 @@ async def download_exam_entry_permit_or_enrollment_proof_pdf(
         subtitle_ar = f"الفصل الدراسي: {semester_label} • العام الجامعي {ay_label}"
         subtitle_en = f"Semester: {semester_label} • Academic Year {ay_label}"
         doc_no = f"EXM-{student['admission_no']}-{datetime.now(timezone.utc).strftime('%Y%m')}"
+        dn_notice_html = ""
+        if dep_courses:
+            dn_list = ", ".join(
+                html.escape(f"{c['course_code']} ({c['absence_percent']}%)") for c in dep_courses
+            )
+            dn_notice_html = (
+                f"<div style='border:1px solid #991b1b;border-radius:8px;padding:10px;background:#fef2f2;margin-top:8px;color:#991b1b;font-size:11px;'>"
+                f"<strong>{'تنبيه حرمان غياب (DN) في المقررات التالية:' if eff_locale == 'ar' else 'Exam Deprivation (DN) Notice for Courses:'}</strong> {dn_list}"
+                f"</div>"
+            )
         body_html = (
             f"<div style='border:1px solid #0f766e;border-radius:10px;padding:14px;background:#f0fdfa;margin-top:10px;'>"
             f"<div style='font-weight:700;color:#0f766e;margin-bottom:6px;'>"
@@ -1873,7 +1903,7 @@ async def download_exam_entry_permit_or_enrollment_proof_pdf(
             f"<li>{'يجب إبراز هذه البطاقة والبطاقة الجامعية عند دخول قاعة الامتحان.' if eff_locale == 'ar' else 'Present this QR-verified permit and University ID at the exam hall.'}</li>"
             f"<li>{'الحضور قبل موعد الامتحان بـ 15 دقيقة على الأقل.' if eff_locale == 'ar' else 'Arrive at least 15 minutes prior to exam start time.'}</li>"
             f"<li>{'يُمنع إدخال الهواتف المحمولة أو الأجهزة الذكية داخل القاعة.' if eff_locale == 'ar' else 'Mobile phones and smart devices are strictly prohibited inside the exam hall.'}</li>"
-            f"</ul></div>"
+            f"</ul></div>{dn_notice_html}"
         )
     else:
         doc_type = "ENROLLMENT_PROOF"

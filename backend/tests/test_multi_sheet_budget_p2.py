@@ -331,7 +331,13 @@ class MultiSheetBudgetP2IntegrationTest(unittest.IsolatedAsyncioTestCase):
         try:
             async with uni_eng.begin() as conn:
                 ver = (await conn.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                self.assertEqual(ver, "0034_multi_sheet_annual_budget_and_capex_recovery")
+                self.assertIn(
+                    ver,
+                    {
+                        "0034_multi_sheet_annual_budget_and_capex_recovery",
+                        "0035_biometrics_attendance_deprivation_and_payroll_sync",
+                    },
+                )
                 for tbl in ("budget_lines", "founding_capex_recovery_items"):
                     cnt = int(
                         (
