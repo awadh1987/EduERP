@@ -27,7 +27,7 @@ logger = logging.getLogger("eduerp.edge_agent")
 
 EDGE_TENANT_DB_URL = os.getenv(
     "EDGE_TENANT_DB_URL",
-    "postgresql+asyncpg://erp_admin:changeme@localhost:5432/tenant_local_edge",
+    "postgresql+asyncpg://erp_admin@localhost:5432/tenant_local_edge",
 )
 CLOUD_SYNC_URL = os.getenv("CLOUD_SYNC_URL", "https://erpdomain.com/api/v1/sync/push")
 EDGE_TENANT_SLUG = os.getenv("EDGE_TENANT_SLUG", "sanaa-public-01")
@@ -61,6 +61,165 @@ def _write_last_pulled_seq(seq_no: int) -> None:
         ),
         encoding="utf-8",
     )
+
+
+async def _apply_cloud_delta_events(
+    session: AsyncSession,
+    server_events: list[dict[str, Any]],
+) -> int:
+    """Applies pulled Cloud/peer delta events idempotently to the local Edge PostgreSQL database."""
+    applied_count = 0
+    for ev in server_events:
+        event_id = str(ev.get("event_id") or "")
+        entity_table = str(ev.get("entity_table") or "")
+        entity_id = str(ev.get("entity_id") or "")
+        origin = str(ev.get("origin_node_id") or "CLOUD")
+        payload = ev.get("payload")
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        if not event_id or not entity_table or not isinstance(payload, dict):
+            continue
+
+        already = (
+            await session.execute(
+                text("SELECT 1 FROM processed_sync_events WHERE event_id = :eid LIMIT 1"),
+                {"eid": event_id},
+            )
+        ).scalar_one_or_none()
+        if already is not None:
+            continue
+
+        if entity_table == "payment_receipts":
+            inserted = (
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO payment_receipts (
+                            id, receipt_no, invoice_id, student_id, amount, payment_method,
+                            external_reference, verification_status,
+                            currency_code, fx_rate_used, base_currency_amount,
+                            idempotency_key, origin_node_id
+                        )
+                        VALUES (
+                            :id, :receipt_no, :invoice_id, :student_id, :amount, :payment_method,
+                            :external_reference, :verification_status,
+                            :currency_code, :fx_rate_used, :base_currency_amount,
+                            :idempotency_key, :origin_node_id
+                        )
+                        ON CONFLICT DO NOTHING
+                        RETURNING id
+                        """
+                    ),
+                    {
+                        "id": entity_id,
+                        "receipt_no": str(payload.get("receipt_no") or f"CLD-{entity_id[:8]}"),
+                        "invoice_id": str(payload["invoice_id"]),
+                        "student_id": str(payload["student_id"]),
+                        "amount": payload["amount"],
+                        "payment_method": str(payload.get("payment_method") or "ONLINE_GATEWAY"),
+                        "external_reference": payload.get("external_reference"),
+                        "verification_status": str(payload.get("verification_status") or "VERIFIED"),
+                        "currency_code": str(payload.get("currency_code") or "YER").upper(),
+                        "fx_rate_used": payload.get("fx_rate_used", 1.0),
+                        "base_currency_amount": payload.get("base_currency_amount", payload["amount"]),
+                        "idempotency_key": str(payload.get("idempotency_key") or event_id),
+                        "origin_node_id": origin,
+                    },
+                )
+            ).scalar_one_or_none()
+            if inserted is not None and str(payload.get("verification_status") or "VERIFIED") == "VERIFIED":
+                await session.execute(
+                    text(
+                        """
+                        UPDATE student_invoices
+                        SET paid_amount = LEAST(net_amount, paid_amount + :amt),
+                            status = CASE
+                                WHEN paid_amount + :amt >= net_amount THEN 'PAID'
+                                ELSE 'PARTIALLY_PAID'
+                            END,
+                            updated_at = NOW()
+                        WHERE id = :iid
+                        """
+                    ),
+                    {"amt": payload["amount"], "iid": str(payload["invoice_id"])},
+                )
+        elif entity_table == "inventory_transactions":
+            delta = int(payload.get("stock_delta", 0))
+            inserted = (
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO inventory_transactions (
+                            id, item_id, campus_id, tx_type, stock_delta, unit_price, notes
+                        )
+                        VALUES (:id, :item_id, :campus_id, :tx_type, :delta, :unit_price, :notes)
+                        ON CONFLICT (id) DO NOTHING
+                        RETURNING id
+                        """
+                    ),
+                    {
+                        "id": entity_id,
+                        "item_id": str(payload["item_id"]),
+                        "campus_id": str(payload["campus_id"]),
+                        "tx_type": str(payload["tx_type"]),
+                        "delta": delta,
+                        "unit_price": payload.get("unit_price", 0),
+                        "notes": payload.get("notes"),
+                    },
+                )
+            ).scalar_one_or_none()
+            if inserted is not None:
+                await session.execute(
+                    text(
+                        """
+                        UPDATE inventory_items
+                        SET quantity_on_hand = GREATEST(0, quantity_on_hand + :delta)
+                        WHERE id = :iid
+                        """
+                    ),
+                    {"delta": delta, "iid": str(payload["item_id"])},
+                )
+        elif entity_table == "student_attendance":
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO student_attendance (
+                        id, campus_id, student_id, section_id, attendance_date,
+                        status, capture_method, notes
+                    )
+                    VALUES (
+                        :id, :campus_id, :student_id, :section_id, :attendance_date,
+                        :status, :capture_method, :notes
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        status = EXCLUDED.status,
+                        notes = COALESCE(EXCLUDED.notes, student_attendance.notes)
+                    """
+                ),
+                {
+                    "id": entity_id,
+                    "campus_id": str(payload["campus_id"]),
+                    "student_id": str(payload["student_id"]),
+                    "section_id": str(payload["section_id"]),
+                    "attendance_date": str(payload["attendance_date"])[:10],
+                    "status": str(payload["status"]).upper(),
+                    "capture_method": str(payload.get("capture_method") or "MANUAL").upper(),
+                    "notes": payload.get("notes"),
+                },
+            )
+
+        await session.execute(
+            text(
+                """
+                INSERT INTO processed_sync_events (event_id, edge_node_id, entity_table)
+                VALUES (:eid, :origin, :tbl)
+                ON CONFLICT (event_id) DO NOTHING
+                """
+            ),
+            {"eid": event_id, "origin": origin, "tbl": entity_table},
+        )
+        applied_count += 1
+    return applied_count
 
 
 async def sync_once(session: AsyncSession, client: httpx.AsyncClient) -> dict[str, Any]:
@@ -142,6 +301,11 @@ async def sync_once(session: AsyncSession, client: httpx.AsyncClient) -> dict[st
             ),
             {"event_ids": acknowledged_ids},
         )
+
+    server_events = result.get("server_events", [])
+    applied_delta = await _apply_cloud_delta_events(session, server_events)
+
+    if acknowledged_ids or applied_delta > 0:
         await session.commit()
 
     new_pulled_seq = int(result.get("new_last_pulled_seq", last_pulled_seq))
@@ -149,19 +313,25 @@ async def sync_once(session: AsyncSession, client: httpx.AsyncClient) -> dict[st
         _write_last_pulled_seq(new_pulled_seq)
 
     logger.info(
-        "[EDGE SYNC] pushed=%d accepted=%d duplicates=%d conflicts=%d pulled_delta=%d watermark=%d",
+        "[EDGE SYNC] pushed=%d accepted=%d duplicates=%d conflicts=%d pulled_delta=%d applied_delta=%d watermark=%d",
         len(events_payload),
         len(result.get("accepted_event_ids", [])),
         len(result.get("duplicate_event_ids", [])),
         len(result.get("conflicts_resolved", [])),
-        len(result.get("server_events", [])),
+        len(server_events),
+        applied_delta,
         new_pulled_seq,
     )
     return result
 
 
 async def run_forever() -> None:
-    engine = create_async_engine(EDGE_TENANT_DB_URL, pool_pre_ping=True, pool_size=3)
+    engine = create_async_engine(
+        EDGE_TENANT_DB_URL,
+        pool_pre_ping=True,
+        pool_size=3,
+        connect_args={"statement_cache_size": 0, "prepared_statement_cache_size": 0},
+    )
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
 
     async with httpx.AsyncClient(follow_redirects=False) as client:

@@ -4,6 +4,12 @@ import React from "react";
 import Link from "next/link";
 import { sanitizePublicAssetUrl, type LandingSection, type SchoolLandingData } from "@/lib/api";
 import { useLocale, type SchoolBranding } from "@/lib/i18n";
+import { NextThemeSwitcher } from "@/components/shared/PhaseE73ThemeAndPrimitives";
+import PanoramicDeckLanding from "@/components/shared/PanoramicDeckLanding";
+import {
+  buildDefaultNextTenantDeck,
+  type NextLandingMotionConfig,
+} from "@/lib/phaseE91LandingMotionApi";
 
 export type { LandingSection };
 
@@ -11,6 +17,7 @@ export interface SchoolLandingProps {
   locale?: "ar" | "en";
   brand?: Pick<
     SchoolBranding,
+    | "slug"
     | "brand_name_en"
     | "brand_name_ar"
     | "logo_light_url"
@@ -21,12 +28,14 @@ export interface SchoolLandingProps {
     | "hide_platform_branding"
   >;
   page: SchoolLandingData;
+  motionConfig?: NextLandingMotionConfig;
 }
 
 export default function SchoolLandingPage({
   locale: propLocale,
   brand: propBrand,
   page,
+  motionConfig,
 }: SchoolLandingProps) {
   const ctx = useLocale();
   const locale = propLocale ?? ctx.locale;
@@ -35,17 +44,21 @@ export default function SchoolLandingPage({
   const dir = isAr ? "rtl" : "ltr";
 
   const schoolName = isAr ? brand.brand_name_ar : brand.brand_name_en;
-  const heroTitle = isAr ? page.hero_title_ar : page.hero_title_en;
-  const heroSubtitle = isAr ? page.hero_subtitle_ar : page.hero_subtitle_en;
   const aboutText = isAr ? page.about_ar : page.about_en;
   const addressText = isAr
     ? page.contact_json?.address_ar
     : page.contact_json?.address_en;
-  const safeBannerUrl = sanitizePublicAssetUrl(brand.login_banner_url);
   const safeLogoUrl = sanitizePublicAssetUrl(brand.logo_light_url);
+  const resolvedMotionConfig =
+    motionConfig ??
+    buildDefaultNextTenantDeck(
+      brand.slug || "future-academy-ye",
+      brand.brand_name_en,
+      brand.brand_name_ar,
+    );
 
   return (
-    <div dir={dir} className="min-h-screen bg-white text-slate-900">
+    <div dir={dir} data-landing-scope="tenant" className="min-h-screen bg-white text-slate-900">
       {/* Top Navigation — 3-zone contract */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
@@ -92,62 +105,30 @@ export default function SchoolLandingPage({
             </button>
           </nav>
 
-          <Link
-            href="/login"
-            style={{ backgroundColor: "var(--brand-primary)" }}
-            className="shrink-0 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90"
-          >
-            {isAr ? "بوابة الدخول" : "Portal Login"}
-          </Link>
-        </div>
-      </header>
-
-      {/* Hero Section */}
-      <section
-        style={{
-          background: safeBannerUrl
-            ? `linear-gradient(rgba(15, 23, 42, 0.72), rgba(15, 23, 42, 0.72)), url(${safeBannerUrl}) center/cover`
-            : "linear-gradient(135deg, var(--brand-primary), var(--brand-secondary))",
-        }}
-        className="px-6 py-24 text-white"
-      >
-        <div className="mx-auto max-w-4xl text-center">
-          {page.admissions_open && (
-            <p className="mb-3 text-xs font-semibold tracking-wide text-white/90">
-              {isAr
-                ? "باب القبول والتسجيل مفتوح للعام الدراسي الجديد"
-                : "Admissions Open for the New Academic Year"}
-            </p>
-          )}
-          <h1 className="mx-auto max-w-3xl text-balance text-3xl font-extrabold tracking-tight sm:text-5xl">
-            {heroTitle}
-          </h1>
-          {heroSubtitle && (
-            <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-slate-100 sm:text-lg">
-              {heroSubtitle}
-            </p>
-          )}
-          <div className="mt-8 flex flex-wrap justify-center gap-4">
-            {page.admissions_open && (
-              <Link
-                href="/apply"
-                style={{ backgroundColor: "var(--brand-accent)" }}
-                className="rounded-lg px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:opacity-95 whitespace-nowrap"
-              >
-                {isAr ? "قدّم طلب التحاق الآن" : "Apply Now"}
-              </Link>
-            )}
+          <div className="flex items-center gap-2 shrink-0">
+            <NextThemeSwitcher compact />
             <Link
               href="/login"
-              className="rounded-lg border border-white/40 bg-white/10 px-6 py-3 text-sm font-semibold text-white backdrop-blur transition hover:bg-white/20 whitespace-nowrap"
+              style={{ backgroundColor: "var(--brand-primary)" }}
+              className="shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90"
             >
-              {isAr
-                ? "دخول أولياء الأمور والطلاب والمعلمين"
-                : "Parent, Student & Staff Login"}
+              {isAr ? "بوابة الدخول" : "Portal Login"}
             </Link>
           </div>
         </div>
-      </section>
+      </header>
+
+      {/* Phase E9.2 Panoramic PowerPoint-Style Hero Deck */}
+      <PanoramicDeckLanding
+        config={resolvedMotionConfig}
+        locale={locale}
+        scope="tenant"
+        secondaryCta={{
+          labelEn: "Parent, Student & Staff Login",
+          labelAr: "دخول أولياء الأمور والطلاب والمعلمين",
+          href: "/login",
+        }}
+      />
 
       {/* About Section */}
       {aboutText && (
@@ -248,7 +229,9 @@ export default function SchoolLandingPage({
             </div>
             {!brand.hide_platform_branding && (
               <div className="mt-1 text-xs text-white/65">
-                Powered by EduERP Multi-Tenant Cloud
+                {isAr
+                  ? "مدعوم من سحابة التعليم المدرسي"
+                  : "Powered by School Education Cloud"}
               </div>
             )}
           </div>

@@ -35,8 +35,8 @@ test('getLocaleDirection maps ar -> rtl and en -> ltr and buildThemeCssVars sani
   assert.equal(vars['--brand-accent'], '#D97706');
 });
 
-test('ADMIN_DASHBOARD_MODULES exposes all 17 required School Admin & Staff modules', () => {
-  assert.equal(ADMIN_DASHBOARD_MODULES.length, 17);
+test('ADMIN_DASHBOARD_MODULES exposes all 27 required School Admin & Staff modules including Phase E8.3 Approvals', () => {
+  assert.equal(ADMIN_DASHBOARD_MODULES.length, 27);
   const keys = new Set(ADMIN_DASHBOARD_MODULES.map((m) => m.key));
   for (const required of [
     'admissions',
@@ -45,12 +45,22 @@ test('ADMIN_DASHBOARD_MODULES exposes all 17 required School Admin & Staff modul
     'attendance',
     'timetable',
     'gradebook',
+    'curricula',
+    'remote_exams',
+    'online_learning',
+    'lms_insights',
     'finance',
+    'approvals',
+    'approval_workflows',
     'budget_vs_actual',
     'shareholders_equity',
     'hr_payroll',
     'transport',
     'library_inventory',
+    'health_counseling',
+    'canteen_wallet',
+    'campus_life_hub',
+    'ai_copilot',
     'branding',
     'cms',
     'media',
@@ -143,7 +153,8 @@ test('Next.js App Router frontend files implement RTL/LTR, CSS vars, public rout
 
   const portalTsx = readFrontendFile('src/components/portal/ParentStudentPortal.tsx');
   assert.match(portalTsx, /report-card/);
-  assert.match(portalTsx, /BANK_TRANSFER/);
+  assert.match(portalTsx, /\/api\/v1\/finance\/portal\/bank-transfer/);
+  assert.match(portalTsx, /Idempotency-Key/);
   assert.match(portalTsx, /\/proof/);
 
   const superAdminPage = readFrontendFile('src/app/super-admin/page.tsx');

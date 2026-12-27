@@ -1,23 +1,62 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import CommsWebhooksPanel from "./CommsWebhooksPanel";
+import MediaPipelinePanel from "./MediaPipelinePanel";
+import OnlineLearningDashboardPanel from "./OnlineLearningDashboardPanel";
+import {
+  NextBulkImportExportModal,
+  NextPersistentTopbar,
+} from "@/components/shared/PhaseE2ToolbarAndModals";
+import {
+  NextCurriculaStudioPanel,
+  NextRemoteExamsProctorConsole,
+} from "@/components/shared/PhaseE3CurriculaAndExams";
+import { NextPhaseE4ModulePanel } from "@/components/shared/PhaseE4RegistrationLibraryCampus";
+import {
+  NextStaff360Panel,
+  NextStudent360Panel,
+} from "@/components/shared/PhaseE72DossiersPanels";
+import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
+import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMotionStudio";
+import {
+  NextApprovalsInboxPanel,
+  NextWorkflowThresholdStudioPanel,
+} from "@/components/shared/PhaseE83ApprovalsWorkspace";
+import {
+  createSeedNextDelegations,
+  createSeedNextInstances,
+  createSeedNextWorkflows,
+  type NextApprovalDelegation,
+  type NextApprovalInstance,
+  type NextApprovalWorkflow,
+} from "@/lib/phaseE83ApprovalsApi";
 
 export type AdminModuleKey =
+  | "approvals"
+  | "approval_workflows"
   | "admissions"
   | "students"
   | "academic_grades"
   | "attendance"
   | "timetable"
   | "gradebook"
+  | "curricula"
+  | "remote_exams"
+  | "online_learning"
+  | "lms_insights"
   | "finance"
   | "budget_vs_actual"
   | "shareholders_equity"
   | "hr_payroll"
   | "transport"
   | "library_inventory"
+  | "health_counseling"
+  | "canteen_wallet"
+  | "campus_life_hub"
   | "branding"
   | "cms"
   | "media"
@@ -36,12 +75,21 @@ const MODULE_NAV: Array<{
   { key: "attendance", labelEn: "Attendance", labelAr: "الحضور والغياب", group: "academic" },
   { key: "timetable", labelEn: "Timetable", labelAr: "الجدول الدراسي", group: "academic" },
   { key: "gradebook", labelEn: "Gradebook", labelAr: "سجل الدرجات", group: "academic" },
+  { key: "curricula", labelEn: "Curricula Studio", labelAr: "استوديو المناهج العلمية", group: "academic" },
+  { key: "remote_exams", labelEn: "Remote Exams & Proctoring", labelAr: "الاختبارات عن بُعد والمراقبة", group: "academic" },
+  { key: "online_learning", labelEn: "Online Learning", labelAr: "التعليم الإلكتروني", group: "academic" },
+  { key: "lms_insights", labelEn: "LMS Insights", labelAr: "تحليلات التعلم الإلكتروني", group: "academic" },
+  { key: "approvals", labelEn: "Approvals", labelAr: "الاعتمادات التنفيذية", group: "finance_ops" },
+  { key: "approval_workflows", labelEn: "Approval Workflows", labelAr: "مسارات الاعتماد والحدود", group: "finance_ops" },
   { key: "finance", labelEn: "Finance & Receipts", labelAr: "المالية والإيصالات", group: "finance_ops" },
   { key: "budget_vs_actual", labelEn: "Budget vs. Actual", labelAr: "الميزانية مقابل الفعلي", group: "finance_ops" },
   { key: "shareholders_equity", labelEn: "Shareholders & Equity", labelAr: "الشركاء وحقوق الملكية", group: "finance_ops" },
   { key: "hr_payroll", labelEn: "HR & Payroll", labelAr: "الموارد والرواتب", group: "finance_ops" },
   { key: "transport", labelEn: "Transport", labelAr: "النقل المدرسي", group: "finance_ops" },
-  { key: "library_inventory", labelEn: "Library & Store", labelAr: "المكتبة والمخزن", group: "finance_ops" },
+  { key: "library_inventory", labelEn: "Multi-Scope Libraries", labelAr: "المكتبات متعددة النطاق", group: "finance_ops" },
+  { key: "health_counseling", labelEn: "Health & Counseling", labelAr: "العيادة والإرشاد", group: "finance_ops" },
+  { key: "canteen_wallet", labelEn: "Wallet & Canteen POS", labelAr: "المحفظة والمقصف", group: "finance_ops" },
+  { key: "campus_life_hub", labelEn: "Substitutions, Hostel & QA", labelAr: "الاحتياط والسكن والفعاليات والجودة", group: "finance_ops" },
   { key: "branding", labelEn: "White-Label Branding", labelAr: "الهوية والألوان", group: "platform" },
   { key: "cms", labelEn: "Landing Page CMS", labelAr: "إدارة الموقع", group: "platform" },
   { key: "media", labelEn: "Media Manager", labelAr: "مدير الوسائط", group: "platform" },
@@ -115,6 +163,27 @@ export default function SchoolAdminDashboard() {
   const { locale, dir, isAr, brand, toggleLocale, updateBrandTheme, updateBrandMeta } = useLocale();
   const [activeModule, setActiveModule] = useState<AdminModuleKey>("finance");
   const [notice, setNotice] = useState<string | null>(null);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [enabledModules, setEnabledModules] = useState<Record<string, boolean>>({
+    library_inventory: true,
+    health_counseling: true,
+    canteen_wallet: true,
+    campus_life_hub: true,
+  });
+
+  // Phase E8.3: Executive Approvals, Workflows & Delegations
+  const [approvalWorkflows, setApprovalWorkflows] = useState<NextApprovalWorkflow[]>(() =>
+    createSeedNextWorkflows(),
+  );
+  const [approvalInstances, setApprovalInstances] = useState<NextApprovalInstance[]>(() =>
+    createSeedNextInstances(brand.slug || "alnoor-academy"),
+  );
+  const [approvalDelegations, setApprovalDelegations] = useState<NextApprovalDelegation[]>(() =>
+    createSeedNextDelegations(),
+  );
+  const pendingApprovalsCount = approvalInstances.filter(
+    (i) => !i.isMine && (i.status === "IN_PROGRESS" || i.status === "CHANGES_REQUESTED"),
+  ).length;
 
   // Admissions state
   const [applications, setApplications] = useState([
@@ -169,9 +238,12 @@ export default function SchoolAdminDashboard() {
     { id: "b-2", fileName: "alnoor-academy_2026-12-23_0200.dump.enc", sizeMb: 47.9, createdAt: "2026-12-23 02:00 UTC" },
   ]);
 
-  // Phase 8: Budget vs. Actual controls
+  // Phase 8: Budget vs. Actual & Equity live state (with seed fallback)
   const [budgetPeriod, setBudgetPeriod] = useState<"ANNUAL" | "H1" | "H2">("ANNUAL");
   const [displayCurrency, setDisplayCurrency] = useState<"YER" | "USD">("YER");
+  const [fxRate, setFxRate] = useState<number>(LOCKED_FX_RATE);
+  const [bvaLines, setBvaLines] = useState(BUDGET_VS_ACTUAL_LINES);
+  const [shareholders, setShareholders] = useState(SHAREHOLDERS_SEED);
 
   // Phase 8: Custodian Clearing (GL 1150) interactive state
   const [custodians, setCustodians] = useState([
@@ -203,21 +275,144 @@ export default function SchoolAdminDashboard() {
   const [stageFilter, setStageFilter] = useState<"ALL" | "PRE_K" | "PRIMARY" | "PREP" | "SECONDARY" | "COLLEGE" | "POSTGRAD">("ALL");
   const [genderFilter, setGenderFilter] = useState<"ALL" | "MALE" | "FEMALE" | "MIXED">("ALL");
 
+  useEffect(() => {
+    let cancelled = false;
+    if (activeModule === "budget_vs_actual") {
+      clientApiFetch<{
+        locked_fx_rate?: number;
+        lines?: Array<{
+          gl_code: string;
+          category?: string;
+          cost_class: "REVENUE" | "OPEX" | "CAPEX";
+          h1?: { planned_yer?: number; actual_yer?: number };
+          h2?: { planned_yer?: number; actual_yer?: number };
+        }>;
+      }>("/api/v1/finance/reports/budget-vs-actual", { method: "GET", locale })
+        .then((res) => {
+          if (cancelled || !res) return;
+          if (typeof res.locked_fx_rate === "number" && res.locked_fx_rate > 0) {
+            setFxRate(res.locked_fx_rate);
+          }
+          if (Array.isArray(res.lines) && res.lines.length > 0) {
+            setBvaLines(
+              res.lines.map((row) => ({
+                glCode: row.gl_code,
+                labelEn: row.category || row.gl_code,
+                labelAr: row.category || row.gl_code,
+                costClass: row.cost_class,
+                h1Planned: Number(row.h1?.planned_yer ?? 0),
+                h1Actual: Number(row.h1?.actual_yer ?? 0),
+                h2Planned: Number(row.h2?.planned_yer ?? 0),
+                h2Actual: Number(row.h2?.actual_yer ?? 0),
+              })),
+            );
+          }
+        })
+        .catch(() => {
+          // Retain seeded executive preview data when backend is offline
+        });
+    } else if (activeModule === "shareholders_equity") {
+      clientApiFetch<{
+        fx_rate_used?: number;
+        shareholders?: Array<{
+          partner_code: string;
+          partner_name_en: string;
+          partner_name_ar?: string;
+          role_type: string;
+          share_units?: number;
+          capital_amount: number;
+          ownership_pct: number;
+          gl_account_code?: string;
+          status?: string;
+        }>;
+        custodian_clearing?: Array<{
+          id: string;
+          entry_code?: string;
+          partner_code: string;
+          partner_name_en?: string;
+          partner_name_ar?: string;
+          holding_amount: number;
+          settled_amount: number;
+          status: string;
+          gl_account_code?: string;
+        }>;
+      }>("/api/v1/finance/equity", { method: "GET", locale })
+        .then((res) => {
+          if (cancelled || !res) return;
+          if (typeof res.fx_rate_used === "number" && res.fx_rate_used > 0) {
+            setFxRate(res.fx_rate_used);
+          }
+          if (Array.isArray(res.shareholders) && res.shareholders.length > 0) {
+            setShareholders(
+              res.shareholders.map((p) => ({
+                partnerCode: p.partner_code,
+                nameEn: p.partner_name_en,
+                nameAr: p.partner_name_ar || p.partner_name_en,
+                roleType: p.role_type,
+                shares: Number(p.share_units ?? 0),
+                capitalYer: Number(p.capital_amount ?? 0),
+                pct: Number(p.ownership_pct ?? 0),
+                glCode: p.gl_account_code || "3100",
+                status: p.status || "ACTIVE",
+              })),
+            );
+          }
+          if (Array.isArray(res.custodian_clearing) && res.custodian_clearing.length > 0) {
+            setCustodians(
+              res.custodian_clearing.map((c) => ({
+                id: c.id,
+                entryCode: c.entry_code || c.id,
+                partnerCode: c.partner_code,
+                nameEn: c.partner_name_en || c.partner_code,
+                nameAr: c.partner_name_ar || c.partner_name_en || c.partner_code,
+                holdingYer: Number(c.holding_amount ?? 0),
+                settledYer: Number(c.settled_amount ?? 0),
+                status: c.status === "SETTLED" ? ("SETTLED" as const) : ("OPEN" as const),
+                glCode: c.gl_account_code || "1150",
+              })),
+            );
+          }
+        })
+        .catch(() => {
+          // Retain seeded equity data when backend is offline
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeModule, locale]);
+
   const formatMoney = (yerAmount: number) => {
     if (displayCurrency === "USD") {
-      return `$${(yerAmount / LOCKED_FX_RATE).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      return `$${(yerAmount / fxRate).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     }
     return `${yerAmount.toLocaleString("en-US")} YER`;
   };
 
-  function handleSettleCustodian(id: string) {
+  async function handleSettleCustodian(id: string) {
+    const target = custodians.find((c) => c.id === id);
+    const openAmount = target ? Math.max(0, target.holdingYer - target.settledYer) : 0;
+    if (openAmount <= 0) return;
+
     setCustodians((prev) =>
       prev.map((c) => (c.id === id ? { ...c, settledYer: c.holdingYer, status: "SETTLED" } : c)),
     );
+    try {
+      await clientApiFetch(`/api/v1/finance/custodian-clearing/${id}/settle`, {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          amount: openAmount,
+          payment_method: "BANK_TRANSFER",
+        }),
+      });
+    } catch {
+      // Optimistic local confirmation when previewing without live backend
+    }
     setNotice(
       isAr
-        ? "تم تسوية عهدة المحصل وترحيل الرصيد من GL 1150 إلى الصندوق/البنك GL 1101."
-        : "Custodian balance remitted from GL 1150 to Cash & Bank GL 1101.",
+        ? "تم تسوية عهدة المحصل وترحيل الرصيد من GL 1150 إلى الصندوق/البنك GL 1102."
+        : "Custodian balance remitted from GL 1150 to Bank Account GL 1102.",
     );
   }
 
@@ -234,6 +429,7 @@ export default function SchoolAdminDashboard() {
   }
 
   async function handleVerifyReceipt(id: string, decision: "VERIFIED" | "REJECTED") {
+    const apiDecision = decision === "VERIFIED" ? "APPROVE" : "REJECT";
     setBankReceipts((prev) =>
       prev.map((r) => (r.id === id ? { ...r, status: decision } : r)),
     );
@@ -241,7 +437,7 @@ export default function SchoolAdminDashboard() {
       await clientApiFetch(`/api/v1/finance/receipts/${id}/verify`, {
         method: "PATCH",
         locale,
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision: apiDecision }),
       });
     } catch {
       // Optimistic update
@@ -368,7 +564,7 @@ export default function SchoolAdminDashboard() {
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-          {MODULE_NAV.map((item) => {
+          {MODULE_NAV.filter((item) => enabledModules[item.key] !== false).map((item) => {
             const isActive = activeModule === item.key;
             return (
               <button
@@ -384,6 +580,11 @@ export default function SchoolAdminDashboard() {
                 }`}
               >
                 <span className="truncate">{isAr ? item.labelAr : item.labelEn}</span>
+                {item.key === "approvals" && pendingApprovalsCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-600 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                    {pendingApprovalsCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -403,33 +604,89 @@ export default function SchoolAdminDashboard() {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6">
-          <div className="flex min-w-0 items-center gap-2 text-sm">
-            <span className="text-slate-500 whitespace-nowrap">
-              {isAr ? "لوحة الإدارة" : "Admin Dashboard"}
-            </span>
-            <span className="text-slate-300">/</span>
-            <h1 className="truncate font-semibold text-slate-900">
-              {isAr ? activeNav.labelAr : activeNav.labelEn}
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
+        <NextPersistentTopbar
+          titleAr={activeNav.labelAr}
+          titleEn={activeNav.labelEn}
+          subtitleAr="لوحة الإدارة المدرسية"
+          subtitleEn="School Admin Dashboard"
+          aiEnabled={enabledModules.ai_copilot !== false}
+          pendingApprovalsCount={pendingApprovalsCount}
+          onOpenApprovals={() => setActiveModule("approvals")}
+          onOpenBulkImport={() => setBulkImportOpen(true)}
+          extraCommands={[
+            {
+              id: "cmd-approvals-inbox",
+              labelEn: "Executive Approvals Inbox (Pending Queue & Diffs)",
+              labelAr: "صندوق الاعتمادات التنفيذية الموحد",
+              onSelect: () => setActiveModule("approvals"),
+            },
+            {
+              id: "cmd-approvals-studio",
+              labelEn: "Governance -> Approval Workflows & Threshold Studio",
+              labelAr: "الحوكمة ← استوديو مسارات الاعتماد والحدود",
+              onSelect: () => setActiveModule("approval_workflows"),
+            },
+            {
+              id: "cmd-curricula",
+              labelEn: "Curricula Studio (Ministry / Principal / Teacher Panels)",
+              labelAr: "استوديو المناهج العلمية (لوحات التحكم)",
+              onSelect: () => setActiveModule("curricula"),
+            },
+            {
+              id: "cmd-remote-exams",
+              labelEn: "Remote Exams & Live Proctor Console (35 Grades)",
+              labelAr: "الاختبارات عن بُعد والمراقبة الحية (35 صفاً)",
+              onSelect: () => setActiveModule("remote_exams"),
+            },
+            {
+              id: "cmd-library-e4",
+              labelEn: "Multi-Scope Libraries & Digital E-Library (GL 1200/4150)",
+              labelAr: "المكتبات متعددة النطاق والمكتبة الرقمية",
+              onSelect: () => setActiveModule("library_inventory"),
+            },
+            {
+              id: "cmd-health-e4",
+              labelEn: "Health Clinic & Strict ABAC Counseling",
+              labelAr: "العيادة المدرسية والإرشاد السري (ABAC)",
+              onSelect: () => setActiveModule("health_counseling"),
+            },
+            {
+              id: "cmd-canteen-e4",
+              labelEn: "Student Digital Wallet & Canteen POS (GL 2150)",
+              labelAr: "المحفظة الرقمية ونقطة بيع المقصف",
+              onSelect: () => setActiveModule("canteen_wallet"),
+            },
+            {
+              id: "cmd-campus-life",
+              labelEn: "Substitutions, Hostel, PTC (Jitsi), Alumni QR & QA Packs",
+              labelAr: "الاحتياط والسكن ولقاءات الآباء والخريجين والجودة",
+              onSelect: () => setActiveModule("campus_life_hub"),
+            },
+          ]}
+          rightSlot={
             <button
               type="button"
-              onClick={toggleLocale}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              onClick={() => setBulkImportOpen(true)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
             >
-              {isAr ? "EN (LTR)" : "العربية (RTL)"}
+              {isAr ? "استيراد / تصدير جماعي" : "Bulk Import / Export"}
             </button>
-          </div>
-        </header>
+          }
+        />
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-6 space-y-5">
           {notice && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
               {notice}
             </div>
+          )}
+
+          {activeModule === "curricula" && (
+            <NextCurriculaStudioPanel onOpenLms={() => setActiveModule("online_learning")} />
+          )}
+
+          {activeModule === "remote_exams" && (
+            <NextRemoteExamsProctorConsole onOpenBulkExamRoster={() => setBulkImportOpen(true)} />
           )}
 
           {activeModule === "admissions" && (
@@ -456,15 +713,15 @@ export default function SchoolAdminDashboard() {
                         <td className="py-2.5">{app.grade}</td>
                         <td className="py-2.5 font-semibold">{app.status}</td>
                         <td className="py-2.5">
-                          <button
-                            type="button"
+                          <NextActionButton
+                            variant="primary"
+                            pill
                             disabled={app.status === "ENROLLED"}
-                            onClick={() => handleApproveApplication(app.id)}
-                            style={{ backgroundColor: "var(--brand-primary)" }}
-                            className="rounded-md px-3 py-1 text-xs font-semibold text-white disabled:opacity-40"
+                            onAction={() => handleApproveApplication(app.id)}
+                            className="px-3 py-1"
                           >
                             {isAr ? "اعتماد وتسجيل" : "Approve & Enroll"}
-                          </button>
+                          </NextActionButton>
                         </td>
                       </tr>
                     ))}
@@ -506,21 +763,22 @@ export default function SchoolAdminDashboard() {
                         <td className="py-2.5">
                           {rcp.status === "PENDING_VERIFICATION" ? (
                             <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleVerifyReceipt(rcp.id, "VERIFIED")}
-                                style={{ backgroundColor: "var(--brand-secondary)" }}
-                                className="rounded-md px-2.5 py-1 text-xs font-semibold text-white"
+                              <NextActionButton
+                                variant="primary"
+                                pill
+                                onAction={() => handleVerifyReceipt(rcp.id, "VERIFIED")}
+                                className="px-2.5 py-1"
                               >
                                 {isAr ? "توثيق وترحيل GL" : "Verify & Post GL"}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleVerifyReceipt(rcp.id, "REJECTED")}
-                                className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700"
+                              </NextActionButton>
+                              <NextActionButton
+                                variant="danger"
+                                pill
+                                onAction={() => handleVerifyReceipt(rcp.id, "REJECTED")}
+                                className="px-2.5 py-1"
                               >
                                 {isAr ? "رفض" : "Reject"}
-                              </button>
+                              </NextActionButton>
                             </div>
                           ) : (
                             <span className="text-slate-400">—</span>
@@ -632,74 +890,83 @@ export default function SchoolAdminDashboard() {
           )}
 
           {activeModule === "cms" && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">
-                {isAr ? "محرر الصفحة الرئيسية للمؤسسة (CMS)" : "Standalone Landing Page CMS Editor"}
-              </h2>
-              <form onSubmit={handleSaveCms} className="mt-4 space-y-4 text-xs">
-                <div>
-                  <label className="block font-semibold text-slate-700">
-                    {isAr ? "العنوان الرئيسي (عربي)" : "Hero Title (Arabic)"}
+            <div className="space-y-6">
+              <section className="rounded-lg border border-slate-200 bg-white p-5">
+                <h2 className="text-base font-semibold text-slate-900">
+                  {isAr ? "محرر الصفحة الرئيسية للمؤسسة (CMS)" : "Standalone Landing Page CMS Editor"}
+                </h2>
+                <form onSubmit={handleSaveCms} className="mt-4 space-y-4 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700">
+                      {isAr ? "العنوان الرئيسي (عربي)" : "Hero Title (Arabic)"}
+                    </label>
+                    <input
+                      dir="rtl"
+                      value={cmsForm.hero_title_ar}
+                      onChange={(e) => setCmsForm({ ...cmsForm, hero_title_ar: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700">
+                      {isAr ? "العنوان الرئيسي (إنجليزي)" : "Hero Title (English)"}
+                    </label>
+                    <input
+                      value={cmsForm.hero_title_en}
+                      onChange={(e) => setCmsForm({ ...cmsForm, hero_title_en: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={cmsForm.admissions_open}
+                      onChange={(e) => setCmsForm({ ...cmsForm, admissions_open: e.target.checked })}
+                    />
+                    {isAr ? "فتح باب القبول والتسجيل الإلكتروني" : "Enable Online Admissions (/apply)"}
                   </label>
-                  <input
-                    dir="rtl"
-                    value={cmsForm.hero_title_ar}
-                    onChange={(e) => setCmsForm({ ...cmsForm, hero_title_ar: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700">
-                    {isAr ? "العنوان الرئيسي (إنجليزي)" : "Hero Title (English)"}
-                  </label>
-                  <input
-                    value={cmsForm.hero_title_en}
-                    onChange={(e) => setCmsForm({ ...cmsForm, hero_title_en: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                </div>
-                <label className="flex items-center gap-2 font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={cmsForm.admissions_open}
-                    onChange={(e) => setCmsForm({ ...cmsForm, admissions_open: e.target.checked })}
-                  />
-                  {isAr ? "فتح باب القبول والتسجيل الإلكتروني" : "Enable Online Admissions (/apply)"}
-                </label>
-                <button
-                  type="submit"
-                  style={{ backgroundColor: "var(--brand-primary)" }}
-                  className="rounded-lg px-4 py-2 text-xs font-semibold text-white"
-                >
-                  {isAr ? "نشر الصفحة الرئيسية" : "Publish Landing Page"}
-                </button>
-              </form>
-            </section>
+                  <button
+                    type="submit"
+                    style={{ backgroundColor: "var(--brand-primary)" }}
+                    className="rounded-lg px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    {isAr ? "نشر الصفحة الرئيسية" : "Publish Landing Page"}
+                  </button>
+                </form>
+              </section>
+
+              <PhaseE91LandingMotionStudio scope="tenant" tenantSlug={brand.slug} />
+            </div>
           )}
 
           {activeModule === "media" && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">
-                {isAr ? "مدير الوسائط المعزول للمؤسسة" : "Tenant-Isolated Media Manager"}
-              </h2>
-              <ul className="mt-4 divide-y divide-slate-100 text-xs">
-                {mediaAssets.map((m) => (
-                  <li key={m.id} className="flex items-center justify-between py-2.5">
-                    <span className="font-mono text-slate-800">
-                      /{m.folder}/{m.fileName}
-                    </span>
-                    <span className="tabular-nums text-slate-500">{m.sizeKb} KB</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
+            <div className="space-y-4">
+              <MediaPipelinePanel />
+              <section className="rounded-lg border border-slate-200 bg-white p-5">
+                <h2 className="text-base font-semibold text-slate-900">
+                  {isAr ? "مدير الوسائط المعزول للمؤسسة" : "Tenant-Isolated Media Manager"}
+                </h2>
+                <ul className="mt-4 divide-y divide-slate-100 text-xs">
+                  {mediaAssets.map((m) => (
+                    <li key={m.id} className="flex items-center justify-between py-2.5">
+                      <span className="font-mono text-slate-800">
+                        /{m.folder}/{m.fileName}
+                      </span>
+                      <span className="tabular-nums text-slate-500">{m.sizeKb} KB</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </div>
           )}
 
           {activeModule === "templates" && (
-            <section className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">
-                {isAr ? "محرر قوالب الإشعارات (واتساب / SMS / البريد / Push)" : "Omnichannel Notification Template Editor"}
-              </h2>
+            <div className="space-y-4">
+              <CommsWebhooksPanel />
+              <section className="rounded-lg border border-slate-200 bg-white p-5">
+                <h2 className="text-base font-semibold text-slate-900">
+                  {isAr ? "محرر قوالب الإشعارات (واتساب / تيليجرام / SMS / البريد / Push)" : "Omnichannel Notification Template Editor"}
+                </h2>
               <form onSubmit={handleSaveTemplate} className="mt-4 space-y-4 text-xs">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <select
@@ -748,6 +1015,7 @@ export default function SchoolAdminDashboard() {
                 </button>
               </form>
             </section>
+            </div>
           )}
 
           {activeModule === "backups" && (
@@ -756,14 +1024,14 @@ export default function SchoolAdminDashboard() {
                 <h2 className="text-base font-semibold text-slate-900">
                   {isAr ? "النسخ الاحتياطي والاستعادة الخاصة بالمؤسسة" : "Per-School Encrypted Backup & Restore"}
                 </h2>
-                <button
-                  type="button"
-                  onClick={handleTriggerBackup}
-                  style={{ backgroundColor: "var(--brand-primary)" }}
-                  className="rounded-lg px-4 py-2 text-xs font-semibold text-white"
+                <NextActionButton
+                  variant="accent"
+                  pill
+                  onAction={handleTriggerBackup}
+                  className="px-4 py-2"
                 >
                   {isAr ? "إنشاء نسخة مشفرة الآن" : "Trigger Encrypted Backup"}
-                </button>
+                </NextActionButton>
               </div>
               <ul className="mt-4 divide-y divide-slate-100 text-xs">
                 {backups.map((b) => (
@@ -785,16 +1053,16 @@ export default function SchoolAdminDashboard() {
             const getActual = (row: (typeof BUDGET_VS_ACTUAL_LINES)[number]) =>
               budgetPeriod === "H1" ? row.h1Actual : budgetPeriod === "H2" ? row.h2Actual : row.h1Actual + row.h2Actual;
 
-            const revPlanned = BUDGET_VS_ACTUAL_LINES.filter((r) => r.costClass === "REVENUE").reduce((s, r) => s + getPlanned(r), 0);
-            const revActual = BUDGET_VS_ACTUAL_LINES.filter((r) => r.costClass === "REVENUE").reduce((s, r) => s + getActual(r), 0);
-            const opexPlanned = BUDGET_VS_ACTUAL_LINES.filter((r) => r.costClass === "OPEX").reduce((s, r) => s + getPlanned(r), 0);
-            const opexActual = BUDGET_VS_ACTUAL_LINES.filter((r) => r.costClass === "OPEX").reduce((s, r) => s + getActual(r), 0);
-            const capexPlanned = BUDGET_VS_ACTUAL_LINES.filter((r) => r.costClass === "CAPEX").reduce((s, r) => s + getPlanned(r), 0);
-            const capexActual = BUDGET_VS_ACTUAL_LINES.filter((r) => r.costClass === "CAPEX").reduce((s, r) => s + getActual(r), 0);
+            const revPlanned = bvaLines.filter((r) => r.costClass === "REVENUE").reduce((s, r) => s + getPlanned(r), 0);
+            const revActual = bvaLines.filter((r) => r.costClass === "REVENUE").reduce((s, r) => s + getActual(r), 0);
+            const opexPlanned = bvaLines.filter((r) => r.costClass === "OPEX").reduce((s, r) => s + getPlanned(r), 0);
+            const opexActual = bvaLines.filter((r) => r.costClass === "OPEX").reduce((s, r) => s + getActual(r), 0);
+            const capexPlanned = bvaLines.filter((r) => r.costClass === "CAPEX").reduce((s, r) => s + getPlanned(r), 0);
+            const capexActual = bvaLines.filter((r) => r.costClass === "CAPEX").reduce((s, r) => s + getActual(r), 0);
             const outflowsPlanned = opexPlanned + capexPlanned;
             const surplusPlanned = revPlanned - outflowsPlanned;
 
-            const warnings = BUDGET_VS_ACTUAL_LINES.filter(
+            const warnings = bvaLines.filter(
               (r) => r.costClass !== "REVENUE" && getActual(r) > getPlanned(r),
             ).map((r) => {
               const planned = getPlanned(r);
@@ -813,8 +1081,8 @@ export default function SchoolAdminDashboard() {
                       </h2>
                       <p className="mt-0.5 text-xs text-slate-500">
                         {isAr
-                          ? `سعر الصرف المعتمد: ${LOCKED_FX_RATE}.00 ريال/دولار • GET /api/v1/finance/reports/budget-vs-actual`
-                          : `Locked FX Snapshot: ${LOCKED_FX_RATE}.00 YER/USD • GET /api/v1/finance/reports/budget-vs-actual`}
+                          ? `سعر الصرف المعتمد: ${fxRate.toFixed(2)} ريال/دولار`
+                          : `Locked FX Snapshot: ${fxRate.toFixed(2)} YER/USD`}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -893,7 +1161,7 @@ export default function SchoolAdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {BUDGET_VS_ACTUAL_LINES.map((row) => {
+                        {bvaLines.map((row) => {
                           const planned = getPlanned(row);
                           const actual = getActual(row);
                           const variance = actual - planned;
@@ -923,7 +1191,7 @@ export default function SchoolAdminDashboard() {
           })()}
 
           {activeModule === "shareholders_equity" && (() => {
-            const totalCapitalYer = SHAREHOLDERS_SEED.reduce((s, p) => s + p.capitalYer, 0);
+            const totalCapitalYer = shareholders.reduce((s, p) => s + p.capitalYer, 0);
             const openCustodianYer = custodians.reduce((s, c) => s + (c.holdingYer - c.settledYer), 0);
             return (
               <section className="space-y-4">
@@ -976,7 +1244,7 @@ export default function SchoolAdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {SHAREHOLDERS_SEED.map((p) => (
+                        {shareholders.map((p) => (
                           <tr key={p.partnerCode}>
                             <td className="py-2.5 pe-3 font-mono font-semibold text-slate-900">{p.partnerCode}</td>
                             <td className="py-2.5 px-3 text-slate-800">{isAr ? p.nameAr : p.nameEn}</td>
@@ -1116,13 +1384,14 @@ export default function SchoolAdminDashboard() {
             );
           })()}
 
-          {(activeModule === "students" ||
-            activeModule === "attendance" ||
+          {activeModule === "students" && <NextStudent360Panel />}
+
+          {activeModule === "hr_payroll" && <NextStaff360Panel />}
+
+          {(activeModule === "attendance" ||
             activeModule === "timetable" ||
             activeModule === "gradebook" ||
-            activeModule === "hr_payroll" ||
-            activeModule === "transport" ||
-            activeModule === "library_inventory") && (
+            activeModule === "transport") && (
             <section className="rounded-lg border border-slate-200 bg-white p-5">
               <h2 className="text-base font-semibold text-slate-900">
                 {isAr ? activeNav.labelAr : activeNav.labelEn}
@@ -1152,8 +1421,53 @@ export default function SchoolAdminDashboard() {
               </div>
             </section>
           )}
+
+          {(activeModule === "library_inventory" ||
+            activeModule === "health_counseling" ||
+            activeModule === "canteen_wallet" ||
+            activeModule === "campus_life_hub") && (
+            <NextPhaseE4ModulePanel
+              mode={activeModule}
+              enabledModules={enabledModules}
+              onToggleModule={(key) =>
+                setEnabledModules((prev) => ({ ...prev, [key]: prev[key] === false }))
+              }
+            />
+          )}
+
+          {activeModule === "online_learning" && (
+            <OnlineLearningDashboardPanel mode="studio" />
+          )}
+
+          {activeModule === "approvals" && (
+            <NextApprovalsInboxPanel
+              tenantSlug={brand.slug || "alnoor-academy"}
+              instances={approvalInstances}
+              onInstancesChange={setApprovalInstances}
+              workflows={approvalWorkflows}
+              delegations={approvalDelegations}
+              onDelegationsChange={setApprovalDelegations}
+              onOpenWorkflowStudio={() => setActiveModule("approval_workflows")}
+            />
+          )}
+
+          {activeModule === "approval_workflows" && (
+            <NextWorkflowThresholdStudioPanel
+              workflows={approvalWorkflows}
+              onWorkflowsChange={setApprovalWorkflows}
+              onBackToInbox={() => setActiveModule("approvals")}
+            />
+          )}
+
+          {activeModule === "lms_insights" && (
+            <OnlineLearningDashboardPanel mode="insights" />
+          )}
         </main>
       </div>
+      <NextBulkImportExportModal
+        isOpen={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+      />
     </div>
   );
 }

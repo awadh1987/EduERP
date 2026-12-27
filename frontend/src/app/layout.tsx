@@ -9,6 +9,14 @@ import {
   type Locale,
   type SchoolBranding,
 } from "@/lib/i18n";
+import { NextThemeAndOverlayProvider } from "@/components/shared/PhaseE73ThemeAndPrimitives";
+
+const ZERO_FOUC_THEME_SCRIPT = `(function(){try{var k="eduerp_theme";var alias={"obsidian-midnight":"obsidian-glass","classic-light":"crystal-light-glass","executive-slate":"aurora-slate-glass","warm-sand":"pearl-sand-glass"};var allowed={"obsidian-glass":1,"crystal-light-glass":1,"aurora-slate-glass":1,"pearl-sand-glass":1};var raw=localStorage.getItem(k);var mapped=alias[raw]||raw;var t=allowed[mapped]?mapped:"obsidian-glass";var el=document.documentElement;el.setAttribute("data-theme",t);if(t==="obsidian-glass"||t==="aurora-slate-glass"){el.classList.add("dark");}else{el.classList.remove("dark");}}catch(e){}})();`;
+
+function isRootPlatformHost(host: string): boolean {
+  const clean = (host || "").toLowerCase().split(":")[0];
+  return clean === "edu-ye.online" || clean === "www.edu-ye.online";
+}
 
 export async function fetchTenantBranding(): Promise<SchoolBranding> {
   const hdrs = await headers();
@@ -46,6 +54,23 @@ export async function fetchTenantBranding(): Promise<SchoolBranding> {
 }
 
 export async function generateMetadata(): Promise<Metadata> {
+  const hdrs = await headers();
+  const host = hdrs.get("host") || "";
+  if (isRootPlatformHost(host)) {
+    return {
+      title: {
+        default: "سحابة التعليم المدرسي | School Education Cloud",
+        template: "%s — School Education Cloud",
+      },
+      manifest: "/api/v1/platform/manifest.webmanifest",
+      icons: {
+        icon: "/media/platform/branding/favicon.svg",
+        shortcut: "/media/platform/branding/favicon.svg",
+        apple: "/media/platform/branding/apple-touch-icon.png",
+      },
+    };
+  }
+
   const brand = await fetchTenantBranding();
   const title = `${brand.brand_name_ar} | ${brand.brand_name_en}`;
 
@@ -84,8 +109,9 @@ export default async function RootLayout({
   } as React.CSSProperties;
 
   return (
-    <html lang={locale} dir={dir} style={themeVariables}>
+    <html lang={locale} dir={dir} style={themeVariables} suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: ZERO_FOUC_THEME_SCRIPT }} />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
@@ -95,7 +121,7 @@ export default async function RootLayout({
       </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
         <LocaleProvider initialLocale={locale} initialBrand={brand}>
-          {children}
+          <NextThemeAndOverlayProvider>{children}</NextThemeAndOverlayProvider>
         </LocaleProvider>
       </body>
     </html>

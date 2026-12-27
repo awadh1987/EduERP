@@ -4,12 +4,34 @@ import {
   CheckCircle2,
   CreditCard,
   FileText,
-  Globe,
   GraduationCap,
   LogOut,
-  Terminal,
+  MessageSquare,
+  ShieldCheck,
   Upload,
+  Video,
+  PlayCircle,
+  BookMarked,
+  Wallet,
+  QrCode,
+  UserCheck,
+  Briefcase,
 } from 'lucide-react';
+import { ActionButton } from './ActionButton';
+import { ParentLmsOversight } from './ParentLmsOversight';
+import { PersistentTopbar } from './PersistentTopbar';
+import { PortalMessagingPanel } from './PortalMessagingPanel';
+import { Staff360ProfilePanel } from './Staff360ProfilePanel';
+import { Student360ProfilePanel } from './Student360ProfilePanel';
+import { StudentExamRunnerAndSyllabus } from './StudentExamRunnerAndSyllabus';
+import { StudentLearningPlayer } from './StudentLearningPlayer';
+import { UniversalUploader } from './UniversalUploader';
+import studentPortraitImg from '../../assets/images/student_portrait_avatar_1798322253479.jpg';
+import teacherPortraitImg from '../../assets/images/teacher_portrait_avatar_1798322252976.jpg';
+import {
+  buildSeedStaff360Profiles,
+  buildSeedStudent360Profiles,
+} from '../../utils/phaseE72DossiersLogic';
 import type {
   PortalBankReceipt,
   PortalLocale,
@@ -22,6 +44,19 @@ import {
   formatMoney,
   type ReportCardPayload,
 } from '../../utils/liveErpAppLogic';
+import {
+  INITIAL_PARENT_LMS_SUMMARIES,
+  type DiscussionThread,
+  type LmsAssessment,
+  type LmsCourse,
+  type QuestionBankItem,
+} from '../../utils/onlineLearningLogic';
+import {
+  INITIAL_CAMPUS_PTC_EVENTS,
+  INITIAL_LIBRARY_ITEMS,
+  INITIAL_PUBLIC_APPLICATION_STATUSES,
+  INITIAL_STUDENT_WALLETS,
+} from '../../utils/phaseE4CampusLifeLogic';
 
 interface ParentStudentWorkspaceProps {
   locale: PortalLocale;
@@ -29,7 +64,13 @@ interface ParentStudentWorkspaceProps {
   brand: SchoolBrandPreset;
   receipts: PortalBankReceipt[];
   onReceiptsChange: (next: PortalBankReceipt[]) => void;
+  lmsCourses: LmsCourse[];
+  lmsQuestionBank: QuestionBankItem[];
+  lmsAssessments: LmsAssessment[];
+  lmsDiscussions: DiscussionThread[];
+  onLmsDiscussionsChange: (next: DiscussionThread[]) => void;
   onOpenReportCard: (payload: ReportCardPayload) => void;
+  onOpenApplicationStatus?: (token: string) => void;
   onNavigate: (route: PortalRoute) => void;
   onOpenDevMode: () => void;
 }
@@ -117,18 +158,48 @@ export function ParentStudentWorkspace({
   brand,
   receipts,
   onReceiptsChange,
+  lmsCourses,
+  lmsQuestionBank,
+  lmsAssessments,
+  lmsDiscussions,
+  onLmsDiscussionsChange,
   onOpenReportCard,
+  onOpenApplicationStatus,
   onNavigate,
-  onOpenDevMode,
 }: ParentStudentWorkspaceProps) {
   const isAr = locale === 'ar';
   const [activeChildId, setActiveChildId] = useState<string>(CHILDREN[0].id);
-  const [activeTab, setActiveTab] = useState<'academics' | 'finance'>('academics');
+  const [activeTab, setActiveTab] = useState<
+    | 'my_courses'
+    | 'student_360'
+    | 'teacher_self_360'
+    | 'remote_exams'
+    | 'syllabus'
+    | 'campus_life'
+    | 'lms_summary'
+    | 'academics'
+    | 'messages'
+    | 'finance'
+  >('my_courses');
+  const [studentDossiers] = useState(() =>
+    buildSeedStudent360Profiles(brand.slug, studentPortraitImg),
+  );
+  const [teacherSelfProfiles] = useState(() =>
+    buildSeedStaff360Profiles(brand.slug, teacherPortraitImg),
+  );
+  const [childDailyCapMap, setChildDailyCapMap] = useState<Record<string, number>>({
+    'child-salma': 2500,
+    'child-yousef': 1500,
+  });
+  const [bookedPtcIds, setBookedPtcIds] = useState<string[]>(['ptc-1']);
   const [bankRef, setBankRef] = useState('');
   const [amountInput, setAmountInput] = useState('145000');
   const [slipNotice, setSlipNotice] = useState<string | null>(null);
 
   const child = CHILDREN.find((c) => c.id === activeChildId) ?? CHILDREN[0];
+  const activeStudentDossier =
+    studentDossiers.find((s) => s.admissionNo === child.admissionNo) ?? studentDossiers[0];
+  const teacherSelfProfile = teacherSelfProfiles[0];
 
   function handleOpenPdf() {
     const payload = buildReportCardPayload({
@@ -173,46 +244,53 @@ export function ParentStudentWorkspace({
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
-            <span
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white"
-              style={{ backgroundColor: 'var(--brand-primary)' }}
-            >
-              <GraduationCap className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0">
-              <div className="truncate font-display text-sm font-bold text-slate-900">
-                {isAr ? 'بوابة ولي الأمر والطالب' : 'Parent & Student Portal'}
-              </div>
-              <div className="truncate text-xs text-slate-500">
-                {isAr ? brand.nameAr : brand.nameEn}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleLocale}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 whitespace-nowrap"
-            >
-              <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isAr ? 'English' : 'العربية'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('/login')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isAr ? 'تبديل الدور' : 'Switch Role'}</span>
-            </button>
-          </div>
-        </div>
-      </header>
+      {/* Persistent Topbar with AR/EN, Campus/Year, Ctrl+K, Edge Sync, and Chat Drawer */}
+      <PersistentTopbar
+        locale={locale}
+        onToggleLocale={onToggleLocale}
+        titleAr="بوابة ولي الأمر والطالب"
+        titleEn="Parent & Student Portal"
+        subtitleAr={brand.nameAr}
+        subtitleEn={brand.nameEn}
+        maxWidthClass="max-w-6xl"
+        aiCopilotEnabled={true}
+        aiRole="STUDENT"
+        aiTenantSlug={brand.slug}
+        aiSector={brand.sector}
+        aiEdgeMode={brand.sector === 'PUBLIC'}
+        aiStudentSafeOnly={true}
+        leadingIcon={
+          <span
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white"
+            style={{ backgroundColor: 'var(--brand-primary)' }}
+          >
+            <GraduationCap className="h-4 w-4" aria-hidden="true" />
+          </span>
+        }
+        rightActions={
+          <button
+            type="button"
+            onClick={() => onNavigate('/login')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isAr ? 'تبديل الدور' : 'Switch Role'}</span>
+          </button>
+        }
+        commandItems={[
+          { id: 'p-courses', labelEn: 'My Courses & Live Sessions', labelAr: 'مقرراتي الدراسية والفصول المباشرة', categoryEn: 'Learning', categoryAr: 'التعلم', onSelect: () => setActiveTab('my_courses') },
+          { id: 'p-student-360', labelEn: 'Student 360° Profile & Official Dossier', labelAr: 'ملف الطالب الشامل 360° والوثائق الرسمية', categoryEn: 'Dossiers', categoryAr: 'الملفات', onSelect: () => setActiveTab('student_360') },
+          { id: 'p-teacher-360', labelEn: 'Teacher 360° Self-Profile & ID Badge', labelAr: 'ملف المعلم (عرض ذاتي) وبطاقة الهوية', categoryEn: 'Dossiers', categoryAr: 'الملفات', onSelect: () => setActiveTab('teacher_self_360') },
+          { id: 'p-exam', labelEn: 'Remote Exam Runner (Pre-Flight & Countdown)', labelAr: 'منصة الاختبار عن بُعد (فحص الجاهزية والمؤقت)', categoryEn: 'Assessments', categoryAr: 'الاختبارات', onSelect: () => setActiveTab('remote_exams') },
+          { id: 'p-syllabus', labelEn: 'Visual Syllabus Roadmap & Study Packets', labelAr: 'خارطة المنهج وحزم المذاكرة', categoryEn: 'Curricula', categoryAr: 'المناهج', onSelect: () => setActiveTab('syllabus') },
+          { id: 'p-campus', labelEn: 'Student Wallet, E-Library & Jitsi PTC', labelAr: 'محفظة الطالب والمكتبة الرقمية ولقاءات الآباء', categoryEn: 'Campus Life', categoryAr: 'الحياة المدرسية', onSelect: () => setActiveTab('campus_life') },
+          { id: 'p-lms', labelEn: 'Online Learning Summary', labelAr: 'ملخص التعلم الإلكتروني', categoryEn: 'Learning', categoryAr: 'التعلم', onSelect: () => setActiveTab('lms_summary') },
+          { id: 'p-acad', labelEn: 'Grades, Homework & Report Card PDF', labelAr: 'الدرجات والواجبات والشهادة PDF', categoryEn: 'Academics', categoryAr: 'الأكاديمية', onSelect: () => setActiveTab('academics') },
+          { id: 'p-msg', labelEn: 'Messages, Shared Files & Uploader', labelAr: 'المحادثات والملفات والرفع الموحّد', categoryEn: 'Comms', categoryAr: 'التواصل', onSelect: () => setActiveTab('messages') },
+          { id: 'p-fin', labelEn: 'Tuition & Bank Transfer Receipts', labelAr: 'الأقساط وإيصالات التحويل', categoryEn: 'Finance', categoryAr: 'المالية', onSelect: () => setActiveTab('finance') },
+          { id: 'p-pdf', labelEn: 'Preview Official Report Card PDF', labelAr: 'معاينة الشهادة الرسمية PDF', categoryEn: 'Documents', categoryAr: 'الوثائق', onSelect: handleOpenPdf },
+        ]}
+      />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6">
         {/* Children Selector */}
@@ -319,34 +397,349 @@ export function ParentStudentWorkspace({
         </section>
 
         {/* Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-200">
+        <div className="flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-slate-200">
+          <button
+            type="button"
+            onClick={() => setActiveTab('my_courses')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'my_courses'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <PlayCircle className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'مقرراتي الدراسية' : 'My Courses'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('student_360')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'student_360'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <UserCheck className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'ملف الطالب 360°' : 'Student 360° Dossier'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('teacher_self_360')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'teacher_self_360'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Briefcase className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'ملف المعلم (عرض ذاتي)' : 'Teacher Self-Profile'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('remote_exams')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'remote_exams'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'الاختبارات عن بُعد' : 'Remote Exam Runner'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('syllabus')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'syllabus'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <BookMarked className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'خارطة المنهج' : 'Syllabus Roadmap'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('campus_life')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'campus_life'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Wallet className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'المحفظة والمكتبة وPTC' : 'Wallet, E-Library & PTC'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('lms_summary')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'lms_summary'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Video className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'ملخص التعلم الإلكتروني' : 'Online Learning'}</span>
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('academics')}
-            className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'academics'
                 ? 'border-slate-900 text-slate-900'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <BookOpen className="h-4 w-4" aria-hidden="true" />
-            <span>{isAr ? 'الأداء الأكاديمي والواجبات' : 'Academics, Grades & Homework'}</span>
+            <span>{isAr ? 'الأداء الأكاديمي' : 'Academics'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('messages')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'messages'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <MessageSquare className="h-4 w-4" aria-hidden="true" />
+            <span>{isAr ? 'المحادثات والملفات' : 'Messages'}</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('finance')}
-            className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'finance'
                 ? 'border-slate-900 text-slate-900'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <CreditCard className="h-4 w-4" aria-hidden="true" />
-            <span>{isAr ? 'الأقساط وإيصالات التحويل' : 'Tuition & Bank Transfers'}</span>
+            <span>{isAr ? 'الأقساط والتحويل' : 'Tuition & Transfers'}</span>
           </button>
         </div>
 
-        {activeTab === 'academics' ? (
+        {activeTab === 'student_360' ? (
+          <Student360ProfilePanel
+            locale={locale}
+            brand={brand}
+            student={activeStudentDossier}
+            readOnly={true}
+          />
+        ) : activeTab === 'teacher_self_360' ? (
+          <Staff360ProfilePanel
+            locale={locale}
+            brand={brand}
+            staff={teacherSelfProfile}
+            readOnly={true}
+          />
+        ) : activeTab === 'my_courses' ? (
+          <StudentLearningPlayer
+            locale={locale}
+            brand={brand}
+            studentNameAr={child.nameAr}
+            studentNameEn={child.nameEn}
+            admissionNo={child.admissionNo}
+            courses={lmsCourses}
+            questionBank={lmsQuestionBank}
+            assessments={lmsAssessments}
+            discussions={lmsDiscussions}
+            onDiscussionsChange={onLmsDiscussionsChange}
+          />
+        ) : activeTab === 'remote_exams' ? (
+          <StudentExamRunnerAndSyllabus
+            mode="exam_runner"
+            locale={locale}
+            sector={brand.sector}
+            studentNameAr={child.nameAr}
+            studentNameEn={child.nameEn}
+            admissionNo={child.admissionNo}
+            gradeLabelAr={child.gradeAr}
+            gradeLabelEn={child.gradeEn}
+            balanceDueYer={child.balanceDueYer}
+          />
+        ) : activeTab === 'syllabus' ? (
+          <StudentExamRunnerAndSyllabus
+            mode="syllabus"
+            locale={locale}
+            sector={brand.sector}
+            studentNameAr={child.nameAr}
+            studentNameEn={child.nameEn}
+            admissionNo={child.admissionNo}
+            gradeLabelAr={child.gradeAr}
+            gradeLabelEn={child.gradeEn}
+            balanceDueYer={child.balanceDueYer}
+          />
+        ) : activeTab === 'campus_life' ? (
+          (() => {
+            const wlt =
+              INITIAL_STUDENT_WALLETS.find((w) => w.studentId === child.id) ??
+              INITIAL_STUDENT_WALLETS[0];
+            const cap = childDailyCapMap[child.id] ?? wlt.dailyCapYer;
+            return (
+              <div className="space-y-6">
+                {/* Student Wallet, Daily Cap & Health Allergy Guard */}
+                <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-slate-900">
+                        {isAr ? 'محفظة المقصف وحماية الحساسية الغذائية' : 'Student Canteen Wallet & Allergy Safety Guard'}
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        {isAr
+                          ? 'تحكم ولي الأمر بسقف الإنفاق اليومي ومراجعة قيود الحساسية المربوطة بالعيادة.'
+                          : 'Guardian daily spend cap control with automatic Health/Clinic allergen blocks at Canteen POS.'}
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs font-bold text-slate-700">{wlt.badgeQrCode}</span>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-3 text-xs">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                      <div className="text-slate-500">{isAr ? 'رصيد المحفظة الحالي' : 'Prepaid Wallet Balance'}</div>
+                      <div className="mt-1 font-display text-xl font-bold text-slate-900 tabular-nums">
+                        {formatMoney(wlt.balanceYer, 'YER', locale)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                      <div className="text-slate-500">{isAr ? 'السقف اليومي للمقصف (YER)' : 'Daily Canteen Cap (YER)'}</div>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={500}
+                          step={250}
+                          value={cap}
+                          onChange={(e) =>
+                            setChildDailyCapMap((prev) => ({
+                              ...prev,
+                              [child.id]: Number(e.target.value) || 1500,
+                            }))
+                          }
+                          className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-mono text-sm font-bold tabular-nums"
+                        />
+                        <span className="font-mono text-slate-500">YER</span>
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-4">
+                      <div className="text-rose-700 font-semibold">{isAr ? 'أصناف محظورة تلقائياً (حساسية)' : 'Auto-Blocked Allergens'}</div>
+                      <div className="mt-1 font-mono text-sm font-bold text-rose-900">
+                        {wlt.allergies.join(', ')}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Digital E-Library & Exam Reference Reading List */}
+                <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
+                  <h3 className="font-display text-base font-bold text-slate-900">
+                    {isAr ? 'قائمة قراءات المكتبة الرقمية ومراجع الاختبارات' : 'Digital E-Library & Exam Reference Reading List'}
+                  </h3>
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {INITIAL_LIBRARY_ITEMS.filter((it) => it.digitalAssetUrl || it.linkedExamCode).map((it) => (
+                      <div key={it.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div>
+                          <div className="font-semibold text-slate-900">
+                            {isAr ? it.titleAr : it.titleEn}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-500">
+                            DDC {it.ddcCode} {it.linkedExamCode ? `· ${it.linkedExamCode}` : ''}{' '}
+                            {it.digitalFormat ? `· ${it.digitalFormat}` : ''}
+                          </div>
+                        </div>
+                        <span dir="ltr" className="font-mono text-[11px] text-emerald-700">
+                          {it.digitalAssetUrl ?? it.barcode}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Parent-Teacher Conferences (Jitsi) & Admissions QR Status */}
+                <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h3 className="font-display text-base font-bold text-slate-900">
+                      {isAr ? 'لقاءات أولياء الأمور والمعلمين (Jitsi) وتتبع القبول' : 'Parent-Teacher Conferences (Jitsi) & Admissions QR'}
+                    </h3>
+                    {onOpenApplicationStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenApplicationStatus(INITIAL_PUBLIC_APPLICATION_STATUSES[0].trackingToken)
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{isAr ? 'تتبع طلب قبول أخ جديد (QR)' : 'Track Sibling Application (QR)'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2.5 text-xs">
+                    {INITIAL_CAMPUS_PTC_EVENTS.map((ev) => {
+                      const booked = bookedPtcIds.includes(ev.id);
+                      return (
+                        <div
+                          key={ev.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5"
+                        >
+                          <div>
+                            <div className="font-bold text-slate-900">
+                              {isAr ? ev.titleAr : ev.titleEn}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-slate-600">
+                              {ev.scheduledAt} · <span className="text-sky-700">{ev.jitsiRoomUrl}</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBookedPtcIds((prev) =>
+                                prev.includes(ev.id) ? prev : [...prev, ev.id],
+                              )
+                            }
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                              booked
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : 'text-white'
+                            }`}
+                            style={booked ? undefined : { backgroundColor: 'var(--brand-primary)' }}
+                          >
+                            {booked
+                              ? isAr
+                                ? 'تم تأكيد الحجز'
+                                : 'Seat Confirmed'
+                              : isAr
+                                ? 'حجز موعد Jitsi'
+                                : 'Book PTC Slot'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
+            );
+          })()
+        ) : activeTab === 'lms_summary' ? (
+          <ParentLmsOversight
+            locale={locale}
+            brand={brand}
+            summary={
+              INITIAL_PARENT_LMS_SUMMARIES[child.id] ??
+              INITIAL_PARENT_LMS_SUMMARIES['child-salma']
+            }
+          />
+        ) : activeTab === 'messages' ? (
+          <div className="space-y-6">
+            <PortalMessagingPanel locale={locale} brand={brand} />
+            <UniversalUploader
+              locale={locale}
+              tenantSlug={brand.slug}
+              folder="chat"
+              titleAr="رفع مرفقات الواجبات والمراسلات (مجزأ وقابل للاستئناف)"
+              titleEn="Upload Homework & Message Attachments (Chunked & Resumable)"
+            />
+          </div>
+        ) : activeTab === 'academics' ? (
           <div className="grid gap-6 lg:grid-cols-12">
             {/* Homework List */}
             <div className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7 space-y-4">
@@ -468,14 +861,16 @@ export function ParentStudentWorkspace({
                 />
               </div>
 
-              <button
+              <ActionButton
                 type="submit"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white"
-                style={{ backgroundColor: 'var(--brand-primary)' }}
+                variant="primary"
+                pill
+                method="POST"
+                icon={<Upload className="h-4 w-4" aria-hidden="true" />}
+                className="w-full py-2.5 text-sm"
               >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>{isAr ? 'إرسال إيصال التحويل للمحاسبة' : 'Submit Slip for Verification'}</span>
-              </button>
+                {isAr ? 'إرسال إيصال التحويل للمحاسبة' : 'Submit Slip for Verification'}
+              </ActionButton>
             </form>
 
             {/* Submitted Receipts History */}
@@ -553,14 +948,7 @@ export function ParentStudentWorkspace({
           >
             {isAr ? 'العودة لموقع المدرسة العام' : 'Return to Public School Website'}
           </button>
-          <button
-            type="button"
-            onClick={onOpenDevMode}
-            className="inline-flex items-center gap-1.5 hover:text-slate-900"
-          >
-            <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isAr ? 'وضع المطور' : 'Platform Internals (Dev Mode)'}</span>
-          </button>
+          <span>{isAr ? brand.nameAr : brand.nameEn}</span>
         </footer>
       </main>
     </div>

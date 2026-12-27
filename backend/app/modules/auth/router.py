@@ -3,17 +3,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import (
+    ACCESS_COOKIE_NAME,
     PASSWORD_RESET_EXPIRE_MINUTES,
+    REFRESH_COOKIE_NAME,
     AuthenticatedUser,
     create_access_token,
     create_refresh_token,
@@ -21,9 +26,13 @@ from app.core.security import (
     get_current_user,
     hash_password,
     is_token_revoked,
+    is_user_token_invalidated_by_password_change,
     load_user_rbac_context,
+    revoke_all_user_refresh_tokens,
     revoke_token_jti,
     set_pg_audit_actor,
+    should_use_secure_cookies,
+    verify_cookie_csrf,
     verify_password,
 )
 from app.core.tenancy import (
@@ -32,8 +41,32 @@ from app.core.tenancy import (
     redis_client,
     resolve_tenant,
 )
+from app.modules.auth.password_policy import (
+    DEFAULT_THEME_PREFERENCE,
+    FORGOT_PASSWORD_RATE_LIMIT_MAX,
+    FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
+    PASSWORD_RESET_TTL_MINUTES,
+    SlidingWindowRateLimiter,
+    build_bilingual_reset_notification,
+    build_generic_forgot_password_response,
+    generate_reset_token_and_otp,
+    hash_reset_secret,
+    validate_strong_password,
+    validate_theme_preference,
+)
+from app.modules.branding.asset_security import (
+    MAX_AVATAR_BYTES,
+    store_confined_media_asset,
+)
 
 auth_router = APIRouter(prefix="/api/v1/auth", tags=["Authentication & Profile"])
+
+MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
+MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
+_forgot_password_limiter = SlidingWindowRateLimiter(
+    max_requests=FORGOT_PASSWORD_RATE_LIMIT_MAX,
+    window_seconds=FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
+)
 
 
 # ------------------------------------------------------------------
@@ -45,7 +78,7 @@ class LoginRequest(BaseModel):
 
 
 class RefreshTokenRequest(BaseModel):
-    refresh_token: str = Field(..., min_length=20)
+    refresh_token: str | None = Field(default=None, min_length=20)
 
 
 class LogoutRequest(BaseModel):
@@ -67,10 +100,18 @@ class ProfileUpdatePayload(BaseModel):
     full_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
     phone: str | None = Field(default=None, max_length=50)
     preferred_locale: Literal["ar", "en"] | None = None
+    theme_preference: str | None = Field(default=None, min_length=3, max_length=40)
 
 
 class ChangePasswordPayload(BaseModel):
     current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class ResetPasswordPayload(BaseModel):
+    reset_token: str | None = Field(default=None, min_length=6, max_length=256)
+    otp_code: str | None = Field(default=None, min_length=6, max_length=12)
+    identifier: str | None = Field(default=None, min_length=3, max_length=255)
     new_password: str = Field(..., min_length=8, max_length=128)
 
 
@@ -88,11 +129,62 @@ def _serialize_user_summary(user: AuthenticatedUser) -> dict[str, Any]:
         "full_name_en": user.full_name_en,
         "full_name_ar": user.full_name_ar,
         "preferred_locale": user.preferred_locale,
+        "avatar_url": user.avatar_url,
+        "theme_preference": user.theme_preference or DEFAULT_THEME_PREFERENCE,
+        "password_changed_at": user.password_changed_at,
         "roles": user.roles,
         "campus_ids": user.campus_ids,
         "has_all_campus_access": user.has_all_campus_access,
         "permissions": user.permissions,
     }
+
+
+def _set_auth_cookies(
+    response: Response,
+    request: Request,
+    *,
+    access_token: str,
+    access_ttl: int,
+    refresh_token: str,
+    refresh_ttl: int,
+) -> None:
+    secure_flag = should_use_secure_cookies(request)
+    response.set_cookie(
+        key=ACCESS_COOKIE_NAME,
+        value=access_token,
+        max_age=access_ttl,
+        httponly=True,
+        secure=secure_flag,
+        samesite="lax",
+        path="/",
+    )
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        max_age=refresh_ttl,
+        httponly=True,
+        secure=secure_flag,
+        samesite="lax",
+        path="/api/v1/auth",
+    )
+
+
+def _clear_auth_cookies(response: Response, request: Request) -> None:
+    secure_flag = should_use_secure_cookies(request)
+    response.delete_cookie(
+        key=ACCESS_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=secure_flag,
+        samesite="lax",
+    )
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path="/api/v1/auth",
+        httponly=True,
+        secure=secure_flag,
+        samesite="lax",
+    )
 
 
 # ------------------------------------------------------------------
@@ -102,10 +194,11 @@ def _serialize_user_summary(user: AuthenticatedUser) -> dict[str, Any]:
 async def login(
     payload: LoginRequest,
     request: Request,
+    response: Response,
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Authenticates a tenant user and issues JWT access & refresh tokens."""
+    """Authenticates a tenant user and issues JWT access & refresh tokens (JSON + HttpOnly cookies)."""
     identifier = payload.identifier.strip()
     row = (
         await db.execute(
@@ -166,6 +259,15 @@ async def login(
         locale=user.preferred_locale,
     )
 
+    _set_auth_cookies(
+        response,
+        request,
+        access_token=access_token,
+        access_ttl=access_ttl,
+        refresh_token=refresh_token,
+        refresh_ttl=refresh_ttl,
+    )
+
     return {
         "token_type": "bearer",
         "access_token": access_token,
@@ -178,12 +280,26 @@ async def login(
 
 @auth_router.post("/refresh")
 async def refresh_access_token(
-    payload: RefreshTokenRequest,
+    request: Request,
+    response: Response,
+    payload: RefreshTokenRequest | None = None,
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Rotates a valid refresh token and re-hydrates latest RBAC roles/campuses."""
-    claims = decode_jwt_token(payload.refresh_token, expected_type="refresh")
+    """Rotates a valid refresh token (body or HttpOnly cookie) and re-hydrates latest RBAC roles/campuses."""
+    raw_refresh = payload.refresh_token if payload and payload.refresh_token else None
+    if not raw_refresh:
+        cookie_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
+        if cookie_refresh:
+            verify_cookie_csrf(request)
+            raw_refresh = cookie_refresh
+    if not raw_refresh:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing refresh token.",
+        )
+
+    claims = decode_jwt_token(raw_refresh, expected_type="refresh")
     if claims["tenant_id"] != tenant.tenant_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -195,6 +311,14 @@ async def refresh_access_token(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token has already been used or revoked.",
+        )
+
+    if await is_user_token_invalidated_by_password_change(
+        tenant.tenant_id, str(claims["sub"]), int(claims.get("iat", 0))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token was invalidated after a password change. Please sign in again.",
         )
 
     user = await load_user_rbac_context(db, user_id=str(claims["sub"]), tenant_id=tenant.tenant_id)
@@ -222,6 +346,15 @@ async def refresh_access_token(
         locale=user.preferred_locale,
     )
 
+    _set_auth_cookies(
+        response,
+        request,
+        access_token=access_token,
+        access_ttl=access_ttl,
+        refresh_token=new_refresh_token,
+        refresh_ttl=refresh_ttl,
+    )
+
     return {
         "token_type": "bearer",
         "access_token": access_token,
@@ -234,20 +367,27 @@ async def refresh_access_token(
 
 @auth_router.post("/logout")
 async def logout(
-    payload: LogoutRequest,
+    request: Request,
+    response: Response,
+    payload: LogoutRequest | None = None,
     current_user: AuthenticatedUser = Depends(get_current_user),
     tenant: TenantContext = Depends(resolve_tenant),
 ) -> dict[str, Any]:
-    """Revokes active access token (and optional refresh token) in Redis."""
+    """Revokes active access token (and optional refresh token) in Redis and clears HttpOnly cookies."""
     await revoke_token_jti(tenant.tenant_id, current_user.token_jti, 3600)
-    if payload.refresh_token:
+    refresh_to_revoke = (
+        (payload.refresh_token if payload and payload.refresh_token else None)
+        or request.cookies.get(REFRESH_COOKIE_NAME)
+    )
+    if refresh_to_revoke:
         try:
-            refresh_claims = decode_jwt_token(payload.refresh_token, expected_type="refresh")
+            refresh_claims = decode_jwt_token(refresh_to_revoke, expected_type="refresh")
             if refresh_claims.get("tenant_id") == tenant.tenant_id:
                 rem = max(int(refresh_claims.get("exp", 0)) - int(time.time()), 60)
                 await revoke_token_jti(tenant.tenant_id, str(refresh_claims["jti"]), rem)
         except HTTPException:
             pass
+    _clear_auth_cookies(response, request)
     return {"status": "logged_out"}
 
 
@@ -434,12 +574,13 @@ async def get_my_profile(
 
 
 @auth_router.patch("/me")
+@auth_router.patch("/me/profile")
 async def update_my_profile(
     payload: ProfileUpdatePayload,
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Updates bilingual display name, phone, or preferred locale for the authenticated user."""
+    """Updates bilingual display info, phone, preferred locale, or theme_preference."""
     updates: list[str] = []
     params: dict[str, Any] = {"uid": current_user.user_id}
 
@@ -455,6 +596,16 @@ async def update_my_profile(
     if payload.preferred_locale is not None:
         updates.append("preferred_locale = :preferred_locale")
         params["preferred_locale"] = payload.preferred_locale
+    if payload.theme_preference is not None:
+        try:
+            validated_theme = validate_theme_preference(payload.theme_preference)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        updates.append("theme_preference = :theme_preference")
+        params["theme_preference"] = validated_theme
 
     if not updates:
         return _serialize_user_summary(current_user)
@@ -468,15 +619,22 @@ async def update_my_profile(
                 SET {", ".join(updates)}
                 WHERE id = CAST(:uid AS uuid)
                 RETURNING id::text AS user_id, username, email, phone,
-                          full_name_en, full_name_ar, preferred_locale
+                          full_name_en, full_name_ar, preferred_locale,
+                          avatar_url, theme_preference, password_changed_at
                 """
             ),
             params,
         )
     ).mappings().first()
 
+    row_dict = dict(updated) if updated else {}
+    if row_dict.get("password_changed_at") is not None and hasattr(
+        row_dict["password_changed_at"], "isoformat"
+    ):
+        row_dict["password_changed_at"] = row_dict["password_changed_at"].isoformat()
+
     return {
-        **dict(updated),
+        **row_dict,
         "tenant_id": current_user.tenant_id,
         "roles": current_user.roles,
         "campus_ids": current_user.campus_ids,
@@ -485,13 +643,75 @@ async def update_my_profile(
     }
 
 
-@auth_router.post("/change-password")
-async def change_password(
-    payload: ChangePasswordPayload,
+@auth_router.get("/me/profile")
+async def get_my_profile_v2(
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Allows an authenticated user to rotate their password after verifying the current one."""
+    """Alias for GET /api/v1/auth/me returning user profile, theme_preference, avatar_url, and scopes."""
+    return await get_my_profile(current_user=current_user, db=db)
+
+
+@auth_router.post("/me/avatar")
+async def upload_my_avatar(
+    file: UploadFile = File(...),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Uploads user avatar (PNG/JPG/WebP max 2 MB) confined to `/media/{tenant_slug}/avatars/`."""
+    raw_bytes = await file.read()
+    scope_prefix = "platform" if tenant.slug == "platform" else tenant.slug
+
+    try:
+        public_url, _path, cleaned_old = store_confined_media_asset(
+            media_root=MEDIA_ROOT,
+            scope_prefix=scope_prefix,
+            category="avatars",
+            asset_prefix=f"avatar-{current_user.user_id[:8]}",
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            old_url=current_user.avatar_url,
+            allow_svg=False,
+            allow_ico=False,
+            max_bytes=MAX_AVATAR_BYTES,
+            media_base_url=MEDIA_BASE_URL,
+        )
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    await db.execute(
+        text(
+            """
+            UPDATE users
+            SET avatar_url = :avatar_url, updated_at = NOW()
+            WHERE id = CAST(:uid AS uuid)
+            """
+        ),
+        {"avatar_url": public_url, "uid": current_user.user_id},
+    )
+    return {
+        "status": "avatar_updated",
+        "avatar_url": public_url,
+        "previous_avatar_cleaned": cleaned_old,
+    }
+
+
+@auth_router.post("/change-password")
+@auth_router.post("/me/change-password")
+async def change_password(
+    payload: ChangePasswordPayload,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Rotates password after verifying current password, enforces strong policy, revokes refresh tokens, and audits."""
     row = (
         await db.execute(
             text("SELECT password_hash FROM users WHERE id = CAST(:uid AS uuid)"),
@@ -505,11 +725,30 @@ async def change_password(
             detail="Current password is incorrect.",
         )
 
+    if payload.new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+
+    try:
+        validate_strong_password(payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    client_ip = (
+        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        or (request.client.host if request.client else None)
+    )
+    await set_pg_audit_actor(db, current_user.user_id, client_ip=client_ip)
+
     await db.execute(
         text(
             """
             UPDATE users
-            SET password_hash = :password_hash, updated_at = NOW()
+            SET password_hash = :password_hash,
+                password_changed_at = NOW(),
+                updated_at = NOW()
             WHERE id = CAST(:uid AS uuid)
             """
         ),
@@ -518,4 +757,243 @@ async def change_password(
             "uid": current_user.user_id,
         },
     )
-    return {"status": "password_changed"}
+
+    # Invalidate all active refresh tokens issued before this password change
+    await revoke_all_user_refresh_tokens(tenant.tenant_id, current_user.user_id)
+    refresh_cookie = request.cookies.get(REFRESH_COOKIE_NAME)
+    if refresh_cookie:
+        try:
+            refresh_claims = decode_jwt_token(refresh_cookie, expected_type="refresh")
+            if refresh_claims.get("tenant_id") == tenant.tenant_id:
+                rem = max(int(refresh_claims.get("exp", 0)) - int(time.time()), 60)
+                await revoke_token_jti(tenant.tenant_id, str(refresh_claims["jti"]), rem)
+        except HTTPException:
+            pass
+
+    await db.execute(
+        text(
+            """
+            INSERT INTO audit_logs (
+                actor_user_id, action, table_name, record_id, new_values
+            )
+            VALUES (
+                CAST(:uid AS uuid), 'PASSWORD_CHANGED', 'users', CAST(:uid AS uuid),
+                CAST(:meta AS jsonb)
+            )
+            """
+        ),
+        {
+            "uid": current_user.user_id,
+            "meta": json.dumps({"refresh_tokens_invalidated": True, "ip": client_ip}),
+        },
+    )
+    return {"status": "password_changed", "refresh_tokens_invalidated": True}
+
+
+# ------------------------------------------------------------------
+# Phase E7.1 Self-Service Password Reset (Generic 200 Anti-Enumeration)
+# ------------------------------------------------------------------
+@auth_router.post("/forgot-password", status_code=status.HTTP_200_OK)
+async def forgot_password(
+    payload: PasswordResetRequestPayload,
+    request: Request,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Rate-limited, anti-enumeration password reset trigger storing hashed single-use tokens (15m TTL)."""
+    client_ip = (
+        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    ident = payload.identifier.strip()
+    rate_key = f"{tenant.tenant_id}:{client_ip}:{ident.lower()}"
+    allowed, _remaining = _forgot_password_limiter.check_and_record(rate_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many password reset requests. Please wait 15 minutes before trying again.",
+        )
+
+    user_row = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, email, phone, full_name_en, full_name_ar, preferred_locale
+                FROM users
+                WHERE is_active = TRUE
+                  AND (LOWER(username) = LOWER(:ident)
+                       OR LOWER(email) = LOWER(:ident)
+                       OR phone = :ident)
+                LIMIT 1
+                """
+            ),
+            {"ident": ident},
+        )
+    ).mappings().first()
+
+    if user_row:
+        raw_token, token_hash, raw_otp, otp_hash = generate_reset_token_and_otp()
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)
+
+        await db.execute(
+            text(
+                """
+                INSERT INTO password_reset_tokens (
+                    user_id, token_hash, otp_hash, channel, requested_ip, expires_at
+                )
+                VALUES (
+                    CAST(:uid AS uuid), :token_hash, :otp_hash, :channel, :ip, :expires_at
+                )
+                """
+            ),
+            {
+                "uid": user_row["id"],
+                "token_hash": token_hash,
+                "otp_hash": otp_hash,
+                "channel": payload.preferred_channel,
+                "ip": client_ip[:64],
+                "expires_at": expires_at,
+            },
+        )
+
+        locale = user_row["preferred_locale"] or tenant.default_locale or "ar"
+        channel = payload.preferred_channel
+        recipient = user_row["email"] if channel == "EMAIL" else user_row["phone"]
+        if not recipient:
+            if user_row["email"]:
+                channel = "EMAIL"
+                recipient = user_row["email"]
+            elif user_row["phone"]:
+                channel = "SMS"
+                recipient = user_row["phone"]
+
+        if recipient:
+            host_hdr = request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or f"{tenant.slug}.edu-ye.online"
+            scheme = (request.headers.get("X-Forwarded-Proto") or "https").split(",")[0].strip()
+            subject, body = build_bilingual_reset_notification(
+                locale=locale,
+                full_name_en=user_row["full_name_en"],
+                full_name_ar=user_row["full_name_ar"],
+                raw_token=raw_token,
+                raw_otp=raw_otp,
+                host_base_url=f"{scheme}://{host_hdr}",
+                expires_minutes=PASSWORD_RESET_TTL_MINUTES,
+            )
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO notification_outbox (channel, recipient, subject, body, status)
+                    VALUES (:channel, :recipient, :subject, :body, 'QUEUED')
+                    """
+                ),
+                {
+                    "channel": channel,
+                    "recipient": recipient,
+                    "subject": subject if channel == "EMAIL" else None,
+                    "body": body,
+                },
+            )
+
+    req_locale = getattr(request.state, "locale", tenant.default_locale or "ar")
+    return build_generic_forgot_password_response(locale=req_locale)
+
+
+@auth_router.post("/reset-password")
+async def reset_password(
+    payload: ResetPasswordPayload,
+    request: Request,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Consumes a hashed single-use reset token or OTP from `password_reset_tokens` and rotates password."""
+    try:
+        validate_strong_password(payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    token_row = None
+    if payload.reset_token:
+        token_hash = hash_reset_secret(payload.reset_token)
+        token_row = (
+            await db.execute(
+                text(
+                    """
+                    UPDATE password_reset_tokens
+                    SET used_at = NOW()
+                    WHERE token_hash = :th
+                      AND used_at IS NULL
+                      AND expires_at > NOW()
+                    RETURNING id::text AS id, user_id::text AS user_id
+                    """
+                ),
+                {"th": token_hash},
+            )
+        ).mappings().first()
+    elif payload.otp_code and payload.identifier:
+        otp_hash = hash_reset_secret(payload.otp_code)
+        token_row = (
+            await db.execute(
+                text(
+                    """
+                    UPDATE password_reset_tokens prt
+                    SET used_at = NOW()
+                    FROM users u
+                    WHERE prt.user_id = u.id
+                      AND prt.otp_hash = :oh
+                      AND prt.used_at IS NULL
+                      AND prt.expires_at > NOW()
+                      AND (LOWER(u.username) = LOWER(:ident)
+                           OR LOWER(u.email) = LOWER(:ident)
+                           OR u.phone = :ident)
+                    RETURNING prt.id::text AS id, prt.user_id::text AS user_id
+                    """
+                ),
+                {"oh": otp_hash, "ident": payload.identifier.strip()},
+            )
+        ).mappings().first()
+
+    if not token_row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid, already used, or expired password reset token.",
+        )
+
+    user_id = str(token_row["user_id"])
+    client_ip = (
+        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        or (request.client.host if request.client else None)
+    )
+    await set_pg_audit_actor(db, user_id, client_ip=client_ip)
+
+    await db.execute(
+        text(
+            """
+            UPDATE users
+            SET password_hash = :password_hash,
+                password_changed_at = NOW(),
+                updated_at = NOW()
+            WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
+            """
+        ),
+        {"password_hash": hash_password(payload.new_password), "uid": user_id},
+    )
+    await revoke_all_user_refresh_tokens(tenant.tenant_id, user_id)
+
+    await db.execute(
+        text(
+            """
+            INSERT INTO audit_logs (
+                actor_user_id, action, table_name, record_id, new_values
+            )
+            VALUES (
+                CAST(:uid AS uuid), 'PASSWORD_RESET_COMPLETED', 'users', CAST(:uid AS uuid),
+                CAST(:meta AS jsonb)
+            )
+            """
+        ),
+        {
+            "uid": user_id,
+            "meta": json.dumps({"token_id": token_row["id"], "refresh_tokens_invalidated": True}),
+        },
+    )
+    return {"status": "password_reset_completed", "refresh_tokens_invalidated": True}

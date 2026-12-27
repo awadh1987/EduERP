@@ -48,6 +48,7 @@ const INITIAL_FORM: PublicAdmissionInput = {
 };
 
 const STATUS_STYLE: Record<string, string> = {
+  INQUIRY: 'text-slate-600',
   APPLIED: 'text-[#1E3A8A]',
   DOC_REVIEW: 'text-amber-700',
   EXAM: 'text-amber-700',

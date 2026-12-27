@@ -2,26 +2,43 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 from datetime import date
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.grade_matrix import validate_section_gender_compatibility
+from app.core.sector_rules import validate_admission_sector_rules
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
     require_permission,
 )
+from app.core.state_machines import validate_admission_transition
 from app.core.tenancy import (
     TenantContext,
     get_tenant_db,
     resolve_tenant,
 )
+from app.modules.sis.dossier_service import (
+    calculate_dossier_completeness,
+    compute_expiry_flag,
+    render_student_id_card_and_dossier_html,
+    store_entity_dossier_file,
+    store_entity_photo,
+    validate_document_verification_transition,
+)
+
+MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
+MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
 
 sis_router = APIRouter(tags=["SIS & Admissions"])
 
@@ -61,7 +78,7 @@ class PublicAdmissionPayload(BaseModel):
 
 
 class ApplicationReviewPayload(BaseModel):
-    status: Literal["DOC_REVIEW", "EXAM", "ACCEPTED", "REJECTED"]
+    status: Literal["APPLIED", "DOC_REVIEW", "EXAM", "ACCEPTED", "REJECTED"]
     documents_checklist: list[DocumentChecklistItem] | None = None
     public_zoning_code: str | None = Field(default=None, max_length=50)
 
@@ -436,18 +453,19 @@ async def list_admission_applications(
 async def review_admission_application(
     application_id: UUID,
     payload: ApplicationReviewPayload,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.review")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Updates application review stage (DOC_REVIEW / EXAM / ACCEPTED / REJECTED) & checklist."""
+    """Updates application review stage enforcing the explicit Admission state machine."""
     app_row = (
         await db.execute(
             text(
                 """
-                SELECT id::text AS id, campus_id::text AS campus_id, status
+                SELECT id::text AS id, campus_id::text AS campus_id, status, public_zoning_code
                 FROM admission_applications
                 WHERE id = CAST(:aid AS uuid)
-                LIMIT 1
+                FOR UPDATE
                 """
             ),
             {"aid": str(application_id)},
@@ -458,11 +476,11 @@ async def review_admission_application(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Admission application not found.")
 
     assert_campus_access(current_user, app_row["campus_id"])
-    if app_row["status"] == "ENROLLED":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Application has already been enrolled as a student.",
-        )
+    next_status = validate_admission_transition(
+        app_row["status"],
+        payload.status,
+        institution_sector=tenant.institution_sector,
+    )
 
     updates = [
         "status = :new_status",
@@ -471,15 +489,20 @@ async def review_admission_application(
     ]
     params: dict[str, Any] = {
         "aid": str(application_id),
-        "new_status": payload.status,
+        "new_status": next_status,
         "reviewer_id": current_user.user_id,
     }
     if payload.documents_checklist is not None:
         updates.append("documents_checklist = CAST(:docs AS jsonb)")
         params["docs"] = json.dumps([d.model_dump() for d in payload.documents_checklist])
     if payload.public_zoning_code is not None:
+        cleaned_zoning = validate_admission_sector_rules(
+            tenant.institution_sector,
+            public_zoning_code=payload.public_zoning_code,
+            require_zoning_now=False,
+        )
         updates.append("public_zoning_code = :zoning_code")
-        params["zoning_code"] = payload.public_zoning_code.strip() or None
+        params["zoning_code"] = cleaned_zoning
 
     updated = (
         await db.execute(
@@ -489,7 +512,7 @@ async def review_admission_application(
                 SET {", ".join(updates)}
                 WHERE id = CAST(:aid AS uuid)
                 RETURNING id::text AS id, application_no, status, documents_checklist,
-                          reviewed_by::text AS reviewed_by, updated_at
+                          public_zoning_code, reviewed_by::text AS reviewed_by, updated_at
                 """
             ),
             params,
@@ -510,7 +533,7 @@ async def approve_and_enroll_application(
     current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.approve")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Approves an admission application and atomically creates student, guardian link, and enrollment."""
+    """Approves an ACCEPTED admission application and atomically creates student, guardian link, and enrollment."""
     app_row = (
         await db.execute(
             text(
@@ -519,7 +542,7 @@ async def approve_and_enroll_application(
                        a.target_academic_year_id::text AS academic_year_id,
                        a.target_program_grade_id::text AS program_grade_id,
                        a.student_name_en, a.student_name_ar, a.date_of_birth, a.gender,
-                       a.guardian_info, a.status,
+                       a.guardian_info, a.status, a.public_zoning_code,
                        c.code AS campus_code, ay.code AS academic_year_code
                 FROM admission_applications a
                 JOIN campuses c ON c.id = a.campus_id
@@ -536,14 +559,16 @@ async def approve_and_enroll_application(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Admission application not found.")
 
     assert_campus_access(current_user, app_row["campus_id"])
-
-    if app_row["status"] == "ENROLLED":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Application is already enrolled.")
-    if app_row["status"] == "REJECTED":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Cannot approve a rejected application. Re-open it via review first.",
-        )
+    validate_admission_transition(
+        app_row["status"],
+        "ENROLLED",
+        institution_sector=tenant.institution_sector,
+    )
+    validate_admission_sector_rules(
+        tenant.institution_sector,
+        public_zoning_code=app_row["public_zoning_code"],
+        require_zoning_now=True,
+    )
 
     section_id_str: str | None = None
     roll_number = payload.roll_number.strip() if payload.roll_number else None
@@ -554,6 +579,7 @@ async def approve_and_enroll_application(
                 text(
                     """
                     SELECT s.id::text AS id, s.capacity,
+                           COALESCE(s.gender_scope, 'MIXED') AS gender_scope,
                            (SELECT COUNT(*) FROM student_enrollments se
                             WHERE se.section_id = s.id AND se.enrollment_status = 'ENROLLED') AS current_count
                     FROM sections s
@@ -575,6 +601,7 @@ async def approve_and_enroll_application(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Section does not match the application's grade/program and academic year.",
             )
+        validate_section_gender_compatibility(app_row["gender"], sec_row["gender_scope"])
         if sec_row["current_count"] >= sec_row["capacity"]:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1168,6 +1195,7 @@ async def get_student_profile(
                 """
                 SELECT id::text AS id, user_id::text AS user_id, admission_no, national_id,
                        full_name_en, full_name_ar, date_of_birth, gender,
+                       photo_url, nationality, blood_group, emergency_contact_json, address,
                        qr_badge_token, status, created_at, updated_at
                 FROM students
                 WHERE id = CAST(:sid AS uuid)
@@ -1245,9 +1273,624 @@ async def get_student_profile(
         )
     ).mappings().all()
 
+    doc_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, student_id::text AS student_id, campus_id::text AS campus_id,
+                       document_type, title_en, title_ar, file_url, file_mime_type,
+                       file_size_bytes, sha256_hash, verification_status, rejection_reason,
+                       issued_at, expires_at, verified_by::text AS verified_by,
+                       verified_at, created_at
+                FROM student_documents
+                WHERE student_id = CAST(:sid AS uuid)
+                ORDER BY created_at DESC
+                """
+            ),
+            {"sid": student["id"]},
+        )
+    ).mappings().all()
+    documents = [
+        {**dict(d), "expiry_flag": compute_expiry_flag(d["expires_at"])}
+        for d in doc_rows
+    ]
+    completeness = calculate_dossier_completeness(
+        "students",
+        documents,
+        has_photo=bool(student["photo_url"]),
+    )
+
     return {
         **dict(student),
         "enrollments": [dict(e) for e in enrollments],
         "guardians": [dict(g) for g in guardians],
         "transfers": [dict(t) for t in transfers],
+        "documents": documents,
+        "dossier_completeness": completeness,
     }
+
+
+# ------------------------------------------------------------------
+# Phase E4: Enhanced Registration, Sibling Auto-Linking, Waitlist,
+# Interviews & Zero-PII Public QR Application Status Tracking
+# ------------------------------------------------------------------
+def build_application_status_token(tenant_slug: str, reference_no: str) -> str:
+    """Generates a deterministic URL-safe status tracking token for /apply/status/[token]."""
+    import hashlib
+
+    raw = f"{tenant_slug.strip().lower()}|{reference_no.strip().upper()}".encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()[:10].upper()
+    clean_ref = "".join(ch for ch in reference_no.upper() if ch.isalnum() or ch == "-")[:24]
+    return f"APPTRK-{clean_ref}-{digest}"
+
+
+def build_public_application_status_view(app_row: dict[str, Any]) -> dict[str, Any]:
+    """Returns strictly sanitized public application status metadata with ZERO PII leak."""
+    return {
+        "valid": True,
+        "reference_no": app_row.get("reference_no"),
+        "status": app_row.get("status"),
+        "institution_sector": app_row.get("institution_sector", "PRIVATE"),
+        "grade_label": app_row.get("grade_label") or app_row.get("program_name_en"),
+        "campus_code": app_row.get("campus_code"),
+        "waitlist_position": app_row.get("waitlist_position"),
+        "interview_scheduled_at": app_row.get("interview_scheduled_at"),
+        "seat_deposit_status": app_row.get("seat_deposit_status", "NOT_REQUIRED"),
+        "sibling_linked": bool(app_row.get("linked_sibling_student_id")),
+        "submitted_at": app_row.get("created_at"),
+    }
+
+
+def validate_dynamic_registration_intake(
+    *,
+    sector: str,
+    tenant_slug: str,
+    guardian_phone: str,
+    existing_guardian_phones: set[str],
+    public_zoning_code: str | None,
+    seat_deposit_amount: float,
+    document_urls: list[str],
+    allergies: list[str] | None = None,
+) -> dict[str, Any]:
+    """Validates Phase E4 dynamic registration rules, tenant-confined media paths, and sibling linking."""
+    normalized_sector = (sector or "PRIVATE").strip().upper()
+    expected_prefix = f"/media/{tenant_slug.strip().lower()}/"
+    for url in document_urls:
+        cleaned = (url or "").strip()
+        if not cleaned.startswith(expected_prefix) or ".." in cleaned or "\\" in cleaned:
+            raise ValueError(
+                f"Uploaded checklist document '{cleaned}' must be confined to '{expected_prefix}'."
+            )
+
+    if normalized_sector == "PUBLIC":
+        if not (public_zoning_code or "").strip():
+            raise ValueError("PUBLIC school registration requires a mandatory catchment public_zoning_code.")
+        seat_deposit_status = "EXEMPT_PUBLIC"
+        effective_deposit = 0.0
+    else:
+        if seat_deposit_amount < 0:
+            raise ValueError("Seat reservation deposit cannot be negative.")
+        seat_deposit_status = "PENDING" if seat_deposit_amount > 0 else "NOT_REQUIRED"
+        effective_deposit = float(seat_deposit_amount)
+
+    normalized_phone = "".join(ch for ch in (guardian_phone or "") if ch.isdigit())
+    normalized_existing = {
+        "".join(ch for ch in p if ch.isdigit()) for p in existing_guardian_phones if p
+    }
+    auto_linked_sibling = bool(normalized_phone and normalized_phone in normalized_existing)
+
+    return {
+        "valid": True,
+        "sector": normalized_sector,
+        "auto_linked_sibling": auto_linked_sibling,
+        "sibling_priority": auto_linked_sibling,
+        "seat_deposit_amount": effective_deposit,
+        "seat_deposit_status": seat_deposit_status,
+        "allergies_recorded": [a.strip() for a in (allergies or []) if a and a.strip()],
+        "verified_media_count": len(document_urls),
+    }
+
+
+class WaitlistAssignPayload(BaseModel):
+    priority_rank: int = Field(..., ge=1, le=5000)
+    sibling_priority: bool = False
+
+
+class InterviewSchedulePayload(BaseModel):
+    interview_scheduled_at: str = Field(..., min_length=8, max_length=64)
+    jitsi_room_url: str | None = Field(default=None, max_length=500)
+
+
+@sis_router.get("/api/v1/sis/admissions/status/{tracking_token}")
+async def public_track_admission_status(
+    tracking_token: str,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Unauthenticated QR application status endpoint exposing status metadata only (zero PII)."""
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT aa.reference_no, aa.status, aa.waitlist_position,
+                       aa.interview_scheduled_at, aa.seat_deposit_status,
+                       aa.linked_sibling_student_id, aa.created_at,
+                       c.code AS campus_code, pg.name_en AS grade_label
+                FROM admission_applications aa
+                LEFT JOIN campuses c ON c.id = aa.campus_id
+                LEFT JOIN programs_or_grades pg ON pg.id = aa.target_program_grade_id
+                WHERE aa.status_tracking_token = :tok
+                LIMIT 1
+                """
+            ),
+            {"tok": tracking_token.strip()},
+        )
+    ).mappings().first()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Application status token not found.",
+        )
+
+    payload = dict(row)
+    payload["institution_sector"] = tenant.institution_sector
+    return build_public_application_status_view(payload)
+
+
+@sis_router.post("/api/v1/sis/admissions/{application_id}/waitlist")
+async def assign_application_waitlist(
+    application_id: UUID,
+    body: WaitlistAssignPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.review")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    app_row = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, campus_id::text AS campus_id,
+                       target_program_grade_id::text AS program_grade_id
+                FROM admission_applications
+                WHERE id = CAST(:aid AS uuid)
+                """
+            ),
+            {"aid": str(application_id)},
+        )
+    ).mappings().first()
+    if not app_row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    assert_campus_access(current_user, app_row["campus_id"])
+
+    await db.execute(
+        text(
+            """
+            INSERT INTO admission_waitlist_entries (
+                application_id, campus_id, program_grade_id, priority_rank, sibling_priority
+            ) VALUES (
+                CAST(:aid AS uuid), CAST(:cid AS uuid), CAST(:pgid AS uuid), :rank, :sib
+            )
+            ON CONFLICT (application_id) DO UPDATE
+            SET priority_rank = EXCLUDED.priority_rank,
+                sibling_priority = EXCLUDED.sibling_priority,
+                updated_at = NOW()
+            """
+        ),
+        {
+            "aid": str(application_id),
+            "cid": app_row["campus_id"],
+            "pgid": app_row["program_grade_id"],
+            "rank": body.priority_rank,
+            "sib": body.sibling_priority,
+        },
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE admission_applications
+            SET waitlist_position = :rank, updated_at = NOW()
+            WHERE id = CAST(:aid AS uuid)
+            """
+        ),
+        {"aid": str(application_id), "rank": body.priority_rank},
+    )
+    await db.commit()
+    return {
+        "application_id": str(application_id),
+        "waitlist_position": body.priority_rank,
+        "sibling_priority": body.sibling_priority,
+    }
+
+
+@sis_router.post("/api/v1/sis/admissions/{application_id}/schedule-interview")
+async def schedule_admission_interview(
+    application_id: UUID,
+    body: InterviewSchedulePayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.review")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    app_row = (
+        await db.execute(
+            text("SELECT campus_id::text AS campus_id FROM admission_applications WHERE id = CAST(:aid AS uuid)"),
+            {"aid": str(application_id)},
+        )
+    ).mappings().first()
+    if not app_row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    assert_campus_access(current_user, app_row["campus_id"])
+
+    await db.execute(
+        text(
+            """
+            UPDATE admission_applications
+            SET interview_scheduled_at = CAST(:dt AS timestamptz),
+                status = CASE WHEN status = 'APPLIED' THEN 'EXAM' ELSE status END,
+                updated_at = NOW()
+            WHERE id = CAST(:aid AS uuid)
+            """
+        ),
+        {"aid": str(application_id), "dt": body.interview_scheduled_at},
+    )
+    await db.commit()
+    return {
+        "application_id": str(application_id),
+        "interview_scheduled_at": body.interview_scheduled_at,
+        "jitsi_room_url": body.jitsi_room_url,
+    }
+
+
+# ------------------------------------------------------------------
+# Phase E7.2: Student 360° Profile Updates, Personal Photo & Official Dossier Files
+# ------------------------------------------------------------------
+class StudentProfileUpdatePayload(BaseModel):
+    nationality: str | None = Field(default=None, max_length=80)
+    blood_group: str | None = Field(default=None, max_length=10)
+    emergency_contact_json: dict[str, Any] | None = None
+    address: str | None = Field(default=None, max_length=500)
+
+
+class StudentDocumentVerifyPayload(BaseModel):
+    verification_status: Literal["PENDING", "VERIFIED", "REJECTED"]
+    rejection_reason: str | None = Field(default=None, max_length=500)
+
+
+async def _load_student_and_enforce_campus(
+    db: AsyncSession,
+    *,
+    student_id: UUID,
+    current_user: AuthenticatedUser,
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, s.admission_no, s.full_name_en, s.full_name_ar,
+                       s.photo_url, s.nationality, s.blood_group, s.qr_badge_token,
+                       s.emergency_contact_json, s.address,
+                       se.campus_id::text AS campus_id,
+                       c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                       pg.name_en AS program_name_en, pg.name_ar AS program_name_ar
+                FROM students s
+                LEFT JOIN LATERAL (
+                    SELECT campus_id, program_grade_id
+                    FROM student_enrollments
+                    WHERE student_id = s.id
+                    ORDER BY enrolled_at DESC
+                    LIMIT 1
+                ) se ON TRUE
+                LEFT JOIN campuses c ON c.id = se.campus_id
+                LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
+                WHERE s.id = CAST(:sid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"sid": str(student_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    if row["campus_id"]:
+        assert_campus_access(current_user, row["campus_id"])
+    return dict(row)
+
+
+@sis_router.patch("/api/v1/sis/students/{student_id}/profile")
+async def update_student_360_profile(
+    student_id: UUID,
+    payload: StudentProfileUpdatePayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Updates extended 360° profile fields (nationality, blood group, emergency contact, address)."""
+    await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    updates = ["updated_at = NOW()"]
+    params: dict[str, Any] = {"sid": str(student_id)}
+    if payload.nationality is not None:
+        updates.append("nationality = :nationality")
+        params["nationality"] = payload.nationality.strip()
+    if payload.blood_group is not None:
+        updates.append("blood_group = :blood_group")
+        params["blood_group"] = payload.blood_group.strip().upper()
+    if payload.emergency_contact_json is not None:
+        updates.append("emergency_contact_json = CAST(:ec AS jsonb)")
+        params["ec"] = json.dumps(payload.emergency_contact_json, ensure_ascii=False)
+    if payload.address is not None:
+        updates.append("address = :address")
+        params["address"] = payload.address.strip()
+
+    updated = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE students
+                SET {', '.join(updates)}
+                WHERE id = CAST(:sid AS uuid)
+                RETURNING id::text AS id, photo_url, nationality, blood_group,
+                          emergency_contact_json, address, updated_at
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(updated)
+
+
+@sis_router.post("/api/v1/sis/students/{student_id}/photo")
+async def upload_student_personal_photo(
+    student_id: UUID,
+    file: UploadFile = File(...),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Uploads student personal photo (PNG/JPG/WebP <= 2 MB) confined to `/media/{slug}/students/{id}/photo.*`."""
+    student = await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    raw_bytes = await file.read()
+    try:
+        photo_url, saved_path, cleaned_old = store_entity_photo(
+            media_root=MEDIA_ROOT,
+            tenant_slug=tenant.slug,
+            entity_kind="students",
+            entity_id=str(student_id),
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            old_photo_url=student.get("photo_url"),
+            media_base_url=MEDIA_BASE_URL,
+        )
+        if not saved_path.resolve().is_relative_to(MEDIA_ROOT.resolve()):
+            raise ValueError("Student photo escaped MEDIA_ROOT boundary.")
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    await db.execute(
+        text("UPDATE students SET photo_url = :url, updated_at = NOW() WHERE id = CAST(:sid AS uuid)"),
+        {"url": photo_url, "sid": str(student_id)},
+    )
+    await db.commit()
+    return {
+        "student_id": str(student_id),
+        "photo_url": photo_url,
+        "previous_photo_cleaned": cleaned_old,
+    }
+
+
+@sis_router.get("/api/v1/sis/students/{student_id}/documents")
+async def list_student_official_documents(
+    student_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Lists official student dossier documents with expiry alert flags and completeness score."""
+    student = await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, student_id::text AS student_id, campus_id::text AS campus_id,
+                       document_type, title_en, title_ar, file_url, file_mime_type,
+                       file_size_bytes, sha256_hash, verification_status, rejection_reason,
+                       issued_at, expires_at, verified_by::text AS verified_by,
+                       verified_at, created_at
+                FROM student_documents
+                WHERE student_id = CAST(:sid AS uuid)
+                ORDER BY created_at DESC
+                """
+            ),
+            {"sid": str(student_id)},
+        )
+    ).mappings().all()
+    items = [{**dict(r), "expiry_flag": compute_expiry_flag(r["expires_at"])} for r in rows]
+    return {
+        "student_id": str(student_id),
+        "items": items,
+        "dossier_completeness": calculate_dossier_completeness(
+            "students", items, has_photo=bool(student.get("photo_url"))
+        ),
+    }
+
+
+@sis_router.post("/api/v1/sis/students/{student_id}/documents", status_code=status.HTTP_201_CREATED)
+async def upload_student_official_document(
+    student_id: UUID,
+    document_type: str = Form(...),
+    title_en: str = Form(...),
+    title_ar: str = Form(...),
+    issued_at: date | None = Form(default=None),
+    expires_at: date | None = Form(default=None),
+    file: UploadFile = File(...),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Uploads an official student record strictly under `/media/{slug}/students/{id}/files/`."""
+    student = await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    raw_bytes = await file.read()
+    try:
+        file_url, saved_path, sha256_hex, size_bytes, mime = store_entity_dossier_file(
+            media_root=MEDIA_ROOT,
+            tenant_slug=tenant.slug,
+            entity_kind="students",
+            entity_id=str(student_id),
+            document_type=document_type,
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            media_base_url=MEDIA_BASE_URL,
+        )
+        if not saved_path.resolve().is_relative_to(MEDIA_ROOT.resolve()):
+            raise ValueError("Student dossier file escaped MEDIA_ROOT boundary.")
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO student_documents (
+                    student_id, campus_id, document_type, title_en, title_ar,
+                    file_url, file_mime_type, file_size_bytes, sha256_hash,
+                    verification_status, issued_at, expires_at, uploaded_by
+                )
+                VALUES (
+                    CAST(:sid AS uuid), CAST(:cid AS uuid), :doc_type, :title_en, :title_ar,
+                    :file_url, :mime, :size_bytes, :sha256,
+                    'PENDING', :issued_at, :expires_at, CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, student_id::text AS student_id, document_type,
+                          title_en, title_ar, file_url, file_mime_type, file_size_bytes,
+                          sha256_hash, verification_status, issued_at, expires_at, created_at
+                """
+            ),
+            {
+                "sid": str(student_id),
+                "cid": student.get("campus_id"),
+                "doc_type": document_type.strip().upper(),
+                "title_en": title_en.strip(),
+                "title_ar": title_ar.strip(),
+                "file_url": file_url,
+                "mime": mime,
+                "size_bytes": size_bytes,
+                "sha256": sha256_hex,
+                "issued_at": issued_at,
+                "expires_at": expires_at,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {**dict(row), "expiry_flag": compute_expiry_flag(row["expires_at"])}
+
+
+@sis_router.patch("/api/v1/sis/students/{student_id}/documents/{document_id}/verify")
+async def verify_student_official_document(
+    student_id: UUID,
+    document_id: UUID,
+    payload: StudentDocumentVerifyPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Transitions a student official document (`PENDING` -> `VERIFIED` / `REJECTED`) with audit trail."""
+    await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    doc = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, verification_status
+                FROM student_documents
+                WHERE id = CAST(:did AS uuid) AND student_id = CAST(:sid AS uuid)
+                FOR UPDATE
+                """
+            ),
+            {"did": str(document_id), "sid": str(student_id)},
+        )
+    ).mappings().first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student document not found.")
+
+    try:
+        next_status = validate_document_verification_transition(
+            doc["verification_status"],
+            payload.verification_status,
+            rejection_reason=payload.rejection_reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    updated = (
+        await db.execute(
+            text(
+                """
+                UPDATE student_documents
+                SET verification_status = :next_status,
+                    rejection_reason = :reason,
+                    verified_by = CAST(:uid AS uuid),
+                    verified_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = CAST(:did AS uuid)
+                RETURNING id::text AS id, student_id::text AS student_id, document_type,
+                          verification_status, rejection_reason,
+                          verified_by::text AS verified_by, verified_at, expires_at
+                """
+            ),
+            {
+                "next_status": next_status,
+                "reason": payload.rejection_reason.strip() if payload.rejection_reason else None,
+                "uid": current_user.user_id,
+                "did": str(document_id),
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {**dict(updated), "expiry_flag": compute_expiry_flag(updated["expires_at"])}
+
+
+@sis_router.get("/api/v1/sis/students/{student_id}/id-card-pdf", response_class=HTMLResponse)
+async def render_student_id_card_pdf(
+    student_id: UUID,
+    locale: str = Query(default="ar", pattern="^(ar|en)$"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> HTMLResponse:
+    """Returns a printable bilingual RTL/LTR Student ID Card & Cumulative Dossier ready for WeasyPrint."""
+    student = await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    docs = (
+        await db.execute(
+            text(
+                """
+                SELECT title_en, title_ar, verification_status, expires_at
+                FROM student_documents
+                WHERE student_id = CAST(:sid AS uuid)
+                ORDER BY created_at DESC
+                """
+            ),
+            {"sid": str(student_id)},
+        )
+    ).mappings().all()
+
+    student_payload = {
+        **student,
+        "grade_label": student.get("program_name_ar") if locale == "ar" else student.get("program_name_en"),
+        "campus_label": student.get("campus_name_ar") if locale == "ar" else student.get("campus_name_en"),
+        "documents": [dict(d) for d in docs],
+    }
+    rendered = render_student_id_card_and_dossier_html(
+        student_payload,
+        tenant_slug=tenant.slug,
+        school_name_ar=tenant.branding_config.get("brand_name_ar", tenant.slug),
+        school_name_en=tenant.branding_config.get("brand_name_en", tenant.slug),
+        locale=locale,
+    )
+    return HTMLResponse(content=rendered)
+
+

@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>EduERP Phase 1 — Database Foundations & Control Plane</title>
-    <meta name="description" content="Multi-tenant School & University ERP database foundations, Alembic migrations for isolated PostgreSQL control and tenant planes, and FastAPI router registry workbench." />
-    <meta property="og:title" content="EduERP Phase 1 — Database Foundations & Control Plane" />
-    <meta property="og:description" content="Multi-tenant School & University ERP database foundations, Alembic migrations for isolated PostgreSQL control and tenant planes, and FastAPI router registry workbench." />
+    <title>School Education Cloud — Multi-Tenant School &amp; University ERP</title>
+    <meta name="description" content="School Education Cloud (سحابة التعليم المدرسي) — Multi-tenant School & University ERP with Database-per-Tenant PostgreSQL isolation, LMS, AI Copilot, and Offline Edge." />
+    <meta property="og:title" content="School Education Cloud — Multi-Tenant School &amp; University ERP" />
+    <meta property="og:description" content="School Education Cloud (سحابة التعليم المدرسي) — Multi-tenant School & University ERP with Database-per-Tenant PostgreSQL isolation, LMS, AI Copilot, and Offline Edge." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -15,8 +15,31 @@
       href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var alias = {
+            'obsidian-midnight': 'obsidian-glass',
+            'classic-light': 'crystal-light-glass',
+            'executive-slate': 'aurora-slate-glass',
+            'warm-sand': 'pearl-sand-glass',
+          };
+          var raw = localStorage.getItem('eduerp_theme') || 'obsidian-glass';
+          var t = alias[raw] || raw;
+          var valid = ['obsidian-glass', 'crystal-light-glass', 'aurora-slate-glass', 'pearl-sand-glass'];
+          if (valid.indexOf(t) === -1) t = 'obsidian-glass';
+          var el = document.documentElement;
+          el.setAttribute('data-theme', t);
+          if (t === 'obsidian-glass' || t === 'aurora-slate-glass') {
+            el.classList.add('dark');
+          } else {
+            el.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

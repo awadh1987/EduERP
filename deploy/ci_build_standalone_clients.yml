@@ -1,0 +1,84 @@
+# ==============================================================================
+# school-erp-saas — Standalone Offline Clients CI Workflow (Android + Windows)
+# ==============================================================================
+# Builds reproducible white-label Android (.apk/.aab) and Windows (.exe) installers
+# across pilot school flavors targeting BASE_DOMAIN=edu-ye.online.
+# Secrets (keystore/PFX passwords) are injected strictly from CI Secret Stores.
+# ==============================================================================
+name: Build Offline Standalone Clients (Android & Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Semantic release version (e.g. 2.6.0)"
+        required: true
+        default: "2.6.0"
+  push:
+    tags:
+      - "client-v*"
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor:
+          - future_academy_ye
+          - sanaa_public_01
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.24.5"
+          channel: "stable"
+      - name: Build white-label Android APK & AAB (${{ matrix.flavor }})
+        env:
+          ALLOW_UNSIGNED_CI: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' && 'true' || 'false' }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${ANDROID_KEYSTORE_PATH}"
+          fi
+          bash mobile_app/scripts/build_android_release.sh "${{ matrix.flavor }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.flavor }}
+          path: mobile_app/dist/${{ matrix.flavor }}/*
+
+  build-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor:
+          - future_academy_ye
+          - sanaa_public_01
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.24.5"
+          channel: "stable"
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+      - name: Build white-label Windows Installer (.exe) (${{ matrix.flavor }})
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_PATH: ${{ runner.temp }}\codesign.pfx
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $skipSign = -not [bool]$env:WINDOWS_CERT_PASSWORD
+          if ($skipSign) {
+            pwsh desktop_app/scripts/build_windows_exe.ps1 -Flavor "${{ matrix.flavor }}" -Version "${{ github.event.inputs.release_version || '2.6.0' }}" -SkipCodeSign
+          } else {
+            pwsh desktop_app/scripts/build_windows_exe.ps1 -Flavor "${{ matrix.flavor }}" -Version "${{ github.event.inputs.release_version || '2.6.0' }}"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.flavor }}
+          path: desktop_app/dist/${{ matrix.flavor }}/*

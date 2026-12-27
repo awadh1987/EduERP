@@ -266,8 +266,8 @@ def build_budget_lines() -> list[BudgetLineSeed]:
             boys_amt, girls_amt = Decimal("0.00"), Decimal("0.00")
         else:
             boys_amt, girls_amt = Decimal("2100000.00"), Decimal("1800000.00")
-        add("4100", "TUITION_REVENUE", "OPEX", m, boys_amt, "MALE", f"Boys Tuition Revenue (M{m:02d})", f"إيرادات رسوم البنين (شهر {m:02d})")
-        add("4100", "TUITION_REVENUE", "OPEX", m, girls_amt, "FEMALE", f"Girls Tuition Revenue (M{m:02d})", f"إيرادات رسوم البنات (شهر {m:02d})")
+        add("4100", "TUITION_REVENUE", "REVENUE", m, boys_amt, "MALE", f"Boys Tuition Revenue (M{m:02d})", f"إيرادات رسوم البنين (شهر {m:02d})")
+        add("4100", "TUITION_REVENUE", "REVENUE", m, girls_amt, "FEMALE", f"Girls Tuition Revenue (M{m:02d})", f"إيرادات رسوم البنات (شهر {m:02d})")
 
     # 2. Operating Expenses (OPEX) — 7,795,000 YER (5,760,000 Utilities/Rent + 2,035,000 Taxes/Zakat)
     for m in range(1, 13):
@@ -418,14 +418,16 @@ async def run_async_import(
                 await conn.execute(
                     text(
                         """
-                        INSERT INTO academic_years (name, start_date, end_date, is_active)
-                        VALUES (:name, :start_date, :end_date, TRUE)
-                        ON CONFLICT (name) DO UPDATE SET is_active = TRUE
+                        INSERT INTO academic_years (code, name_en, name_ar, start_date, end_date, is_current)
+                        VALUES (:code, :name_en, :name_ar, :start_date, :end_date, TRUE)
+                        ON CONFLICT (code) DO UPDATE SET is_current = TRUE
                         RETURNING id
                         """
                     ),
                     {
-                        "name": ACADEMIC_YEAR_CODE,
+                        "code": ACADEMIC_YEAR_CODE,
+                        "name_en": f"Academic Year {ACADEMIC_YEAR_CODE}",
+                        "name_ar": f"العام الدراسي {ACADEMIC_YEAR_CODE}",
                         "start_date": ACADEMIC_YEAR_START,
                         "end_date": ACADEMIC_YEAR_END,
                     },
@@ -651,6 +653,109 @@ async def run_async_import(
                     },
                 )
                 inserted["budget_lines"] += 1
+
+            # 7. Idempotent Opening GL Journal Entries for Paid-in Partner Capital (3100) & Custodian Clearing (1150)
+            total_partner_capital = sum((s.capital_amount for s in shareholders), Decimal("0.00"))
+            if total_partner_capital > Decimal("0.00") and "1102" in gl_map and "3100" in gl_map:
+                existing_eq_je = (
+                    await conn.execute(
+                        text("SELECT id FROM journal_entries WHERE entry_no = 'OPEN-EQ-2026-2027'")
+                    )
+                ).scalar_one_or_none()
+                if existing_eq_je is None:
+                    eq_je_id = (
+                        await conn.execute(
+                            text(
+                                """
+                                INSERT INTO journal_entries (
+                                    entry_no, campus_id, entry_date, reference_type, description, status
+                                )
+                                VALUES (
+                                    'OPEN-EQ-2026-2027', :campus_id, :entry_date, 'EQUITY',
+                                    'Opening Paid-in Partner Capital (7 Partners / 40 Shares)', 'POSTED'
+                                )
+                                RETURNING id
+                                """
+                            ),
+                            {"campus_id": campus_id, "entry_date": ACADEMIC_YEAR_START},
+                        )
+                    ).scalar_one()
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO journal_lines (
+                                journal_entry_id, account_id, debit, credit,
+                                currency_code, fx_rate_used, base_currency_amount
+                            )
+                            VALUES
+                                (:je_id, :bank_acc, :amt, 0.00, :cur, 1.000000, :amt),
+                                (:je_id, :eq_acc, 0.00, :amt, :cur, 1.000000, :amt)
+                            """
+                        ),
+                        {
+                            "je_id": eq_je_id,
+                            "bank_acc": gl_map["1102"],
+                            "eq_acc": gl_map["3100"],
+                            "amt": total_partner_capital,
+                            "cur": BASE_CURRENCY,
+                        },
+                    )
+                    await conn.execute(
+                        text("UPDATE shareholders_equity SET journal_entry_id = :je_id WHERE journal_entry_id IS NULL"),
+                        {"je_id": eq_je_id},
+                    )
+                    inserted["gl_opening_entries"] = inserted.get("gl_opening_entries", 0) + 1
+
+            total_open_custodian = sum((c.capital_amount for c in custodians), Decimal("0.00"))
+            if total_open_custodian > Decimal("0.00") and "1150" in gl_map and "1200" in gl_map:
+                existing_cust_je = (
+                    await conn.execute(
+                        text("SELECT id FROM journal_entries WHERE entry_no = 'OPEN-CUST-2026-2027'")
+                    )
+                ).scalar_one_or_none()
+                if existing_cust_je is None:
+                    cust_je_id = (
+                        await conn.execute(
+                            text(
+                                """
+                                INSERT INTO journal_entries (
+                                    entry_no, campus_id, entry_date, reference_type, description, status
+                                )
+                                VALUES (
+                                    'OPEN-CUST-2026-2027', :campus_id, :entry_date, 'CUSTODIAN',
+                                    'Opening Custodian / Collector Clearing Balance (GL 1150)', 'POSTED'
+                                )
+                                RETURNING id
+                                """
+                            ),
+                            {"campus_id": campus_id, "entry_date": ACADEMIC_YEAR_START},
+                        )
+                    ).scalar_one()
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO journal_lines (
+                                journal_entry_id, account_id, debit, credit,
+                                currency_code, fx_rate_used, base_currency_amount
+                            )
+                            VALUES
+                                (:je_id, :cust_acc, :amt, 0.00, :cur, 1.000000, :amt),
+                                (:je_id, :ar_acc, 0.00, :amt, :cur, 1.000000, :amt)
+                            """
+                        ),
+                        {
+                            "je_id": cust_je_id,
+                            "cust_acc": gl_map["1150"],
+                            "ar_acc": gl_map["1200"],
+                            "amt": total_open_custodian,
+                            "cur": BASE_CURRENCY,
+                        },
+                    )
+                    await conn.execute(
+                        text("UPDATE custodian_clearing_entries SET journal_entry_id = :je_id WHERE journal_entry_id IS NULL"),
+                        {"je_id": cust_je_id},
+                    )
+                    inserted["gl_opening_entries"] = inserted.get("gl_opening_entries", 0) + 1
     finally:
         await engine.dispose()
     return inserted

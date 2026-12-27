@@ -619,7 +619,7 @@ class TestAsyncFinanceAndSyncScaffolding(unittest.IsolatedAsyncioTestCase):
         sync_src = (BACKEND_ROOT / "app/modules/sync/cloud_sync_router.py").read_text(encoding="utf-8")
         self.assertIn("processed_sync_events", sync_src)
         self.assertIn("duplicate_event_ids", sync_src)
-        self.assertIn("GREATEST(0, stock_qty + :delta)", sync_src)
+        self.assertIn("GREATEST(0, quantity_on_hand + :delta)", sync_src)
         self.assertIn("GREATEST(marked_at, :ts)", sync_src)
         self.assertIn("COALESCE(origin_node_id, 'CLOUD') <> :edge_node_id", sync_src)
 
@@ -652,7 +652,7 @@ class TestPostCutoverAuditAndReleaseGates(unittest.TestCase):
             db_name="tenant_future_academy_ye",
             reachable=True,
             ping_ms=245.5,
-            alembic_head="0003_equity_budget_fx_and_stages",
+            alembic_head="0004_accounting_remediation",
             gl_total_debit=Decimal("100000.00"),
             gl_total_credit=Decimal("99500.00"),
             outbox_counts={"QUEUED": 3, "FAILED": 1, "DEAD_LETTER": 2},
@@ -661,7 +661,10 @@ class TestPostCutoverAuditAndReleaseGates(unittest.TestCase):
                 "trg_audit_student_invoices": "O",
                 "trg_audit_payment_receipts": "O",
                 "trg_audit_journal_entries": "O",
+                "trg_audit_journal_lines": "O",
                 "trg_audit_exam_results": "O",
+                "trg_gl_entry_balanced": "O",
+                "trg_prevent_posted_je_mutation": "O",
             },
             edge_nodes_raw=[
                 {

@@ -22,11 +22,14 @@ from sqlalchemy.ext.asyncio import (
 
 
 class Settings(BaseSettings):
-    CONTROL_DATABASE_URL: str = "postgresql+asyncpg://erp_admin:changeme@pgbouncer:6432/erp_control_plane"
-    POSTGRES_ADMIN_URL: str = "postgresql+asyncpg://erp_admin:changeme@postgres:5432/postgres"
+    APP_ENV: str = "development"
+    ALLOW_DEMO_LOGIN: bool = False
+    COOKIE_SECURE: bool | None = None
+    CONTROL_DATABASE_URL: str = "postgresql+asyncpg://erp_admin@pgbouncer:6432/erp_control_plane"
+    POSTGRES_ADMIN_URL: str = "postgresql+asyncpg://erp_admin@postgres:5432/postgres"
     REDIS_URL: str = "redis://redis:6379/0"
-    TENANT_DB_ENCRYPTION_KEY: str = "CHANGE_ME_32_BYTE_SECRET_KEY_HERE!!"
-    PLATFORM_ADMIN_API_KEY: str = "CHANGE_ME_PLATFORM_SUPER_ADMIN_KEY"
+    TENANT_DB_ENCRYPTION_KEY: str = ""
+    PLATFORM_ADMIN_API_KEY: str = ""
     BASE_DOMAIN: str = "erpdomain.com"
     EDGE_MODE: bool = False
     EDGE_TENANT_DB_URL: str | None = None
@@ -38,9 +41,73 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
+_PLACEHOLDER_PREFIXES = ("CHANGE_ME", "REPLACE_ME", "EXAMPLE_", "DEV_ONLY", "DUMMY_")
+
+
+def _is_weak_or_placeholder_secret(value: str, min_length: int) -> bool:
+    cleaned = (value or "").strip()
+    if len(cleaned) < min_length:
+        return True
+    upper = cleaned.upper()
+    if any(upper.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES):
+        return True
+    if cleaned.lower() in {"secret", "password", "admin", "default", "test", "demo"}:
+        return True
+    return False
+
+
+def validate_production_secrets(env_map: dict[str, str] | None = None) -> list[str]:
+    """Fail-fast startup validator enforcing strong secrets and disabled demo shortcuts in production.
+
+    Returns an empty list when valid (or non-production). Raises RuntimeError in production
+    when any required secret is missing, placeholder-prefixed, too short, or unsafe flags are set.
+    """
+    import os
+
+    source = env_map if env_map is not None else os.environ
+    app_env = (source.get("APP_ENV") or settings.APP_ENV or "development").strip().lower()
+    if app_env not in {"production", "prod"}:
+        return []
+
+    errors: list[str] = []
+
+    jwt_secret = source.get("JWT_SECRET_KEY", "")
+    if _is_weak_or_placeholder_secret(jwt_secret, min_length=32):
+        errors.append("JWT_SECRET_KEY must be set to a strong non-placeholder secret (>= 32 chars) in production.")
+
+    enc_key = source.get("TENANT_DB_ENCRYPTION_KEY", settings.TENANT_DB_ENCRYPTION_KEY)
+    if _is_weak_or_placeholder_secret(enc_key, min_length=32):
+        errors.append("TENANT_DB_ENCRYPTION_KEY must be set to a strong non-placeholder secret (>= 32 chars) in production.")
+
+    platform_key = source.get("PLATFORM_ADMIN_API_KEY", settings.PLATFORM_ADMIN_API_KEY)
+    if _is_weak_or_placeholder_secret(platform_key, min_length=24):
+        errors.append("PLATFORM_ADMIN_API_KEY must be set to a strong non-placeholder secret (>= 24 chars) in production.")
+
+    webhook_secret = source.get("PAYMENT_WEBHOOK_SECRET", "")
+    if _is_weak_or_placeholder_secret(webhook_secret, min_length=24):
+        errors.append("PAYMENT_WEBHOOK_SECRET must be set to a strong non-placeholder secret (>= 24 chars) in production.")
+
+    allow_demo_raw = str(source.get("ALLOW_DEMO_LOGIN", settings.ALLOW_DEMO_LOGIN)).strip().lower()
+    if allow_demo_raw in {"1", "true", "yes", "on"}:
+        errors.append("ALLOW_DEMO_LOGIN must be false in production.")
+
+    cors_raw = source.get("CORS_ALLOWED_ORIGINS", "")
+    cors_origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
+    if "*" in cors_origins:
+        errors.append("CORS_ALLOWED_ORIGINS cannot contain wildcard '*' in production.")
+
+    if errors:
+        raise RuntimeError("Production startup security validation failed: " + " | ".join(errors))
+    return []
+
 
 def _get_fernet() -> Fernet:
-    digest = hashlib.sha256(settings.TENANT_DB_ENCRYPTION_KEY.encode("utf-8")).digest()
+    raw_key = (settings.TENANT_DB_ENCRYPTION_KEY or "").strip()
+    if not raw_key or raw_key.startswith("CHANGE_ME"):
+        raise RuntimeError(
+            "TENANT_DB_ENCRYPTION_KEY must be configured via environment variable before encrypting or decrypting tenant credentials."
+        )
+    digest = hashlib.sha256(raw_key.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 
 
@@ -69,11 +136,18 @@ class TenantContext:
     hide_platform_branding: bool
 
 
+# PgBouncer transaction pooling requires disabling asyncpg server-side prepared statements.
+PGBOUNCER_ASYNC_CONNECT_ARGS: dict[str, Any] = {
+    "statement_cache_size": 0,
+    "prepared_statement_cache_size": 0,
+}
+
 control_engine: AsyncEngine = create_async_engine(
     settings.CONTROL_DATABASE_URL,
     pool_pre_ping=True,
     pool_size=10,
     max_overflow=20,
+    connect_args=dict(PGBOUNCER_ASYNC_CONNECT_ARGS),
 )
 ControlSessionLocal = async_sessionmaker(control_engine, expire_on_commit=False)
 
@@ -88,7 +162,7 @@ def get_tenant_sessionmaker(tenant: TenantContext) -> async_sessionmaker[AsyncSe
     if maker is not None:
         return maker
 
-    connect_args: dict[str, Any] = {}
+    connect_args: dict[str, Any] = dict(PGBOUNCER_ASYNC_CONNECT_ARGS)
     if tenant.db_ssl_mode in {"require", "verify-ca", "verify-full"}:
         connect_args["ssl"] = "require"
 

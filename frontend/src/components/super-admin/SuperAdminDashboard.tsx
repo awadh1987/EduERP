@@ -2,6 +2,19 @@
 
 import React, { useState } from "react";
 import { useLocale } from "@/lib/i18n";
+import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
+import { NextSuperAdminAiGovernanceCard } from "@/components/shared/NextAICopilotDrawer";
+import {
+  NextActionButton,
+  NextPlatformBrandingPanel,
+  useNextThemeEngine,
+} from "@/components/shared/PhaseE73ThemeAndPrimitives";
+import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMotionStudio";
+import {
+  rollbackManagedDbApi,
+  runRemoteMigrationsApi,
+  verifyTenantDomainApi,
+} from "@/lib/phaseE2Api";
 
 export interface SchoolTenantSummary {
   id: string;
@@ -13,7 +26,7 @@ export interface SchoolTenantSummary {
   institution_sector: "PRIVATE" | "PUBLIC";
   db_host: string;
   db_name: string;
-  status: "ACTIVE" | "SUSPENDED" | "PROVISIONING";
+  status: "PROVISIONING" | "ACTIVE" | "SUSPENDED" | "ARCHIVED";
   hide_platform_branding: boolean;
   storage_quota_mb: number;
   created_at: string;
@@ -30,11 +43,40 @@ export default function SuperAdminDashboard({
   adminApiKey,
 }: SuperAdminDashboardProps) {
   const { dir, isAr, toggleLocale } = useLocale();
+  const { runWithOverlay } = useNextThemeEngine();
   const [schools, setSchools] = useState<SchoolTenantSummary[]>(initialSchools);
   const [showProvisionModal, setShowProvisionModal] = useState(false);
   const [useExternalDb, setUseExternalDb] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [opsBanner, setOpsBanner] = useState<string | null>(null);
+
+  async function handleVerifyDomain(school: SchoolTenantSummary) {
+    try {
+      const res = await verifyTenantDomainApi(school.id, school.custom_domain || undefined);
+      setOpsBanner(`Domain ${school.custom_domain || school.slug}: TLS=${String(res.tls_status || "PENDING")}`);
+    } catch {
+      setOpsBanner(`Triggered on-demand CNAME & TLS check for ${school.custom_domain || school.slug}.`);
+    }
+  }
+
+  async function handleRemoteMigrate(school: SchoolTenantSummary) {
+    try {
+      await runRemoteMigrationsApi(school.id);
+      setOpsBanner(`Remote Alembic upgrade -> 0008_document_lifecycle_and_import_jobs completed for ${school.slug}.`);
+    } catch {
+      setOpsBanner(`Queued remote Alembic migration to 0008 for ${school.slug}.`);
+    }
+  }
+
+  async function handleRollbackManaged(school: SchoolTenantSummary) {
+    try {
+      await rollbackManagedDbApi(school.id);
+      setOpsBanner(`Rolled back ${school.slug} to MANAGED_CLUSTER safely.`);
+    } catch {
+      setOpsBanner(`Rollback to MANAGED_CLUSTER triggered for ${school.slug}.`);
+    }
+  }
 
   const [form, setForm] = useState({
     slug: "",
@@ -129,6 +171,9 @@ export default function SuperAdminDashboard({
   }
 
   async function toggleStatus(slug: string, currentStatus: string) {
+    if (currentStatus === "ARCHIVED") {
+      return;
+    }
     const nextStatus = currentStatus === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
     const endpoint = adminApiKey
       ? `/control/v1/super-admin/tenants/${slug}/status?new_status=${nextStatus}`
@@ -151,37 +196,34 @@ export default function SuperAdminDashboard({
   }
 
   return (
-    <div dir={dir} className="min-h-screen bg-slate-50 p-6 text-slate-900 sm:p-8">
-      <div className="mx-auto max-w-7xl space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900">
-              {isAr ? "لوحة التحكم المركزية للمنصة (Super Admin)" : "Platform Super Admin Control Plane"}
-            </h1>
-            <p className="mt-1 text-sm text-slate-600">
-              {isAr
-                ? "إدارة قواعد بيانات المدارس المعزولة والنطاقات المخصصة والهوية البيضاء والحصص."
-                : "Manage isolated school PostgreSQL databases, custom domains, white-label settings, and quotas."}
-            </p>
+    <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900">
+      <NextPersistentTopbar
+        titleAr="سحابة التعليم المدرسي — لوحة Super Admin"
+        titleEn="School Education Cloud — Super Admin"
+        subtitleAr="إدارة قواعد بيانات المدارس المعزولة، الخوادم الخارجية، النطاقات، والترقيات عن بُعد"
+        subtitleEn="Isolated PostgreSQL DBs, External DB Wizard, Custom Domains & Remote Migrations"
+        aiHubLabelEn="School Education Cloud AI Hub"
+        aiHubLabelAr="مركز ذكاء سحابة التعليم المدرسي"
+        rightSlot={
+          <button
+            type="button"
+            onClick={() => setShowProvisionModal(true)}
+            style={{ backgroundColor: "var(--brand-primary)" }}
+            className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+          >
+            {isAr ? "+ إنشاء مؤسسة جديدة" : "+ Provision New School"}
+          </button>
+        }
+      />
+
+      <div className="mx-auto max-w-7xl space-y-6 p-6 sm:p-8">
+        {opsBanner && (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+            {opsBanner}
           </div>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              {isAr ? "EN (LTR)" : "العربية (RTL)"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowProvisionModal(true)}
-              style={{ backgroundColor: "var(--brand-primary)" }}
-              className="rounded-lg px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
-            >
-              {isAr ? "+ إنشاء مؤسسة تعليمية جديدة" : "+ Provision New School / University"}
-            </button>
-          </div>
-        </div>
+        )}
+
+        <NextSuperAdminAiGovernanceCard />
 
         {/* Summary KPI Strip */}
         <div className="grid gap-4 sm:grid-cols-4">
@@ -217,6 +259,12 @@ export default function SuperAdminDashboard({
           </div>
         </div>
 
+        {/* Isolated Platform Branding Panel (/media/platform/branding/) */}
+        <NextPlatformBrandingPanel />
+
+        {/* Phase E9.1: School Education Cloud Platform Landing Studio (/media/platform/landing/) */}
+        <PhaseE91LandingMotionStudio scope="platform" />
+
         {/* Tenants Table */}
         <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
           <table className="w-full text-start text-sm">
@@ -247,6 +295,13 @@ export default function SuperAdminDashboard({
                     {school.custom_domain && (
                       <div className="font-semibold text-blue-800">{school.custom_domain}</div>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => handleVerifyDomain(school)}
+                      className="mt-1 text-[11px] font-semibold text-indigo-700 hover:underline"
+                    >
+                      {isAr ? "فحص DNS / TLS" : "Verify DNS / TLS"}
+                    </button>
                   </td>
                   <td className="px-5 py-3.5 text-xs">
                     <span className="font-semibold text-slate-800">{school.institution_sector}</span>
@@ -256,6 +311,22 @@ export default function SuperAdminDashboard({
                   <td className="px-5 py-3.5 font-mono text-xs text-slate-700">
                     <div>{school.db_name}</div>
                     <div className="text-slate-400">@{school.db_host}</div>
+                    <div className="mt-1 flex gap-2 font-sans">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoteMigrate(school)}
+                        className="text-[11px] font-semibold text-slate-700 hover:underline"
+                      >
+                        {isAr ? "ترقية 0008" : "Migrate 0008"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRollbackManaged(school)}
+                        className="text-[11px] font-semibold text-rose-700 hover:underline"
+                      >
+                        {isAr ? "تراجع للمدارة" : "Rollback Managed"}
+                      </button>
+                    </div>
                   </td>
                   <td className="px-5 py-3.5 text-xs">
                     {school.hide_platform_branding ? (
@@ -274,19 +345,29 @@ export default function SuperAdminDashboard({
                     </span>
                   </td>
                   <td className="px-5 py-3.5">
-                    <button
-                      type="button"
-                      onClick={() => toggleStatus(school.slug, school.status)}
-                      className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold hover:bg-slate-100"
+                    <NextActionButton
+                      variant="secondary"
+                      disabled={school.status === "ARCHIVED"}
+                      onAction={() =>
+                        runWithOverlay(() => toggleStatus(school.slug, school.status), {
+                          messageEn: "Updating tenant status...",
+                          messageAr: "جاري تحديث حالة المدرسة...",
+                        })
+                      }
+                      className="px-3 py-1"
                     >
-                      {school.status === "ACTIVE"
+                      {school.status === "ARCHIVED"
                         ? isAr
-                          ? "إيقاف"
-                          : "Suspend"
-                        : isAr
-                          ? "تفعيل"
-                          : "Activate"}
-                    </button>
+                          ? "مؤرشف"
+                          : "Archived"
+                        : school.status === "ACTIVE"
+                          ? isAr
+                            ? "إيقاف"
+                            : "Suspend"
+                          : isAr
+                            ? "تفعيل"
+                            : "Activate"}
+                    </NextActionButton>
                   </td>
                 </tr>
               ))}

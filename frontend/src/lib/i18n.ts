@@ -70,7 +70,7 @@ const DICTIONARY: Record<Locale, Record<string, string>> = {
     uploadTransferSlip: "Upload Bank Transfer Slip",
     saveChanges: "Save Changes",
     triggerBackup: "Create Encrypted Backup",
-    poweredBy: "Powered by EduERP Cloud",
+    poweredBy: "Powered by School Education Cloud",
   },
 };
 

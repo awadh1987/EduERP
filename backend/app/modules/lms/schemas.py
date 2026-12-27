@@ -1,0 +1,268 @@
+"""Pydantic v2 request schemas for the Enterprise Online Learning Suite (LMS + Virtual Classroom)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class CourseCreate(BaseModel):
+    campus_id: UUID | None = None
+    program_grade_id: UUID
+    section_id: UUID | None = None
+    subject_id: UUID
+    academic_term_id: UUID
+    code: str = Field(..., min_length=2, max_length=40)
+    title_ar: str = Field(..., min_length=2, max_length=240)
+    title_en: str = Field(..., min_length=2, max_length=240)
+    description_ar: str | None = None
+    description_en: str | None = None
+    cover_image_url: str | None = Field(default=None, max_length=500)
+    is_published: bool = False
+    completion_rule: Literal[
+        "ALL_LESSONS",
+        "ALL_LESSONS_AND_ASSESSMENTS",
+        "MIN_SCORE_THRESHOLD",
+        "TEACHER_SIGN_OFF",
+    ] = "ALL_LESSONS_AND_ASSESSMENTS"
+    prerequisite_course_id: UUID | None = None
+    offline_bundle_enabled: bool = False
+
+
+class CourseUpdate(BaseModel):
+    title_ar: str | None = Field(default=None, min_length=2, max_length=240)
+    title_en: str | None = Field(default=None, min_length=2, max_length=240)
+    description_ar: str | None = None
+    description_en: str | None = None
+    cover_image_url: str | None = Field(default=None, max_length=500)
+    is_published: bool | None = None
+    completion_rule: Literal[
+        "ALL_LESSONS",
+        "ALL_LESSONS_AND_ASSESSMENTS",
+        "MIN_SCORE_THRESHOLD",
+        "TEACHER_SIGN_OFF",
+    ] | None = None
+    prerequisite_course_id: UUID | None = None
+    offline_bundle_enabled: bool | None = None
+
+
+class ModuleCreate(BaseModel):
+    sequence_order: int = Field(..., ge=1)
+    title_ar: str = Field(..., min_length=2, max_length=240)
+    title_en: str = Field(..., min_length=2, max_length=240)
+    summary_ar: str | None = None
+    summary_en: str | None = None
+    unlock_at: datetime | None = None
+    prerequisite_module_id: UUID | None = None
+    is_published: bool = True
+
+
+class ModuleUpdate(BaseModel):
+    sequence_order: int | None = Field(default=None, ge=1)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=240)
+    title_en: str | None = Field(default=None, min_length=2, max_length=240)
+    summary_ar: str | None = None
+    summary_en: str | None = None
+    unlock_at: datetime | None = None
+    prerequisite_module_id: UUID | None = None
+    is_published: bool | None = None
+
+
+class LessonCreate(BaseModel):
+    sequence_order: int = Field(..., ge=1)
+    title_ar: str = Field(..., min_length=2, max_length=240)
+    title_en: str = Field(..., min_length=2, max_length=240)
+    lesson_type: Literal[
+        "VIDEO", "DOCUMENT", "SLIDE", "AUDIO", "LINK", "SCORM_H5P", "TEXT_RICH"
+    ]
+    content_media_url: str | None = Field(default=None, max_length=500)
+    external_url: str | None = Field(default=None, max_length=500)
+    body_html_ar: str | None = None
+    body_html_en: str | None = None
+    duration_seconds: int = Field(default=0, ge=0)
+    is_downloadable: bool = False
+    transcript_ar: str | None = None
+    transcript_en: str | None = None
+    is_mandatory: bool = True
+    is_published: bool = True
+
+
+class LessonUpdate(BaseModel):
+    sequence_order: int | None = Field(default=None, ge=1)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=240)
+    title_en: str | None = Field(default=None, min_length=2, max_length=240)
+    content_media_url: str | None = Field(default=None, max_length=500)
+    external_url: str | None = Field(default=None, max_length=500)
+    duration_seconds: int | None = Field(default=None, ge=0)
+    is_downloadable: bool | None = None
+    is_mandatory: bool | None = None
+    is_published: bool | None = None
+
+
+class LessonProgressUpsert(BaseModel):
+    status: Literal["NOT_STARTED", "IN_PROGRESS", "COMPLETED"]
+    watched_seconds: int = Field(default=0, ge=0)
+    last_position_seconds: int = Field(default=0, ge=0)
+
+
+class QuestionBankCreate(BaseModel):
+    campus_id: UUID | None = None
+    subject_id: UUID
+    program_grade_id: UUID | None = None
+    topic: str = Field(..., min_length=2, max_length=160)
+    bloom_level: Literal[
+        "REMEMBER", "UNDERSTAND", "APPLY", "ANALYZE", "EVALUATE", "CREATE"
+    ]
+    difficulty: Literal["EASY", "MEDIUM", "HARD"] = "MEDIUM"
+    question_type: Literal[
+        "MCQ_SINGLE", "MCQ_MULTI", "TRUE_FALSE", "SHORT_ANSWER", "ESSAY", "MATCHING"
+    ]
+    prompt_ar: str = Field(..., min_length=2)
+    prompt_en: str = Field(..., min_length=2)
+    options_json: list[dict[str, Any]] = Field(default_factory=list)
+    correct_answer_json: dict[str, Any] = Field(default_factory=dict)
+    explanation_ar: str | None = None
+    explanation_en: str | None = None
+    default_points: Decimal = Field(default=Decimal("1.00"), gt=Decimal("0"))
+
+
+class AssessmentCreate(BaseModel):
+    course_id: UUID
+    module_id: UUID | None = None
+    exam_id: UUID | None = None
+    title_ar: str = Field(..., min_length=2, max_length=240)
+    title_en: str = Field(..., min_length=2, max_length=240)
+    assessment_type: Literal["QUIZ", "MIDTERM", "FINAL", "PRACTICE"]
+    question_items_json: list[dict[str, Any]] = Field(default_factory=list)
+    time_limit_minutes: int | None = Field(default=None, gt=0)
+    max_attempts: int = Field(default=1, ge=1)
+    shuffle_questions: bool = True
+    shuffle_options: bool = True
+    max_score: Decimal = Field(default=Decimal("100.00"), gt=Decimal("0"))
+    pass_score: Decimal = Field(default=Decimal("50.00"), ge=Decimal("0"))
+    show_answers_after: Literal[
+        "NEVER", "IMMEDIATELY", "AFTER_DUE_DATE", "AFTER_GRADING"
+    ] = "AFTER_GRADING"
+    available_from: datetime | None = None
+    available_until: datetime | None = None
+    is_published: bool = False
+
+
+class StartAttemptPayload(BaseModel):
+    idempotency_key: UUID
+
+
+class SaveAnswerPayload(BaseModel):
+    answers_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class SubmitAttemptPayload(BaseModel):
+    answers_json: dict[str, Any] | None = None
+    manual_queue_short_answer: bool = True
+
+
+class ManualGradeAttemptPayload(BaseModel):
+    final_score: Decimal = Field(..., ge=Decimal("0"))
+    instructor_feedback: str | None = Field(default=None, max_length=2000)
+    notify_student_recipient: str | None = None
+    notify_channel: Literal["WHATSAPP", "SMS", "EMAIL", "PUSH"] = "EMAIL"
+
+
+class AssignmentCreate(BaseModel):
+    course_id: UUID
+    module_id: UUID | None = None
+    lesson_id: UUID | None = None
+    exam_id: UUID | None = None
+    title_ar: str = Field(..., min_length=2, max_length=240)
+    title_en: str = Field(..., min_length=2, max_length=240)
+    instructions_ar: str | None = None
+    instructions_en: str | None = None
+    rubric_criteria_json: list[dict[str, Any]] = Field(default_factory=list)
+    max_score: Decimal = Field(default=Decimal("100.00"), gt=Decimal("0"))
+    due_at: datetime
+    late_policy: Literal["REJECT_LATE", "ALLOW_NO_PENALTY", "PENALTY_PER_DAY"] = "PENALTY_PER_DAY"
+    late_penalty_pct_per_day: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0"), le=Decimal("100"))
+    max_late_days: int = Field(default=5, ge=0)
+    allow_resubmission: bool = True
+    plagiarism_check_enabled: bool = False
+    is_published: bool = False
+
+
+class AssignmentSubmissionPayload(BaseModel):
+    status: Literal["DRAFT", "SUBMITTED", "RESUBMITTED"] = "SUBMITTED"
+    submission_text: str | None = None
+    file_media_url: str | None = Field(default=None, max_length=500)
+
+
+class GradeAssignmentPayload(BaseModel):
+    raw_score: Decimal = Field(..., ge=Decimal("0"))
+    rubric_scores_json: list[dict[str, Any]] = Field(default_factory=list)
+    instructor_feedback: str | None = Field(default=None, max_length=2000)
+
+
+class GradebookSyncPayload(BaseModel):
+    source_type: Literal["ASSESSMENT", "ASSIGNMENT"]
+    source_id: UUID
+    exam_id: UUID | None = None
+    require_maker_checker: bool = True
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class LiveSessionCreate(BaseModel):
+    course_id: UUID
+    module_id: UUID | None = None
+    title_ar: str = Field(..., min_length=2, max_length=240)
+    title_en: str = Field(..., min_length=2, max_length=240)
+    provider: Literal[
+        "JITSI_SELF_HOSTED",
+        "JITSI",
+        "ZOOM",
+        "GOOGLE_MEET",
+        "MS_TEAMS",
+        "TEAMS",
+        "BIGBLUEBUTTON",
+        "CUSTOM_WEBRTC",
+        "CUSTOM_URL",
+    ]
+    meeting_url: str | None = Field(default=None, max_length=500)
+    scheduled_start: datetime
+    scheduled_end: datetime
+    attendance_auto_sync: bool = True
+
+
+class LiveAttendanceEventPayload(BaseModel):
+    action: Literal["JOIN", "LEAVE"]
+    event_time: datetime | None = None
+    student_id: UUID | None = None  # Only honored for teachers/admins; students resolve self
+
+
+class DiscussionCreate(BaseModel):
+    lesson_id: UUID | None = None
+    title_ar: str | None = Field(default=None, max_length=240)
+    title_en: str | None = Field(default=None, max_length=240)
+    body: str = Field(..., min_length=1, max_length=5000)
+
+
+class DiscussionReplyCreate(BaseModel):
+    parent_reply_id: UUID | None = None
+    body: str = Field(..., min_length=1, max_length=4000)
+
+
+class DiscussionModeratePayload(BaseModel):
+    is_pinned: bool | None = None
+    is_resolved: bool | None = None
+    is_locked: bool | None = None
+    endorse_reply_id: UUID | None = None
+
+
+class IssueCertificatePayload(BaseModel):
+    student_id: UUID
+    title_ar: str = Field(..., min_length=2, max_length=240)
+    title_en: str = Field(..., min_length=2, max_length=240)
+    final_grade_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
+    notify_recipient: str | None = None
+    notify_channel: Literal["WHATSAPP", "SMS", "EMAIL", "PUSH"] = "EMAIL"

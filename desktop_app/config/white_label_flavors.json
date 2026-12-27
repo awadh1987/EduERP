@@ -1,0 +1,46 @@
+{
+  "baseDomain": "edu-ye.online",
+  "edgeLanApiUrl": "http://edge.school.local/api/v1",
+  "sqlcipher": {
+    "cipherPageSize": 4096,
+    "kdfIterations": 256000,
+    "keyBytes": 32,
+    "keyStorage": "WINDOWS_DPAPI_CREDENTIAL_VAULT"
+  },
+  "flavors": {
+    "future_academy_ye": {
+      "tenantSlug": "future-academy-ye",
+      "appId": "online.edu_ye.desktop.future_academy",
+      "executableName": "FutureModelAcademyERP.exe",
+      "schoolNameAr": "أكاديمية المستقبل النموذجية",
+      "schoolNameEn": "Future Model Academy",
+      "baseDomain": "edu-ye.online",
+      "customDomain": "",
+      "edgeNodeId": "EDGE1",
+      "receiptPrefix": "EDGE1-RCP",
+      "brandPrimary": "#1E3A8A",
+      "brandSecondary": "#0F766E",
+      "brandAccent": "#D97706",
+      "logoIco": "assets/icons/future_academy_ye.ico",
+      "defaultLocale": "ar",
+      "hidePlatformBranding": true
+    },
+    "sanaa_public_01": {
+      "tenantSlug": "sanaa-public-01",
+      "appId": "online.edu_ye.desktop.sanaa_public_01",
+      "executableName": "SanaaPublic01ERP.exe",
+      "schoolNameAr": "مدرسة صنعاء الثانوية الحكومية 01",
+      "schoolNameEn": "Sanaa Public Secondary School 01",
+      "baseDomain": "edu-ye.online",
+      "customDomain": "",
+      "edgeNodeId": "EDGE-CAMPUS-1",
+      "receiptPrefix": "EDGE1-RCP",
+      "brandPrimary": "#0F766E",
+      "brandSecondary": "#1E3A8A",
+      "brandAccent": "#B45309",
+      "logoIco": "assets/icons/sanaa_public_01.ico",
+      "defaultLocale": "ar",
+      "hidePlatformBranding": true
+    }
+  }
+}

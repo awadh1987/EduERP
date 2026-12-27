@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
+from app.core.security import AuthenticatedUser, require_permission
 from app.core.tenancy import TenantContext, resolve_tenant
 from app.modules.admin_cms.super_admin_and_cms_router import require_platform_super_admin
 from backup_and_recovery_manager import (
@@ -54,8 +55,11 @@ def _list_bundles_in_dir(base: Path) -> list[dict[str, Any]]:
 @school_backup_router.get("")
 async def list_my_school_backups(
     tenant: TenantContext = Depends(resolve_tenant),
+    _user: AuthenticatedUser = Depends(require_permission("admin.backups.read")),
 ) -> dict[str, Any]:
-    per_school_dir = BACKUP_ROOT / "per_school" / tenant.slug
+    per_school_dir = (BACKUP_ROOT / "per_school" / tenant.slug).resolve()
+    if not per_school_dir.is_relative_to(BACKUP_ROOT.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid tenant backup path.")
     return {
         "school": tenant.slug,
         "snapshots": _list_bundles_in_dir(per_school_dir),
@@ -66,6 +70,7 @@ async def list_my_school_backups(
 async def trigger_my_school_backup(
     background_tasks: BackgroundTasks,
     tenant: TenantContext = Depends(resolve_tenant),
+    _user: AuthenticatedUser = Depends(require_permission("admin.backups.write")),
 ) -> dict[str, str]:
     background_tasks.add_task(backup_single_school, tenant.slug, "manual", True)
     return {
@@ -78,9 +83,15 @@ async def trigger_my_school_backup(
 async def restore_my_school_snapshot(
     bundle_name: str,
     tenant: TenantContext = Depends(resolve_tenant),
+    _user: AuthenticatedUser = Depends(require_permission("admin.backups.write")),
 ) -> dict[str, str]:
     safe_name = os.path.basename(bundle_name)
-    bundle_path = BACKUP_ROOT / "per_school" / tenant.slug / safe_name
+    if not safe_name or safe_name in {".", ".."} or safe_name != bundle_name:
+        raise HTTPException(status_code=400, detail="Invalid backup snapshot name.")
+    tenant_backup_root = (BACKUP_ROOT / "per_school" / tenant.slug).resolve()
+    bundle_path = (tenant_backup_root / safe_name).resolve()
+    if not bundle_path.is_relative_to(tenant_backup_root):
+        raise HTTPException(status_code=400, detail="Backup path escapes tenant directory.")
     if not bundle_path.exists():
         raise HTTPException(status_code=404, detail="Backup snapshot not found.")
     await restore_school_from_bundle(slug=tenant.slug, bundle_dir=bundle_path)

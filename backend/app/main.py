@@ -16,24 +16,36 @@ from app.core.tenancy import (
     dispose_all_engines,
     resolve_tenant,
     settings,
+    validate_production_secrets,
 )
 from app.modules.academics.router import academics_router
+from app.modules.admin_cms.external_db_and_domains_router import external_db_router
+from app.modules.admin_cms.landing_motion_router import landing_motion_router
 from app.modules.admin_cms.super_admin_and_cms_router import (
     cms_router,
     super_admin_router,
 )
+from app.modules.ai.router import ai_router
+from app.modules.approvals.router import approvals_router
 from app.modules.attendance.router import attendance_router
 from app.modules.auth.router import auth_router
 from app.modules.backups.backup_router import (
     school_backup_router,
     super_admin_backup_router,
 )
-from app.modules.branding.branding_router import branding_router
+from app.modules.branding.branding_router import branding_router, platform_branding_router
+from app.modules.campus_life.router import campus_life_router
 from app.modules.communications.communications_service import comms_router
+from app.modules.curricula.router import curricula_router
+from app.modules.documents.router import documents_router
 from app.modules.finance.router import finance_router
+from app.modules.finance.subledgers_router import subledgers_router
 from app.modules.hr.router import hr_router
+from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
+from app.modules.media.media_pipeline_router import media_pipeline_router
 from app.modules.operations.router import operations_router
+from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
 from app.modules.sync.cloud_sync_router import cloud_sync_router
 
@@ -50,6 +62,7 @@ ALLOW_CREDENTIALS = "*" not in ALLOWED_ORIGINS
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    validate_production_secrets()
     MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
     yield
     await dispose_all_engines()
@@ -124,20 +137,32 @@ async def tenant_bootstrap(
 
 
 # ------------------------------------------------------------------
-# Registered Routers (Phases 1–5: Control, Auth/SIS, Academics, Finance/HR/Ops, Sync)
+# Registered Routers (Phases 1–5 + E1–E5: Control, Auth/SIS, Academics, AI, Finance/HR/Ops, Sync)
 # ------------------------------------------------------------------
+app.include_router(platform_branding_router)
 app.include_router(branding_router)
 app.include_router(comms_router)
 app.include_router(super_admin_router)
+app.include_router(external_db_router)
 app.include_router(cms_router)
+app.include_router(landing_motion_router)
 app.include_router(school_backup_router)
 app.include_router(super_admin_backup_router)
 app.include_router(auth_router)
 app.include_router(sis_router)
 app.include_router(academics_router)
+app.include_router(curricula_router)
+app.include_router(remote_exams_router)
 app.include_router(attendance_router)
 app.include_router(lms_router)
+app.include_router(documents_router)
+app.include_router(media_pipeline_router)
 app.include_router(finance_router)
+app.include_router(subledgers_router)
 app.include_router(hr_router)
+app.include_router(library_router)
+app.include_router(campus_life_router)
 app.include_router(operations_router)
+app.include_router(ai_router)
+app.include_router(approvals_router)
 app.include_router(cloud_sync_router)

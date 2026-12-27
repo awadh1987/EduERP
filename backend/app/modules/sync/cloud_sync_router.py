@@ -31,14 +31,22 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import AuthenticatedUser, require_permission, set_pg_audit_actor
+from app.core.state_machines import validate_invoice_transition
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
     get_tenant_db,
     resolve_tenant,
 )
-from app.modules.finance.gl_service import post_receipt_journal, quantize_money
+from app.modules.finance.gl_service import (
+    compute_base_currency_amount,
+    post_inventory_sale_journal,
+    post_receipt_journal,
+    quantize_fx,
+    quantize_money,
+    resolve_locked_fx_rate,
+)
 
 cloud_sync_router = APIRouter(prefix="/api/v1/sync", tags=["Offline Edge Sync"])
 
@@ -47,12 +55,35 @@ ALLOWED_SYNC_TABLES = frozenset(
         "payment_receipts",
         "student_attendance",
         "exam_results",
+        "remote_exam_submissions",
         "transport_boarding_logs",
         "behavior_logs",
         "library_loans",
         "inventory_transactions",
     }
 )
+
+MAX_ABS_STOCK_DELTA = 10000
+
+
+def validate_edge_receipt_prefix(receipt_no: str, expected_prefix: str | None = None) -> bool:
+    """Validates collision-free Edge cashier receipt prefix (EDGE*-RCP-...)."""
+    normalized = receipt_no.strip().upper()
+    if not normalized.startswith("EDGE") or "-RCP-" not in normalized:
+        return False
+    if expected_prefix:
+        prefix_clean = expected_prefix.strip().upper().rstrip("-")
+        return normalized.startswith(f"{prefix_clean}-RCP-") or normalized.startswith(f"{prefix_clean}-")
+    return True
+
+
+def clamp_stock_delta(raw_delta: int, max_abs: int = MAX_ABS_STOCK_DELTA) -> int:
+    """Clamps inventory stock_delta within safe operational bounds before atomic GREATEST(0, ...) apply."""
+    if raw_delta > max_abs:
+        return max_abs
+    if raw_delta < -max_abs:
+        return -max_abs
+    return raw_delta
 
 
 # ------------------------------------------------------------------
@@ -182,7 +213,7 @@ async def _apply_payment_receipt(
     db: AsyncSession,
     event: EdgeOutboxEvent,
 ) -> dict[str, Any] | None:
-    """Append-only receipt ingestion with idempotency_key deduplication & GL auto-posting."""
+    """Append-only receipt ingestion with idempotency_key deduplication, FX snapshot & GL auto-posting."""
     p = event.payload
     receipt_id = event.entity_id
     invoice_id = UUID(str(p["invoice_id"]))
@@ -191,17 +222,22 @@ async def _apply_payment_receipt(
     amount = quantize_money(Decimal(str(p["amount"])))
     payment_method = str(p.get("payment_method") or "CASH").upper()
     verification_status = str(p.get("verification_status") or "VERIFIED").upper()
-    reference_no = p.get("reference_no")
+    external_reference = p.get("external_reference") or p.get("reference_no")
+    origin_node_id = str(p.get("origin_node_id") or "EDGE")[:64]
     received_by = UUID(str(p["received_by"])) if p.get("received_by") else None
 
     if amount <= Decimal("0.00"):
         raise ValueError("Payment receipt amount must be positive.")
 
+    if received_by is not None:
+        await set_pg_audit_actor(db, str(received_by))
+
     inv = (
         await db.execute(
             text(
                 """
-                SELECT id, campus_id, net_amount, paid_amount, funding_source
+                SELECT id, student_id, campus_id, status, net_amount, paid_amount, funding_source,
+                       COALESCE(currency_code, 'YER') AS currency_code
                 FROM student_invoices
                 WHERE id = :iid
                 FOR UPDATE
@@ -213,19 +249,45 @@ async def _apply_payment_receipt(
     if not inv:
         raise ValueError(f"Referenced student_invoice {invoice_id} does not exist on Cloud.")
 
+    student_id = UUID(str(p["student_id"])) if p.get("student_id") else inv["student_id"]
+    inv_currency = str(inv["currency_code"]).upper()
+    tx_currency = str(p.get("currency_code") or inv_currency).upper()
+    fx_rate = (
+        quantize_fx(Decimal(str(p["fx_rate_used"])))
+        if p.get("fx_rate_used") is not None
+        else await resolve_locked_fx_rate(db, base_currency="YER", quote_currency=tx_currency)
+    )
+    base_amount = (
+        quantize_money(Decimal(str(p["base_currency_amount"])))
+        if p.get("base_currency_amount") is not None
+        else compute_base_currency_amount(
+            amount, currency_code=tx_currency, fx_rate_used=fx_rate, base_currency="YER"
+        )
+    )
+
+    applied_amount = amount if tx_currency == inv_currency else base_amount
+    net_amt = quantize_money(Decimal(str(inv["net_amount"])))
+    current_paid = quantize_money(Decimal(str(inv["paid_amount"])))
+    if verification_status == "VERIFIED" and current_paid + applied_amount > net_amt:
+        raise ValueError(
+            f"Overpayment rejected for invoice {invoice_id}: paid ({current_paid}) + applied ({applied_amount}) > net ({net_amt})."
+        )
+
     inserted = (
         await db.execute(
             text(
                 """
                 INSERT INTO payment_receipts (
-                    id, receipt_no, invoice_id, amount, payment_method,
-                    reference_no, verification_status, idempotency_key,
-                    received_by, received_at
+                    id, receipt_no, invoice_id, student_id, amount, payment_method,
+                    external_reference, verification_status,
+                    currency_code, fx_rate_used, base_currency_amount,
+                    idempotency_key, origin_node_id, received_by, paid_at
                 )
                 VALUES (
-                    :id, :receipt_no, :invoice_id, :amount, :payment_method,
-                    :reference_no, :verification_status, :idempotency_key,
-                    :received_by, :received_at
+                    :id, :receipt_no, :invoice_id, :student_id, :amount, :payment_method,
+                    :external_reference, :verification_status,
+                    :currency_code, :fx_rate_used, :base_currency_amount,
+                    :idempotency_key, :origin_node_id, :received_by, :paid_at
                 )
                 ON CONFLICT DO NOTHING
                 RETURNING id, receipt_no
@@ -235,13 +297,18 @@ async def _apply_payment_receipt(
                 "id": receipt_id,
                 "receipt_no": receipt_no,
                 "invoice_id": invoice_id,
+                "student_id": student_id,
                 "amount": amount,
                 "payment_method": payment_method,
-                "reference_no": reference_no,
+                "external_reference": external_reference,
                 "verification_status": verification_status,
+                "currency_code": tx_currency,
+                "fx_rate_used": fx_rate,
+                "base_currency_amount": base_amount,
                 "idempotency_key": idempotency_key,
+                "origin_node_id": origin_node_id,
                 "received_by": received_by,
-                "received_at": _as_utc(event.timestamp),
+                "paid_at": _as_utc(event.timestamp),
             },
         )
     ).mappings().first()
@@ -255,9 +322,9 @@ async def _apply_payment_receipt(
         }
 
     if verification_status == "VERIFIED":
-        new_paid = quantize_money(Decimal(str(inv["paid_amount"])) + amount)
-        net_amt = quantize_money(Decimal(str(inv["net_amount"])))
-        new_status = "PAID" if new_paid >= net_amt else "PARTIALLY_PAID"
+        new_paid = quantize_money(current_paid + applied_amount)
+        target_status = "PAID" if new_paid >= net_amt else "PARTIALLY_PAID"
+        new_status = validate_invoice_transition(str(inv.get("status") or "ISSUED"), target_status)
         await db.execute(
             text(
                 """
@@ -278,6 +345,8 @@ async def _apply_payment_receipt(
             payment_method=payment_method,
             funding_source=str(inv["funding_source"]),
             created_by=received_by,
+            currency_code=tx_currency,
+            fx_rate_used=fx_rate,
         )
     return None
 
@@ -600,20 +669,57 @@ async def _apply_inventory_transaction(
     p = event.payload
     item_id = UUID(str(p["item_id"]))
     tx_type = str(p["tx_type"]).upper()
-    qty = int(p["quantity"])
+    raw_qty = int(p.get("stock_delta", p.get("quantity", 0)))
     unit_price = quantize_money(Decimal(str(p.get("unit_price", "0.00"))))
+    actor_id = (
+        UUID(str(p["created_by"]))
+        if p.get("created_by")
+        else (UUID(str(p["performed_by"])) if p.get("performed_by") else None)
+    )
+    ref_student_id = (
+        UUID(str(p["reference_student_id"]))
+        if p.get("reference_student_id")
+        else (UUID(str(p["student_id"])) if p.get("student_id") else None)
+    )
+
+    if actor_id is not None:
+        await set_pg_audit_actor(db, str(actor_id))
+
+    item = (
+        await db.execute(
+            text(
+                """
+                SELECT id, campus_id, sku, COALESCE(unit_cost, 0.00) AS unit_cost
+                FROM inventory_items
+                WHERE id = :iid
+                FOR UPDATE
+                """
+            ),
+            {"iid": item_id},
+        )
+    ).mappings().first()
+    if not item:
+        raise ValueError(f"Referenced inventory_item {item_id} does not exist on Cloud.")
+
+    if "stock_delta" in p:
+        delta = clamp_stock_delta(raw_qty)
+    else:
+        signed_qty = abs(raw_qty) if tx_type in {"STOCK_IN", "TEXTBOOK_RETURN"} else -abs(raw_qty)
+        delta = clamp_stock_delta(signed_qty)
+
+    campus_id = UUID(str(p["campus_id"])) if p.get("campus_id") else item["campus_id"]
 
     inserted = (
         await db.execute(
             text(
                 """
                 INSERT INTO inventory_transactions (
-                    id, item_id, tx_type, quantity, unit_price,
-                    student_id, performed_by, notes, created_at
+                    id, item_id, campus_id, tx_type, stock_delta, unit_price,
+                    reference_student_id, notes, created_by, created_at
                 )
                 VALUES (
-                    :id, :item_id, :tx_type, :qty, :unit_price,
-                    :student_id, :performed_by, :notes, :created_at
+                    :id, :item_id, :campus_id, :tx_type, :stock_delta, :unit_price,
+                    :reference_student_id, :notes, :created_by, :created_at
                 )
                 ON CONFLICT (id) DO NOTHING
                 RETURNING id
@@ -622,29 +728,84 @@ async def _apply_inventory_transaction(
             {
                 "id": event.entity_id,
                 "item_id": item_id,
+                "campus_id": campus_id,
                 "tx_type": tx_type,
-                "qty": qty,
+                "stock_delta": delta,
                 "unit_price": unit_price,
-                "student_id": UUID(str(p["student_id"])) if p.get("student_id") else None,
-                "performed_by": UUID(str(p["performed_by"])) if p.get("performed_by") else None,
+                "reference_student_id": ref_student_id,
                 "notes": p.get("notes"),
+                "created_by": actor_id,
                 "created_at": _as_utc(event.timestamp),
             },
         )
     ).mappings().first()
 
     if inserted:
-        delta = qty if tx_type in {"STOCK_IN", "TEXTBOOK_RETURN"} else -abs(qty)
         await db.execute(
             text(
                 """
                 UPDATE inventory_items
-                SET stock_qty = GREATEST(0, stock_qty + :delta), updated_at = NOW()
+                SET quantity_on_hand = GREATEST(0, quantity_on_hand + :delta)
                 WHERE id = :iid
                 """
             ),
             {"delta": delta, "iid": item_id},
         )
+        if tx_type == "STUDENT_SALE" and unit_price > Decimal("0.00"):
+            qty_sold = abs(delta)
+            sale_total = quantize_money(unit_price * Decimal(qty_sold))
+            cogs_total = quantize_money(Decimal(str(item["unit_cost"])) * Decimal(qty_sold))
+            await post_inventory_sale_journal(
+                db,
+                campus_id=campus_id,
+                transaction_id=event.entity_id,
+                item_sku=str(item["sku"]),
+                sale_amount=sale_total,
+                cost_of_goods_sold=cogs_total,
+                entry_date=_as_utc(event.timestamp).date(),
+                paid_in_cash=bool(p.get("paid_in_cash", True)),
+                created_by=actor_id,
+            )
+    return None
+
+
+async def _apply_remote_exam_submission(
+    db: AsyncSession,
+    event: EdgeOutboxEvent,
+) -> dict[str, Any] | None:
+    """Reconciles a pre-authorized offline/LAN Remote Exam submission upon reconnect."""
+    p = event.payload
+    session_id = UUID(str(p["session_id"]))
+    student_id = UUID(str(p["student_id"]))
+    window_token = str(p.get("offline_window_token") or "").strip()
+    if len(window_token) < 12:
+        raise ValueError("Offline remote exam submission requires a pre-authorized window token.")
+
+    answers_json = json.dumps(p.get("answers") or {}, default=str)
+    submitted_at = _as_utc(event.timestamp)
+    await db.execute(
+        text(
+            """
+            INSERT INTO remote_exam_attempts (
+                id, session_id, student_id, status, answers_json,
+                offline_window_token, submitted_at, updated_at
+            )
+            VALUES (
+                :id, :session_id, :student_id, 'SUBMITTED', CAST(:answers AS jsonb),
+                :window_token, :submitted_at, :submitted_at
+            )
+            ON CONFLICT (id) DO NOTHING
+            """
+        ),
+        {
+            "id": event.entity_id,
+            "session_id": session_id,
+            "student_id": student_id,
+            "answers": answers_json,
+            "window_token": window_token,
+            "submitted_at": submitted_at,
+        },
+    )
     return None
 
 
@@ -652,6 +813,7 @@ _TABLE_HANDLERS = {
     "payment_receipts": _apply_payment_receipt,
     "student_attendance": _apply_student_attendance,
     "exam_results": _apply_exam_result,
+    "remote_exam_submissions": _apply_remote_exam_submission,
     "transport_boarding_logs": _apply_transport_boarding,
     "behavior_logs": _apply_behavior_log,
     "library_loans": _apply_library_loan,
@@ -668,6 +830,7 @@ async def push_edge_sync_batch(
     edge_node: dict[str, Any] = Depends(_authenticate_edge_node),
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     """Ingests Campus Edge outbox events deterministically and returns Cloud delta events."""
     if payload.edge_node_id != edge_node["node_identifier"]:
@@ -680,6 +843,7 @@ async def push_edge_sync_batch(
     duplicate_event_ids: list[str] = []
     rejected_events: list[dict[str, str]] = []
     conflicts_resolved: list[dict[str, Any]] = []
+    event_statuses: list[dict[str, str]] = []
     highest_pushed_seq = int(edge_node.get("last_pushed_seq") or 0)
 
     for ev in payload.events:
@@ -696,6 +860,7 @@ async def push_edge_sync_batch(
         ).scalar_one_or_none()
         if already is not None:
             duplicate_event_ids.append(str(ev.event_id))
+            event_statuses.append({"event_id": str(ev.event_id), "status": "DUPLICATE_IGNORED"})
             continue
 
         handler = _TABLE_HANDLERS.get(ev.entity_table)
@@ -707,6 +872,7 @@ async def push_edge_sync_batch(
                     "reason": f"Table '{ev.entity_table}' is not in the allowlisted Edge sync schema.",
                 }
             )
+            event_statuses.append({"event_id": str(ev.event_id), "status": "REJECTED"})
             continue
 
         try:
@@ -749,6 +915,7 @@ async def push_edge_sync_batch(
                     },
                 )
             accepted_event_ids.append(str(ev.event_id))
+            event_statuses.append({"event_id": str(ev.event_id), "status": "APPLIED"})
             if conflict_note:
                 conflicts_resolved.append(conflict_note)
         except Exception as exc:
@@ -759,6 +926,7 @@ async def push_edge_sync_batch(
                     "reason": str(exc)[:300],
                 }
             )
+            event_statuses.append({"event_id": str(ev.event_id), "status": "REJECTED"})
 
     # Pull Cloud delta events originated by Cloud or peer Campus Edge nodes
     delta_rows = (
@@ -840,8 +1008,10 @@ async def push_edge_sync_batch(
         "tenant_slug": tenant.slug,
         "edge_node_id": edge_node["node_identifier"],
         "sequence_prefix": edge_node["sequence_prefix"],
+        "batch_idempotency_key": idempotency_key,
         "accepted_event_ids": accepted_event_ids,
         "duplicate_event_ids": duplicate_event_ids,
+        "event_statuses": event_statuses,
         "rejected_events": rejected_events,
         "conflicts_resolved": conflicts_resolved,
         "new_last_pulled_seq": new_last_pulled_seq,

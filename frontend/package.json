@@ -1,5 +1,6 @@
 {
-  "name": "eduerp-frontend",
+  "name": "school-education-cloud-frontend",
+  "description": "School Education Cloud — Multi-Tenant School & University SaaS Frontend (Arabic RTL / English LTR)",
   "version": "1.0.0",
   "private": true,
   "scripts": {

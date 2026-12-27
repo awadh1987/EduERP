@@ -1,0 +1,17 @@
+{
+  "TENANT_SLUG": "future-academy-ye",
+  "APPLICATION_ID": "online.edu_ye.future_academy",
+  "SCHOOL_NAME_AR": "أكاديمية المستقبل النموذجية",
+  "SCHOOL_NAME_EN": "Future Model Academy",
+  "BASE_DOMAIN": "edu-ye.online",
+  "CUSTOM_DOMAIN": "",
+  "EDGE_LAN_URL": "http://edge.school.local/api/v1",
+  "EDGE_NODE_ID": "EDGE1",
+  "RECEIPT_PREFIX": "EDGE1-RCP",
+  "BRAND_PRIMARY": "#1E3A8A",
+  "BRAND_SECONDARY": "#0F766E",
+  "BRAND_ACCENT": "#D97706",
+  "BRAND_LOGO_ASSET": "assets/branding/future_academy_ye.png",
+  "DEFAULT_LOCALE": "ar",
+  "HIDE_PLATFORM_BRANDING": true
+}

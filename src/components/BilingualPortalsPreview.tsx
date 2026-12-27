@@ -559,7 +559,9 @@ export function BilingualPortalsPreview({
                   ? isAr
                     ? 'هوية بيضاء كاملة للمؤسسة'
                     : 'Full White-Label Mode (Platform Footer Hidden)'
-                  : 'Powered by EduERP Multi-Tenant Cloud'}
+                  : isAr
+                    ? 'مدعوم من سحابة التعليم المدرسي'
+                    : 'Powered by School Education Cloud'}
               </div>
             </footer>
           </div>

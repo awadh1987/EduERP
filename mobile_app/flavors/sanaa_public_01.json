@@ -1,0 +1,17 @@
+{
+  "TENANT_SLUG": "sanaa-public-01",
+  "APPLICATION_ID": "online.edu_ye.sanaa_public_01",
+  "SCHOOL_NAME_AR": "مدرسة صنعاء الثانوية الحكومية 01",
+  "SCHOOL_NAME_EN": "Sanaa Public Secondary School 01",
+  "BASE_DOMAIN": "edu-ye.online",
+  "CUSTOM_DOMAIN": "",
+  "EDGE_LAN_URL": "http://edge.school.local/api/v1",
+  "EDGE_NODE_ID": "EDGE-CAMPUS-1",
+  "RECEIPT_PREFIX": "EDGE1-RCP",
+  "BRAND_PRIMARY": "#0F766E",
+  "BRAND_SECONDARY": "#1E3A8A",
+  "BRAND_ACCENT": "#B45309",
+  "BRAND_LOGO_ASSET": "assets/branding/sanaa_public_01.png",
+  "DEFAULT_LOCALE": "ar",
+  "HIDE_PLATFORM_BRANDING": true
+}

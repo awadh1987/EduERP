@@ -137,6 +137,19 @@ export function sanitizePublicAssetUrl(url: string | null | undefined): string |
   return null;
 }
 
+function generateNextUuidV4(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 export async function clientApiFetch<T>(
   path: string,
   options: RequestInit & { locale?: "ar" | "en"; token?: string | null } = {},
@@ -144,6 +157,13 @@ export async function clientApiFetch<T>(
   const { locale = "ar", token, headers, ...rest } = options;
   const mergedHeaders = new Headers(headers);
   mergedHeaders.set("Accept-Language", locale);
+  if (!mergedHeaders.has("X-Requested-With")) {
+    mergedHeaders.set("X-Requested-With", "school-erp-web");
+  }
+  const methodUpper = (rest.method ?? "GET").toUpperCase();
+  if (MUTATION_METHODS.has(methodUpper) && !mergedHeaders.has("Idempotency-Key")) {
+    mergedHeaders.set("Idempotency-Key", generateNextUuidV4());
+  }
   if (token) {
     mergedHeaders.set("Authorization", `Bearer ${token}`);
   }
@@ -151,7 +171,11 @@ export async function clientApiFetch<T>(
     mergedHeaders.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, { ...rest, headers: mergedHeaders });
+  const res = await fetch(path, {
+    credentials: rest.credentials ?? "include",
+    ...rest,
+    headers: mergedHeaders,
+  });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {

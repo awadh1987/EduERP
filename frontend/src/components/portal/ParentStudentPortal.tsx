@@ -4,6 +4,15 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import PortalChatAndMediaPanel from "./PortalChatAndMediaPanel";
+import PortalOnlineLearningPanel from "./PortalOnlineLearningPanel";
+import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
+import { NextStudentExamRunnerAndSyllabus } from "@/components/shared/PhaseE3CurriculaAndExams";
+import {
+  NextStaff360Panel,
+  NextStudent360Panel,
+} from "@/components/shared/PhaseE72DossiersPanels";
+import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 
 interface ChildProfile {
   id: string;
@@ -17,7 +26,15 @@ interface ChildProfile {
   termPercent: number;
   recentAttendance: Array<{ date: string; status: "PRESENT" | "LATE" | "ABSENT"; method: string }>;
   homework: Array<{ id: string; subject: string; titleEn: string; titleAr: string; dueDate: string; status: string }>;
-  installments: Array<{ id: string; labelEn: string; labelAr: string; dueDate: string; amount: number; paid: number; status: "PAID" | "PARTIAL" | "UNPAID" | "PENDING_VERIFICATION" }>;
+  installments: Array<{
+    id: string;
+    labelEn: string;
+    labelAr: string;
+    dueDate: string;
+    amount: number;
+    paid: number;
+    status: "DRAFT" | "ISSUED" | "PARTIALLY_PAID" | "PAID" | "VOIDED" | "PARTIAL" | "UNPAID" | "PENDING_VERIFICATION";
+  }>;
 }
 
 const INITIAL_CHILDREN: ChildProfile[] = [
@@ -71,7 +88,7 @@ const INITIAL_CHILDREN: ChildProfile[] = [
         dueDate: "2027-01-10",
         amount: 600,
         paid: 150,
-        status: "PARTIAL",
+        status: "PARTIALLY_PAID",
       },
     ],
   },
@@ -121,9 +138,22 @@ export default function ParentStudentPortal() {
   const [transferAmount, setTransferAmount] = useState("450");
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [portalView, setPortalView] = useState<
+    | "overview"
+    | "student_360"
+    | "teacher_self_360"
+    | "my_courses"
+    | "remote_exams"
+    | "syllabus"
+    | "campus_life"
+    | "lms_summary"
+    | "messages"
+  >("overview");
 
   const activeChild = children.find((c) => c.id === selectedChildId) ?? children[0];
-  const unpaidInstallment = activeChild.installments.find((i) => i.status !== "PAID");
+  const unpaidInstallment = activeChild.installments.find(
+    (i) => i.status === "ISSUED" || i.status === "UNPAID" || i.status === "PARTIALLY_PAID" || i.status === "PARTIAL",
+  );
 
   async function handleUploadTransferProof(e: React.FormEvent) {
     e.preventDefault();
@@ -131,19 +161,30 @@ export default function ParentStudentPortal() {
     const numericAmt = Number(transferAmount);
     if (!Number.isFinite(numericAmt) || numericAmt <= 0) return;
 
+    const idempotencyKey =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+            const r = (Math.random() * 16) | 0;
+            const v = c === "x" ? r : (r & 0x3) | 0x8;
+            return v.toString(16);
+          });
+
     try {
-      const created = await clientApiFetch<{ id: string }>("/api/v1/finance/receipts", {
+      const created = await clientApiFetch<{ id: string }>("/api/v1/finance/portal/bank-transfer", {
         method: "POST",
         locale,
+        headers: {
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify({
           invoice_id: unpaidInstallment.id,
           amount: numericAmt,
-          payment_method: "BANK_TRANSFER",
-          reference_no: bankRef.trim(),
-          idempotency_key: `portal-${unpaidInstallment.id}-${bankRef.trim()}`,
+          external_reference: bankRef.trim(),
+          currency_code: "USD",
         }),
       });
-      if (proofFile) {
+      if (proofFile && created?.id) {
         const fd = new FormData();
         fd.append("file", proofFile);
         await clientApiFetch(`/api/v1/finance/receipts/${created.id}/proof`, {
@@ -181,39 +222,54 @@ export default function ParentStudentPortal() {
 
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-4">
-          <div className="flex items-center gap-4">
-            <Link
-              href="/"
-              style={{ color: "var(--brand-primary)" }}
-              className="text-base font-bold whitespace-nowrap"
-            >
-              {isAr ? brand.brand_name_ar : brand.brand_name_en}
-            </Link>
-            <span className="text-xs text-slate-400">|</span>
-            <span className="text-xs font-medium text-slate-600">
-              {isAr ? "بوابة ولي الأمر والطالب" : "Parent & Student Portal"}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              {isAr ? "EN (LTR)" : "العربية (RTL)"}
-            </button>
-            <Link
-              href="/dashboard"
-              className="text-xs font-medium text-slate-600 hover:underline whitespace-nowrap"
-            >
-              {isAr ? "لوحة الإدارة" : "Staff Dashboard"}
-            </Link>
-          </div>
-        </div>
-      </header>
+      <NextPersistentTopbar
+        titleAr="بوابة ولي الأمر والطالب"
+        titleEn="Parent & Student Portal"
+        subtitleAr={brand.brand_name_ar}
+        subtitleEn={brand.brand_name_en}
+        aiEnabled={true}
+        aiStudentSafeOnly={true}
+        extraCommands={[
+          {
+            id: "portal-remote-exams",
+            labelEn: "Student Remote Exam Runner",
+            labelAr: "منصة الاختبار عن بُعد",
+            onSelect: () => setPortalView("remote_exams"),
+          },
+          {
+            id: "portal-syllabus",
+            labelEn: "Parent & Student Syllabus Roadmap",
+            labelAr: "خارطة المنهج وحزم المذاكرة",
+            onSelect: () => setPortalView("syllabus"),
+          },
+          {
+            id: "portal-student-360",
+            labelEn: "Student 360° Profile & Official Dossier",
+            labelAr: "ملف الطالب الشامل 360° والوثائق الرسمية",
+            onSelect: () => setPortalView("student_360"),
+          },
+          {
+            id: "portal-teacher-360",
+            labelEn: "Teacher 360° Self-Profile & ID Badge",
+            labelAr: "ملف المعلم (عرض ذاتي) وبطاقة الهوية",
+            onSelect: () => setPortalView("teacher_self_360"),
+          },
+          {
+            id: "portal-campus-life",
+            labelEn: "Canteen Wallet, E-Library & Jitsi PTC",
+            labelAr: "محفظة المقصف والمكتبة الرقمية ولقاءات الآباء",
+            onSelect: () => setPortalView("campus_life"),
+          },
+        ]}
+        rightSlot={
+          <Link
+            href="/dashboard"
+            className="text-xs font-medium text-slate-600 hover:underline whitespace-nowrap"
+          >
+            {isAr ? "لوحة الإدارة" : "Staff Dashboard"}
+          </Link>
+        }
+      />
 
       <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
         {/* Child Switcher */}
@@ -277,6 +333,96 @@ export default function ParentStudentPortal() {
           </div>
         </div>
 
+        {/* Portal View Tabs */}
+        <div className="flex flex-wrap gap-2 border-b border-slate-200 text-xs">
+          {(
+            [
+              { id: "overview", ar: "الحضور والأقساط", en: "Attendance & Tuition" },
+              { id: "student_360", ar: "ملف الطالب 360°", en: "Student 360° Dossier" },
+              { id: "teacher_self_360", ar: "ملف المعلم (ذاتي)", en: "Teacher Self-Profile" },
+              { id: "my_courses", ar: "مقرراتي الدراسية", en: "My Courses" },
+              { id: "remote_exams", ar: "الاختبارات عن بُعد", en: "Remote Exam Runner" },
+              { id: "syllabus", ar: "خارطة المنهج", en: "Syllabus Roadmap" },
+              { id: "campus_life", ar: "المحفظة والمكتبة وPTC", en: "Wallet, E-Library & PTC" },
+              { id: "lms_summary", ar: "ملخص التعلم الإلكتروني", en: "Online Learning Summary" },
+              { id: "messages", ar: "المحادثات والملفات المشتركة", en: "Messages & Shared Files" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setPortalView(tab.id)}
+              className={`border-b-2 px-3 py-2 font-semibold ${
+                portalView === tab.id
+                  ? "border-slate-900 text-slate-900"
+                  : "border-transparent text-slate-500 hover:text-slate-900"
+              }`}
+            >
+              {isAr ? tab.ar : tab.en}
+            </button>
+          ))}
+        </div>
+
+        {portalView === "student_360" ? (
+          <NextStudent360Panel readOnly={true} forcedStudentId={activeChild.id} />
+        ) : portalView === "teacher_self_360" ? (
+          <NextStaff360Panel readOnly={true} />
+        ) : portalView === "my_courses" ? (
+          <PortalOnlineLearningPanel
+            mode="student"
+            studentNameEn={activeChild.nameEn}
+            studentNameAr={activeChild.nameAr}
+            admissionNo={activeChild.admissionNo}
+          />
+        ) : portalView === "remote_exams" ? (
+          <NextStudentExamRunnerAndSyllabus
+            mode="exam_runner"
+            studentNameEn={activeChild.nameEn}
+            studentNameAr={activeChild.nameAr}
+            admissionNo={activeChild.admissionNo}
+          />
+        ) : portalView === "syllabus" ? (
+          <NextStudentExamRunnerAndSyllabus
+            mode="syllabus"
+            studentNameEn={activeChild.nameEn}
+            studentNameAr={activeChild.nameAr}
+            admissionNo={activeChild.admissionNo}
+          />
+        ) : portalView === "campus_life" ? (
+          <section className="rounded-lg border border-slate-200 bg-white p-6 space-y-4 text-xs">
+            <h2 className="text-base font-bold text-slate-900">
+              {isAr ? "محفظة الطالب، المكتبة الرقمية، ولقاءات الآباء (Jitsi)" : "Student Wallet, Digital E-Library & Jitsi PTC"}
+            </h2>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                <div className="text-slate-500">{isAr ? "رصيد المحفظة (GL 2150)" : "Prepaid Wallet (GL 2150)"}</div>
+                <div className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">18,500 YER</div>
+              </div>
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-4">
+                <div className="font-semibold text-rose-700">{isAr ? "حساسية محظورة في المقصف" : "POS Auto-Blocked Allergens"}</div>
+                <div className="mt-1 font-mono font-bold text-rose-900">PEANUTS, SESAME</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                <div className="text-slate-500">{isAr ? "لقاء أولياء الأمور (Jitsi)" : "Upcoming PTC (Jitsi)"}</div>
+                <div className="mt-1 font-mono text-sky-700 truncate">meet.eduerp.cloud/ptc-g9</div>
+              </div>
+            </div>
+            <div className="pt-2">
+              <Link href="/apply/status/APPQ-APP-2026-0101" className="font-semibold text-indigo-700 hover:underline">
+                {isAr ? "تتبع حالة طلب قبول أخ جديد عبر QR ←" : "Track Sibling Application Status via QR →"}
+              </Link>
+            </div>
+          </section>
+        ) : portalView === "lms_summary" ? (
+          <PortalOnlineLearningPanel
+            mode="parent"
+            studentNameEn={activeChild.nameEn}
+            studentNameAr={activeChild.nameAr}
+            admissionNo={activeChild.admissionNo}
+          />
+        ) : portalView === "messages" ? (
+          <PortalChatAndMediaPanel />
+        ) : (
         <div className="grid gap-6 lg:grid-cols-2">
           {/* Attendance & Homework */}
           <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-5">
@@ -393,17 +539,19 @@ export default function ParentStudentPortal() {
                     className="mt-1 block w-full text-xs text-slate-600"
                   />
                 </div>
-                <button
+                <NextActionButton
                   type="submit"
-                  style={{ backgroundColor: "var(--brand-accent)" }}
-                  className="rounded-lg px-4 py-2 text-xs font-semibold text-white"
+                  variant="accent"
+                  pill
+                  className="px-4 py-2"
                 >
                   {isAr ? "إرسال إيصال الحوالة للتوثيق" : "Submit Transfer Receipt"}
-                </button>
+                </NextActionButton>
               </form>
             )}
           </section>
         </div>
+        )}
       </main>
     </div>
   );

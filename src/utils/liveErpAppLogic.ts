@@ -30,6 +30,53 @@ export interface DemoUserSession {
   allowedModules: AdminDashboardModuleKey[];
 }
 
+export interface DemoAuthEnvConfig {
+  nodeEnv?: string;
+  mode?: string;
+  allowDemoLogin?: string | boolean;
+}
+
+/**
+ * Gates quick role-switcher shortcuts and prefilled demo credentials behind an
+ * explicit non-production check (`NODE_ENV !== 'production'` and `ALLOW_DEMO_LOGIN !== 'false'`).
+ */
+export function isDemoLoginEnabled(env?: DemoAuthEnvConfig): boolean {
+  const metaEnv = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
+  const procEnv =
+    typeof process !== 'undefined' && process?.env ? process.env : undefined;
+
+  const explicitEnv = env?.nodeEnv ?? env?.mode;
+  const runtimeEnv =
+    (typeof procEnv?.NODE_ENV === 'string' ? procEnv.NODE_ENV : undefined) ??
+    (typeof metaEnv?.MODE === 'string' ? metaEnv.MODE : undefined);
+  const normalizedEnv = (explicitEnv ?? runtimeEnv ?? 'development').trim().toLowerCase();
+
+  const rawFlag =
+    env?.allowDemoLogin ??
+    (metaEnv?.VITE_ALLOW_DEMO_LOGIN as string | boolean | undefined) ??
+    procEnv?.ALLOW_DEMO_LOGIN;
+
+  if (normalizedEnv === 'production' || normalizedEnv === 'prod') {
+    return false;
+  }
+
+  if (typeof rawFlag === 'boolean') {
+    return rawFlag;
+  }
+  if (typeof rawFlag === 'string') {
+    const normalizedFlag = rawFlag.trim().toLowerCase();
+    if (['false', '0', 'no', 'off'].includes(normalizedFlag)) {
+      return false;
+    }
+    if (['true', '1', 'yes', 'on'].includes(normalizedFlag)) {
+      return true;
+    }
+  }
+
+  // Enabled only in non-production preview/dev unless explicitly disabled
+  return true;
+}
+
 export const FUTURE_ACADEMY_PRESET: SchoolBrandPreset = {
   slug: 'future-academy-ye',
   nameAr: 'أكاديمية المستقبل النموذجية',
@@ -133,12 +180,22 @@ const ALL_ADMIN_MODULES: AdminDashboardModuleKey[] = [
   'attendance',
   'timetable',
   'gradebook',
+  'curricula',
+  'remote_exams',
+  'online_learning',
+  'lms_insights',
   'finance',
+  'approvals',
+  'approval_workflows',
   'budget_vs_actual',
   'shareholders_equity',
   'hr_payroll',
   'transport',
   'library_inventory',
+  'health_counseling',
+  'canteen_wallet',
+  'campus_life_hub',
+  'ai_copilot',
   'branding',
   'cms',
   'media',
@@ -189,7 +246,12 @@ export const DEMO_ROLE_PROFILES: Record<DemoRoleKey, DemoUserSession> = {
       'students',
       'academic_grades',
       'attendance',
+      'remote_exams',
       'transport',
+      'health_counseling',
+      'campus_life_hub',
+      'approvals',
+      'ai_copilot',
       'templates',
     ],
   },
@@ -206,9 +268,13 @@ export const DEMO_ROLE_PROFILES: Record<DemoRoleKey, DemoUserSession> = {
     defaultModule: 'finance',
     allowedModules: [
       'finance',
+      'approvals',
       'budget_vs_actual',
       'shareholders_equity',
+      'canteen_wallet',
+      'library_inventory',
       'hr_payroll',
+      'ai_copilot',
       'backups',
     ],
   },
@@ -223,7 +289,19 @@ export const DEMO_ROLE_PROFILES: Record<DemoRoleKey, DemoUserSession> = {
     campusScopeEn: 'Middle & Secondary Wing',
     defaultRoute: '/dashboard',
     defaultModule: 'attendance',
-    allowedModules: ['attendance', 'timetable', 'gradebook', 'students', 'library_inventory'],
+    allowedModules: [
+      'attendance',
+      'timetable',
+      'gradebook',
+      'curricula',
+      'remote_exams',
+      'online_learning',
+      'students',
+      'library_inventory',
+      'campus_life_hub',
+      'approvals',
+      'ai_copilot',
+    ],
   },
   parent_student: {
     role: 'parent_student',

@@ -36,10 +36,17 @@ ReferenceType = Literal[
     "GRANT",
     "EQUITY",
     "CUSTODIAN",
+    "AP_BILL",
+    "AP_PAYMENT",
+    "FIXED_ASSET",
+    "DEPRECIATION",
+    "CLOSING",
+    "REVERSAL",
+    "FX_REVAL",
     "MANUAL",
 ]
 
-# Standard Chart of Accounts codes seeded by backend/seed_tenant.py
+# Standard Chart of Accounts codes seeded by backend/seed_tenant.py & migration 0004
 ACCOUNT_MAIN_CASH = "1101"
 ACCOUNT_BANK_CURRENT = "1102"
 ACCOUNT_ONLINE_CLEARING = "1103"
@@ -48,20 +55,29 @@ ACCOUNT_TUITION_RECEIVABLE = "1200"
 ACCOUNT_MINISTRY_GRANT_RECEIVABLE = "1210"
 ACCOUNT_INVENTORY_ASSET = "1300"
 ACCOUNT_FIXED_ASSETS_IT = "1500"
-ACCOUNT_SALARIES_PAYABLE = "2200"
+ACCOUNT_ACCUMULATED_DEPRECIATION = "1590"
+ACCOUNT_ACCOUNTS_PAYABLE = "2010"
+ACCOUNT_UNEARNED_TUITION = "2100"
+ACCOUNT_SALARIES_PAYABLE = "2150"
 ACCOUNT_TAXES_ZAKAT_PAYABLE = "2200"
 ACCOUNT_PARTNER_CAPITAL = "3100"
 ACCOUNT_SHAREHOLDER_CONTRIBUTIONS = "3110"
+ACCOUNT_RETAINED_SURPLUS = "3110"
 ACCOUNT_TUITION_REVENUE = "4100"
+ACCOUNT_SCHOLARSHIP_CONTRA_REVENUE = "4190"
 ACCOUNT_TRANSPORT_REVENUE = "4200"
 ACCOUNT_STORE_SALES_REVENUE = "4300"
 ACCOUNT_GOVT_GRANTS_REVENUE = "4400"
+ACCOUNT_FX_GAIN = "4410"
+ACCOUNT_COGS = "5050"
 ACCOUNT_SCHOLARSHIP_DISCOUNT_EXPENSE = "5100"
 ACCOUNT_BUS_DRIVERS_WAGES = "5110"
 ACCOUNT_DAILY_LABORERS_INCENTIVES = "5120"
 ACCOUNT_SALARIES_EXPENSE = "5200"
 ACCOUNT_TAXES_ZAKAT_EXPENSE = "5210"
 ACCOUNT_CONSUMABLES_STATIONERY = "5300"
+ACCOUNT_FX_LOSS = "5450"
+ACCOUNT_DEPRECIATION_EXPENSE = "5500"
 
 PAYMENT_METHOD_ASSET_ACCOUNT: dict[str, str] = {
     "CASH": ACCOUNT_MAIN_CASH,
@@ -192,7 +208,7 @@ async def _resolve_account_ids(
         await db.execute(
             text(
                 """
-                SELECT id, code
+                SELECT id, code, COALESCE(allow_posting, TRUE) AS allow_posting
                 FROM gl_accounts
                 WHERE code = ANY(:codes) AND is_active = TRUE
                 """
@@ -201,7 +217,21 @@ async def _resolve_account_ids(
         )
     ).mappings().all()
 
-    code_map = {str(r["code"]): r["id"] for r in rows}
+    code_map: dict[str, UUID] = {}
+    disallowed: list[str] = []
+    for r in rows:
+        code = str(r["code"])
+        if r.get("allow_posting") is False:
+            disallowed.append(code)
+        else:
+            code_map[code] = r["id"]
+
+    if disallowed:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot post directly to summary/header GL accounts: {', '.join(sorted(disallowed))}",
+        )
+
     missing = sorted(account_codes - set(code_map.keys()))
     if missing:
         raise HTTPException(
@@ -209,6 +239,40 @@ async def _resolve_account_ids(
             detail=f"Missing or inactive GL accounts in Chart of Accounts: {', '.join(missing)}",
         )
     return code_map
+
+
+async def _assert_open_fiscal_period(
+    db: AsyncSession,
+    entry_date: date,
+    *,
+    allow_soft_closed: bool = False,
+) -> None:
+    """Rejects journal postings targeting a LOCKED (or SOFT_CLOSED) fiscal period."""
+    period = (
+        await db.execute(
+            text(
+                """
+                SELECT period_code, status
+                FROM fiscal_periods
+                WHERE :entry_date BETWEEN start_date AND end_date
+                ORDER BY start_date DESC
+                LIMIT 1
+                """
+            ),
+            {"entry_date": entry_date},
+        )
+    ).mappings().first()
+    if not period:
+        return
+    p_status = str(period["status"]).upper()
+    if p_status == "LOCKED" or (p_status == "SOFT_CLOSED" and not allow_soft_closed):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Fiscal period '{period['period_code']}' is {p_status}; "
+                f"cannot post journal entry dated {entry_date}."
+            ),
+        )
 
 
 async def post_journal_entry(
@@ -225,9 +289,17 @@ async def post_journal_entry(
     currency_code: str = DEFAULT_BASE_CURRENCY,
     fx_rate_used: Decimal = Decimal("1.000000"),
     base_currency: str = DEFAULT_BASE_CURRENCY,
+    reversed_entry_id: UUID | None = None,
+    bypass_period_lock: bool = False,
 ) -> dict[str, Any]:
-    """Posts an immutable, balanced double-entry journal entry with FX snapshot metadata."""
+    """Posts an immutable, balanced double-entry journal entry with FX snapshot & fiscal-period controls."""
     total_debit, total_credit = validate_balanced_lines(lines)
+    if not bypass_period_lock:
+        await _assert_open_fiscal_period(
+            db,
+            entry_date,
+            allow_soft_closed=(reference_type == "CLOSING"),
+        )
     account_codes = {line.account_code for line in lines}
     account_map = await _resolve_account_ids(db, account_codes)
     norm_currency = currency_code.upper()
@@ -241,11 +313,11 @@ async def post_journal_entry(
                 """
                 INSERT INTO journal_entries (
                     entry_no, campus_id, entry_date, reference_type,
-                    reference_id, description, status, created_by
+                    reference_id, description, status, created_by, reversed_entry_id
                 )
                 VALUES (
                     :entry_no, :campus_id, :entry_date, :reference_type,
-                    :reference_id, :description, 'POSTED', :created_by
+                    :reference_id, :description, 'POSTED', :created_by, :reversed_entry_id
                 )
                 RETURNING id, entry_no, campus_id, entry_date, reference_type, reference_id, status
                 """
@@ -258,10 +330,13 @@ async def post_journal_entry(
                 "reference_id": reference_id,
                 "description": description.strip(),
                 "created_by": created_by,
+                "reversed_entry_id": reversed_entry_id,
             },
         )
     ).mappings().one()
 
+    total_base_debit = Decimal("0.00")
+    total_base_credit = Decimal("0.00")
     for line in lines:
         debit_val = quantize_money(line.debit)
         credit_val = quantize_money(line.credit)
@@ -272,6 +347,10 @@ async def post_journal_entry(
             fx_rate_used=norm_fx,
             base_currency=base_currency,
         )
+        if debit_val > Decimal("0.00"):
+            total_base_debit += base_amt
+        else:
+            total_base_credit += base_amt
         await db.execute(
             text(
                 """
@@ -305,7 +384,99 @@ async def post_journal_entry(
         "fx_rate_used": float(norm_fx),
         "total_debit": float(total_debit),
         "total_credit": float(total_credit),
+        "total_base_debit": float(total_base_debit),
+        "total_base_credit": float(total_base_credit),
         "status": header["status"],
+    }
+
+
+async def reverse_journal_entry(
+    db: AsyncSession,
+    *,
+    journal_entry_id: UUID,
+    reversal_date: date,
+    reason: str,
+    reversed_by: UUID | None = None,
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+) -> dict[str, Any]:
+    """Creates an immutable mirror-image reversal entry and marks the original entry REVERSED."""
+    orig = (
+        await db.execute(
+            text(
+                """
+                SELECT id, entry_no, campus_id, entry_date, reference_type, status
+                FROM journal_entries
+                WHERE id = :je_id
+                FOR UPDATE
+                """
+            ),
+            {"je_id": journal_entry_id},
+        )
+    ).mappings().first()
+    if not orig:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Journal entry not found.")
+    if orig["status"] != "POSTED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only POSTED journal entries can be reversed (current status: {orig['status']}).",
+        )
+
+    orig_lines = (
+        await db.execute(
+            text(
+                """
+                SELECT ga.code AS account_code, jl.debit, jl.credit,
+                       COALESCE(jl.currency_code, :base_cur) AS currency_code,
+                       COALESCE(jl.fx_rate_used, 1.000000) AS fx_rate_used
+                FROM journal_lines jl
+                JOIN gl_accounts ga ON ga.id = jl.account_id
+                WHERE jl.journal_entry_id = :je_id
+                """
+            ),
+            {"je_id": journal_entry_id, "base_cur": base_currency},
+        )
+    ).mappings().all()
+    if len(orig_lines) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Original journal entry has fewer than two lines and cannot be reversed.",
+        )
+
+    mirror_lines = [
+        JournalLineInput(
+            account_code=str(line["account_code"]),
+            debit=quantize_money(line["credit"]),
+            credit=quantize_money(line["debit"]),
+        )
+        for line in orig_lines
+    ]
+    tx_currency = str(orig_lines[0]["currency_code"])
+    tx_fx = quantize_fx(orig_lines[0]["fx_rate_used"])
+
+    rev_entry = await post_journal_entry(
+        db,
+        campus_id=orig["campus_id"],
+        entry_date=reversal_date,
+        reference_type="REVERSAL",
+        reference_id=orig["id"],
+        description=f"Reversal of {orig['entry_no']}: {reason.strip()}",
+        lines=mirror_lines,
+        created_by=reversed_by,
+        entry_prefix="REV-JE",
+        currency_code=tx_currency,
+        fx_rate_used=tx_fx,
+        base_currency=base_currency,
+        reversed_entry_id=orig["id"],
+    )
+
+    await db.execute(
+        text("UPDATE journal_entries SET status = 'REVERSED' WHERE id = :je_id"),
+        {"je_id": journal_entry_id},
+    )
+    return {
+        "reversed_journal_entry_id": str(orig["id"]),
+        "reversed_entry_no": orig["entry_no"],
+        "reversal_journal_entry": rev_entry,
     }
 
 
@@ -416,18 +587,32 @@ async def post_payroll_journal(
     payroll_run_id: UUID,
     period_month: date,
     total_net: Decimal,
+    total_gross: Decimal | None = None,
+    total_deductions: Decimal | None = None,
     disburse_immediately: bool = False,
     created_by: UUID | None = None,
     currency_code: str = DEFAULT_BASE_CURRENCY,
     fx_rate_used: Decimal = Decimal("1.000000"),
 ) -> dict[str, Any]:
-    """Posts monthly payroll accrual (Dr 5200 Salaries Expense / Cr 2200 Payable or 1102 Bank)."""
+    """Posts gross-to-net monthly payroll accrual (DR 5200 Gross / CR 2200 Deductions / CR 2150 Payable or 1102 Bank)."""
     net = quantize_money(total_net)
+    deductions = quantize_money(total_deductions) if total_deductions is not None else Decimal("0.00")
+    gross = quantize_money(total_gross) if total_gross is not None else (net + deductions)
+    if gross != net + deductions:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Payroll gross ({gross}) must equal net ({net}) + deductions ({deductions}).",
+        )
+
     credit_account = ACCOUNT_BANK_CURRENT if disburse_immediately else ACCOUNT_SALARIES_PAYABLE
-    lines = [
-        JournalLineInput(account_code=ACCOUNT_SALARIES_EXPENSE, debit=net),
-        JournalLineInput(account_code=credit_account, credit=net),
+    lines: list[JournalLineInput] = [
+        JournalLineInput(account_code=ACCOUNT_SALARIES_EXPENSE, debit=gross),
     ]
+    if deductions > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=ACCOUNT_TAXES_ZAKAT_PAYABLE, credit=deductions))
+    if net > Decimal("0.00"):
+        lines.append(JournalLineInput(account_code=credit_account, credit=net))
+
     return await post_journal_entry(
         db,
         campus_id=campus_id,
@@ -443,6 +628,40 @@ async def post_payroll_journal(
     )
 
 
+async def post_payroll_disbursement_journal(
+    db: AsyncSession,
+    *,
+    campus_id: UUID,
+    payroll_run_id: UUID,
+    disbursement_date: date,
+    total_net: Decimal,
+    payment_method: str = "BANK_TRANSFER",
+    created_by: UUID | None = None,
+    currency_code: str = DEFAULT_BASE_CURRENCY,
+    fx_rate_used: Decimal = Decimal("1.000000"),
+) -> dict[str, Any]:
+    """Clears GL 2150 Salaries Payable upon bank/cash disbursement (DR 2150 / CR 1102 or 1101)."""
+    net = quantize_money(total_net)
+    asset_account = PAYMENT_METHOD_ASSET_ACCOUNT.get(payment_method, ACCOUNT_BANK_CURRENT)
+    lines = [
+        JournalLineInput(account_code=ACCOUNT_SALARIES_PAYABLE, debit=net),
+        JournalLineInput(account_code=asset_account, credit=net),
+    ]
+    return await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=disbursement_date,
+        reference_type="PAYROLL",
+        reference_id=payroll_run_id,
+        description=f"Payroll Disbursement Settlement ({payment_method})",
+        lines=lines,
+        created_by=created_by,
+        entry_prefix="PAYD-JE",
+        currency_code=currency_code,
+        fx_rate_used=fx_rate_used,
+    )
+
+
 async def post_inventory_sale_journal(
     db: AsyncSession,
     *,
@@ -451,11 +670,13 @@ async def post_inventory_sale_journal(
     item_sku: str,
     sale_amount: Decimal,
     entry_date: date,
+    cost_of_goods_sold: Decimal = Decimal("0.00"),
     paid_in_cash: bool = True,
     created_by: UUID | None = None,
 ) -> dict[str, Any] | None:
-    """Posts commercial school store uniform/book sale to GL."""
+    """Posts commercial school store uniform/book sale and IAS 2 COGS/Inventory relief to GL."""
     amt = quantize_money(sale_amount)
+    cogs = quantize_money(cost_of_goods_sold)
     if amt <= Decimal("0.00"):
         return None
     debit_account = ACCOUNT_MAIN_CASH if paid_in_cash else ACCOUNT_TUITION_RECEIVABLE
@@ -463,6 +684,13 @@ async def post_inventory_sale_journal(
         JournalLineInput(account_code=debit_account, debit=amt),
         JournalLineInput(account_code=ACCOUNT_STORE_SALES_REVENUE, credit=amt),
     ]
+    if cogs > Decimal("0.00"):
+        lines.extend(
+            [
+                JournalLineInput(account_code=ACCOUNT_COGS, debit=cogs),
+                JournalLineInput(account_code=ACCOUNT_INVENTORY_ASSET, credit=cogs),
+            ]
+        )
     return await post_journal_entry(
         db,
         campus_id=campus_id,
@@ -476,13 +704,45 @@ async def post_inventory_sale_journal(
     )
 
 
+async def post_inventory_stock_in_journal(
+    db: AsyncSession,
+    *,
+    campus_id: UUID,
+    transaction_id: UUID,
+    item_sku: str,
+    total_cost: Decimal,
+    entry_date: date,
+    credit_account_code: str = ACCOUNT_ACCOUNTS_PAYABLE,
+    created_by: UUID | None = None,
+) -> dict[str, Any] | None:
+    """Posts inventory receipt into GL 1300 Books & Uniforms Inventory (DR 1300 / CR 2010 AP or 1102 Bank)."""
+    cost = quantize_money(total_cost)
+    if cost <= Decimal("0.00"):
+        return None
+    lines = [
+        JournalLineInput(account_code=ACCOUNT_INVENTORY_ASSET, debit=cost),
+        JournalLineInput(account_code=credit_account_code, credit=cost),
+    ]
+    return await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=entry_date,
+        reference_type="INVENTORY",
+        reference_id=transaction_id,
+        description=f"Inventory Stock-In ({item_sku})",
+        lines=lines,
+        created_by=created_by,
+        entry_prefix="INVN-JE",
+    )
+
+
 async def compute_trial_balance(
     db: AsyncSession,
     *,
     campus_id: UUID | None = None,
     as_of_date: date | None = None,
 ) -> dict[str, Any]:
-    """Computes General Ledger Trial Balance across all posted journal lines."""
+    """Computes Base-Currency General Ledger Trial Balance across POSTED journal lines only."""
     conditions = ["je.status = 'POSTED'"]
     params: dict[str, Any] = {}
     if campus_id is not None:
@@ -502,15 +762,15 @@ async def compute_trial_balance(
                     ga.name_en,
                     ga.name_ar,
                     ga.account_type,
-                    COALESCE(SUM(jl.debit), 0.00) AS total_debit,
-                    COALESCE(SUM(jl.credit), 0.00) AS total_credit
-                FROM gl_accounts ga
-                LEFT JOIN journal_lines jl ON jl.account_id = ga.id
-                LEFT JOIN journal_entries je
-                    ON je.id = jl.journal_entry_id AND {where_sql}
-                WHERE ga.is_active = TRUE
+                    COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
+                    COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
+                FROM journal_lines jl
+                INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
+                INNER JOIN gl_accounts ga ON ga.id = jl.account_id
+                WHERE ga.is_active = TRUE AND {where_sql}
                 GROUP BY ga.id, ga.code, ga.name_en, ga.name_ar, ga.account_type
-                HAVING COALESCE(SUM(jl.debit), 0.00) > 0 OR COALESCE(SUM(jl.credit), 0.00) > 0
+                HAVING COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) > 0
+                    OR COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) > 0
                 ORDER BY ga.code ASC
                 """
             ),
@@ -543,6 +803,7 @@ async def compute_trial_balance(
     return {
         "as_of_date": str(as_of_date or date.today()),
         "campus_id": str(campus_id) if campus_id else None,
+        "base_currency": DEFAULT_BASE_CURRENCY,
         "accounts": accounts,
         "total_debit": float(grand_debit),
         "total_credit": float(grand_credit),
@@ -557,7 +818,7 @@ async def compute_income_statement(
     end_date: date,
     campus_id: UUID | None = None,
 ) -> dict[str, Any]:
-    """Computes P&L / Income Statement (REVENUE vs EXPENSE) for the selected period."""
+    """Computes Base-Currency P&L / Income Statement (REVENUE vs EXPENSE) for the selected period."""
     conditions = [
         "je.status = 'POSTED'",
         "je.entry_date >= :start_date",
@@ -579,8 +840,8 @@ async def compute_income_statement(
                     ga.name_en,
                     ga.name_ar,
                     ga.account_type,
-                    COALESCE(SUM(jl.debit), 0.00) AS total_debit,
-                    COALESCE(SUM(jl.credit), 0.00) AS total_credit
+                    COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
+                    COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.journal_entry_id
                 JOIN gl_accounts ga ON ga.id = jl.account_id
@@ -629,11 +890,160 @@ async def compute_income_statement(
         "start_date": str(start_date),
         "end_date": str(end_date),
         "campus_id": str(campus_id) if campus_id else None,
+        "base_currency": DEFAULT_BASE_CURRENCY,
         "revenues": revenues,
         "expenses": expenses,
         "total_revenue": float(total_revenue),
         "total_expense": float(total_expense),
         "net_surplus": float(net_surplus),
+    }
+
+
+async def compute_balance_sheet(
+    db: AsyncSession,
+    *,
+    as_of_date: date | None = None,
+    campus_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Computes Base-Currency Balance Sheet verifying Assets == Liabilities + Equity + Unclosed Net Surplus."""
+    tb = await compute_trial_balance(db, campus_id=campus_id, as_of_date=as_of_date)
+    assets: list[dict[str, Any]] = []
+    liabilities: list[dict[str, Any]] = []
+    equity: list[dict[str, Any]] = []
+    total_assets = Decimal("0.00")
+    total_liabilities = Decimal("0.00")
+    total_equity = Decimal("0.00")
+    unclosed_revenue = Decimal("0.00")
+    unclosed_expense = Decimal("0.00")
+
+    for acc in tb["accounts"]:
+        bal = quantize_money(acc["net_balance"])
+        acc_type = acc["account_type"]
+        if acc_type == "ASSET":
+            total_assets += bal
+            assets.append(acc)
+        elif acc_type == "LIABILITY":
+            total_liabilities += bal
+            liabilities.append(acc)
+        elif acc_type == "EQUITY":
+            total_equity += bal
+            equity.append(acc)
+        elif acc_type == "REVENUE":
+            unclosed_revenue += bal
+        elif acc_type == "EXPENSE":
+            unclosed_expense += bal
+
+    current_period_surplus = unclosed_revenue - unclosed_expense
+    total_liabilities_and_equity = total_liabilities + total_equity + current_period_surplus
+
+    return {
+        "as_of_date": tb["as_of_date"],
+        "campus_id": tb["campus_id"],
+        "base_currency": DEFAULT_BASE_CURRENCY,
+        "assets": assets,
+        "liabilities": liabilities,
+        "equity": equity,
+        "total_assets": float(total_assets),
+        "total_liabilities": float(total_liabilities),
+        "total_equity": float(total_equity),
+        "current_period_net_surplus": float(current_period_surplus),
+        "total_liabilities_and_equity": float(total_liabilities_and_equity),
+        "is_balanced": total_assets == total_liabilities_and_equity,
+    }
+
+
+async def compute_ar_aging(
+    db: AsyncSession,
+    *,
+    as_of_date: date | None = None,
+    campus_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Computes Accounts Receivable Aging buckets (CURRENT, 1-30, 31-60, 61-90, 90+ days overdue)."""
+    effective_date = as_of_date or date.today()
+    conditions = [
+        "si.status IN ('ISSUED', 'UNPAID', 'PARTIALLY_PAID', 'PARTIAL', 'OVERDUE')",
+        "(si.net_amount - si.paid_amount) > 0",
+    ]
+    params: dict[str, Any] = {"as_of_date": effective_date}
+    if campus_id is not None:
+        conditions.append("si.campus_id = :campus_id")
+        params["campus_id"] = campus_id
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT
+                    si.id,
+                    si.invoice_no,
+                    si.student_id,
+                    s.full_name_en,
+                    s.full_name_ar,
+                    si.funding_source,
+                    si.due_date,
+                    (si.net_amount - si.paid_amount) AS open_amount,
+                    COALESCE(si.currency_code, 'YER') AS currency_code,
+                    COALESCE(si.fx_rate_used, 1.000000) AS fx_rate_used
+                FROM student_invoices si
+                JOIN students s ON s.id = si.student_id
+                WHERE {' AND '.join(conditions)}
+                ORDER BY si.due_date ASC
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    buckets = {
+        "current": Decimal("0.00"),
+        "days_1_30": Decimal("0.00"),
+        "days_31_60": Decimal("0.00"),
+        "days_61_90": Decimal("0.00"),
+        "days_90_plus": Decimal("0.00"),
+    }
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        open_base = compute_base_currency_amount(
+            r["open_amount"],
+            currency_code=str(r["currency_code"]),
+            fx_rate_used=r["fx_rate_used"],
+            base_currency=DEFAULT_BASE_CURRENCY,
+        )
+        days_overdue = (effective_date - r["due_date"]).days
+        if days_overdue <= 0:
+            bucket_key = "current"
+        elif days_overdue <= 30:
+            bucket_key = "days_1_30"
+        elif days_overdue <= 60:
+            bucket_key = "days_31_60"
+        elif days_overdue <= 90:
+            bucket_key = "days_61_90"
+        else:
+            bucket_key = "days_90_plus"
+        buckets[bucket_key] += open_base
+        items.append(
+            {
+                "invoice_id": str(r["id"]),
+                "invoice_no": r["invoice_no"],
+                "student_id": str(r["student_id"]),
+                "student_name_en": r["full_name_en"],
+                "student_name_ar": r["full_name_ar"],
+                "funding_source": r["funding_source"],
+                "due_date": str(r["due_date"]),
+                "days_overdue": max(0, days_overdue),
+                "bucket": bucket_key,
+                "open_base_amount": float(open_base),
+            }
+        )
+
+    total_open = sum(buckets.values(), Decimal("0.00"))
+    return {
+        "as_of_date": str(effective_date),
+        "campus_id": str(campus_id) if campus_id else None,
+        "base_currency": DEFAULT_BASE_CURRENCY,
+        "total_receivable": float(total_open),
+        "buckets": {k: float(v) for k, v in buckets.items()},
+        "items": items,
     }
 
 
@@ -651,7 +1061,7 @@ async def compute_budget_vs_actual(
         ay_row = (
             await db.execute(
                 text(
-                    "SELECT id, name, start_date, end_date FROM academic_years WHERE id = :ay_id"
+                    "SELECT id, code, name_en AS name, start_date, end_date FROM academic_years WHERE id = :ay_id"
                 ),
                 {"ay_id": academic_year_id},
             )
@@ -661,9 +1071,9 @@ async def compute_budget_vs_actual(
             await db.execute(
                 text(
                     """
-                    SELECT id, name, start_date, end_date
+                    SELECT id, code, name_en AS name, start_date, end_date
                     FROM academic_years
-                    ORDER BY is_active DESC, start_date DESC
+                    ORDER BY is_current DESC, start_date DESC
                     LIMIT 1
                     """
                 )
@@ -737,8 +1147,8 @@ async def compute_budget_vs_actual(
                     ga.code AS gl_code,
                     ga.account_type,
                     CASE WHEN je.entry_date <= :h1_cutoff THEN 'H1' ELSE 'H2' END AS period_half,
-                    COALESCE(SUM(jl.debit), 0.00) AS total_debit,
-                    COALESCE(SUM(jl.credit), 0.00) AS total_credit
+                    COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
+                    COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.journal_entry_id
                 JOIN gl_accounts ga ON ga.id = jl.account_id
@@ -780,9 +1190,34 @@ async def compute_budget_vs_actual(
         else:
             bucket["h2_planned"] += quantize_money(br["planned_yer"])
 
-    for (gl_code, _cat, _cc), bucket in grouped.items():
-        bucket["h1_actual"] = actual_by_gl_half.get((gl_code, "H1"), Decimal("0.00"))
-        bucket["h2_actual"] = actual_by_gl_half.get((gl_code, "H2"), Decimal("0.00"))
+    # Assign each (gl_code, period_half) GL actual exactly once (pro-rata across sibling rows sharing a GL code)
+    # so aggregate period totals can never double-count GL actuals (AUD-HIGH-14).
+    keys_by_gl: dict[str, list[tuple[str, str, str]]] = {}
+    for key in sorted(grouped.keys()):
+        keys_by_gl.setdefault(key[0], []).append(key)
+
+    for gl_code, sibling_keys in keys_by_gl.items():
+        for half, p_field, a_field in (
+            ("H1", "h1_planned", "h1_actual"),
+            ("H2", "h2_planned", "h2_actual"),
+        ):
+            total_actual = actual_by_gl_half.get((gl_code, half), Decimal("0.00"))
+            if total_actual == Decimal("0.00"):
+                continue
+            if len(sibling_keys) == 1:
+                grouped[sibling_keys[0]][a_field] = total_actual
+                continue
+            total_planned = sum((grouped[k][p_field] for k in sibling_keys), Decimal("0.00"))
+            allocated = Decimal("0.00")
+            for idx, k in enumerate(sibling_keys):
+                if idx == len(sibling_keys) - 1:
+                    share = quantize_money(total_actual - allocated)
+                elif total_planned > Decimal("0.00"):
+                    share = quantize_money(total_actual * (grouped[k][p_field] / total_planned))
+                else:
+                    share = total_actual if idx == 0 else Decimal("0.00")
+                grouped[k][a_field] = share
+                allocated += share
 
     lines_out: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []

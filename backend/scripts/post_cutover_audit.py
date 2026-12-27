@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -32,15 +33,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+EDGE_RECEIPT_PREFIX_RE = re.compile(r"^EDGE\d+-RCP-[A-Z0-9-]+$")
+
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 REQUIRED_AUDIT_TRIGGERS: tuple[str, ...] = (
     "trg_audit_logs_immutable",
+    "trg_gl_entry_balanced",
+    "trg_prevent_posted_je_mutation",
     "trg_audit_student_invoices",
     "trg_audit_payment_receipts",
     "trg_audit_journal_entries",
+    "trg_audit_journal_lines",
     "trg_audit_exam_results",
 )
 
@@ -75,12 +81,45 @@ class TenantAuditReport:
     outbox_queued: int
     outbox_failed: int
     outbox_dead_letter: int
+    processed_sync_events_count: int = 0
+    edge_replay_status: str = "NOT_APPLICABLE"
+    edge_receipt_prefix_ok: bool = True
+    edge_receipts_sample_count: int = 0
+    cross_tenant_routing_ok: bool = True
     missing_audit_triggers: list[str] = field(default_factory=list)
     disabled_audit_triggers: list[str] = field(default_factory=list)
     edge_nodes: list[EdgeNodeHealth] = field(default_factory=list)
     rollback_triggers_fired: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     healthy: bool = True
+
+
+def validate_edge_receipt_prefix(receipt_numbers: list[str]) -> tuple[bool, list[str]]:
+    """Verifies that offline campus-issued receipts preserve the `EDGE<n>-RCP-...` prefix."""
+    invalid = [
+        r for r in receipt_numbers if not EDGE_RECEIPT_PREFIX_RE.match(str(r or "").strip())
+    ]
+    return len(invalid) == 0, invalid
+
+
+def evaluate_edge_replay_contract(
+    push_response: dict[str, Any],
+    *,
+    expected_event_id: str,
+) -> tuple[bool, str]:
+    """Verifies that replaying a known event to `POST /api/v1/sync/push` returns `DUPLICATE_IGNORED`."""
+    results = push_response.get("results")
+    if not isinstance(results, list):
+        return False, "Missing 'results' list in /api/v1/sync/push response."
+
+    for item in results:
+        if str(item.get("client_event_id") or "") == expected_event_id:
+            status_val = str(item.get("status") or "").upper()
+            if status_val == "DUPLICATE_IGNORED":
+                return True, "VERIFIED_DUPLICATE_IGNORED"
+            return False, f"Expected DUPLICATE_IGNORED for {expected_event_id}, got {status_val!r}."
+
+    return False, f"Replayed event {expected_event_id} not present in /api/v1/sync/push response."
 
 
 def evaluate_edge_node_freshness(
@@ -145,6 +184,11 @@ def evaluate_tenant_audit_snapshot(
     outbox_counts: dict[str, int],
     trigger_states: dict[str, str],
     edge_nodes_raw: list[dict[str, Any]],
+    processed_sync_events_count: int = 0,
+    edge_replay_verified: bool | None = None,
+    edge_receipt_prefix_ok: bool = True,
+    edge_receipts_sample_count: int = 0,
+    cross_tenant_routing_ok: bool = True,
     now_utc: datetime | None = None,
     max_edge_lag_minutes: int = DEFAULT_MAX_EDGE_LAG_MINUTES,
     max_dead_letters: int = DEFAULT_MAX_DEAD_LETTERS,
@@ -156,6 +200,11 @@ def evaluate_tenant_audit_snapshot(
 
     if not reachable:
         rollback_triggers.append("DB_UNREACHABLE: Tenant PostgreSQL database could not be reached.")
+
+    if not cross_tenant_routing_ok:
+        rollback_triggers.append(
+            f"RB-02 ROUTING_MISMATCH: Tenant '{slug}' resolved to unexpected database '{db_name}'."
+        )
 
     if ping_ms is not None and ping_ms > max_p95_latency_ms:
         rollback_triggers.append(
@@ -209,6 +258,23 @@ def evaluate_tenant_audit_snapshot(
         if not edge.healthy and edge.issue:
             warnings.append(f"Edge node {edge.node_identifier}: {edge.issue}")
 
+    if not edge_receipt_prefix_ok:
+        rollback_triggers.append(
+            "EDGE_RECEIPT_PREFIX: Campus edge receipts violated required EDGE<n>-RCP-... numbering convention."
+        )
+
+    if edge_replay_verified is True:
+        edge_replay_status = "VERIFIED_DUPLICATE_IGNORED"
+    elif edge_replay_verified is False:
+        edge_replay_status = "FAILED_REPLAY_CHECK"
+        rollback_triggers.append(
+            "EDGE_SYNC_REPLAY: POST /api/v1/sync/push failed DUPLICATE_IGNORED idempotency verification."
+        )
+    elif edge_reports:
+        edge_replay_status = "READY_DEDUP_TABLE_ACTIVE"
+    else:
+        edge_replay_status = "NOT_APPLICABLE"
+
     healthy = len(rollback_triggers) == 0 and all(e.healthy for e in edge_reports) and dead_letter <= max_dead_letters
 
     return TenantAuditReport(
@@ -223,6 +289,11 @@ def evaluate_tenant_audit_snapshot(
         outbox_queued=queued,
         outbox_failed=failed,
         outbox_dead_letter=dead_letter,
+        processed_sync_events_count=processed_sync_events_count,
+        edge_replay_status=edge_replay_status,
+        edge_receipt_prefix_ok=edge_receipt_prefix_ok,
+        edge_receipts_sample_count=edge_receipts_sample_count,
+        cross_tenant_routing_ok=cross_tenant_routing_ok,
         missing_audit_triggers=missing_triggers,
         disabled_audit_triggers=disabled_triggers,
         edge_nodes=edge_reports,
@@ -247,7 +318,7 @@ def build_dry_run_audit_summary(
         db_name="tenant_future_academy_ye",
         reachable=True,
         ping_ms=14.2,
-        alembic_head="0003_equity_budget_fx_and_stages",
+        alembic_head="0005_state_machines_and_35_grades",
         gl_total_debit=Decimal("75538000.00"),
         gl_total_credit=Decimal("75538000.00"),
         outbox_counts={"QUEUED": 2, "FAILED": 0, "DEAD_LETTER": 0},
@@ -259,12 +330,27 @@ def build_dry_run_audit_summary(
         max_p95_latency_ms=max_p95_latency_ms,
     )
 
+    sample_replay_ok, _ = evaluate_edge_replay_contract(
+        {
+            "results": [
+                {
+                    "client_event_id": "edge-replay-probe-001",
+                    "status": "DUPLICATE_IGNORED",
+                }
+            ]
+        },
+        expected_event_id="edge-replay-probe-001",
+    )
+
+    sample_edge_receipts = ["EDGE1-RCP-2026-0001", "EDGE1-RCP-2026-0002"]
+    edge_prefix_ok, _ = validate_edge_receipt_prefix(sample_edge_receipts)
+
     pilot_edge = evaluate_tenant_audit_snapshot(
         slug="sanaa-public-01",
         db_name="tenant_sanaa_public_01",
         reachable=True,
         ping_ms=19.8,
-        alembic_head="0003_equity_budget_fx_and_stages",
+        alembic_head="0005_state_machines_and_35_grades",
         gl_total_debit=Decimal("18400000.00"),
         gl_total_credit=Decimal("18400000.00"),
         outbox_counts={"QUEUED": 0, "FAILED": 0, "DEAD_LETTER": 0},
@@ -279,6 +365,10 @@ def build_dry_run_audit_summary(
                 "last_pulled_seq": 148,
             }
         ],
+        processed_sync_events_count=148,
+        edge_replay_verified=sample_replay_ok,
+        edge_receipt_prefix_ok=edge_prefix_ok,
+        edge_receipts_sample_count=len(sample_edge_receipts),
         now_utc=now,
         max_edge_lag_minutes=max_edge_lag_minutes,
         max_dead_letters=max_dead_letters,
@@ -383,6 +473,8 @@ async def _audit_live_tenants(
         gl_credit = Decimal("0.00")
         outbox_counts: dict[str, int] = {}
         trigger_states: dict[str, str] = {}
+        processed_sync_events_count = 0
+        cross_tenant_routing_ok = True
 
         t0 = time.perf_counter()
         try:
@@ -398,9 +490,10 @@ async def _audit_live_tenants(
             try:
                 # Enforce read-only session semantics so the audit CLI can never mutate data
                 await conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-                await conn.fetchval("SELECT 1")
+                actual_db = await conn.fetchval("SELECT current_database()")
                 ping_ms = (time.perf_counter() - t0) * 1000.0
                 reachable = True
+                cross_tenant_routing_ok = str(actual_db) == str(row["db_name"])
 
                 alembic_head = await conn.fetchval(
                     "SELECT version_num FROM alembic_version_tenant LIMIT 1"
@@ -408,9 +501,12 @@ async def _audit_live_tenants(
 
                 gl_row = await conn.fetchrow(
                     """
-                    SELECT COALESCE(SUM(debit), 0.00) AS total_debit,
-                           COALESCE(SUM(credit), 0.00) AS total_credit
-                    FROM journal_lines
+                    SELECT
+                        COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_debit,
+                        COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS total_credit
+                    FROM journal_lines jl
+                    JOIN journal_entries je ON je.id = jl.journal_entry_id
+                    WHERE je.status = 'POSTED'
                     """
                 )
                 if gl_row:
@@ -427,6 +523,22 @@ async def _audit_live_tenants(
                 ):
                     outbox_counts[str(ob["status"]).upper()] = int(ob["cnt"])
 
+                sync_cnt = await conn.fetchval("SELECT COUNT(*)::int FROM processed_sync_events")
+                processed_sync_events_count = int(sync_cnt or 0)
+
+                edge_rcp_rows = await conn.fetch(
+                    """
+                    SELECT receipt_number
+                    FROM payment_receipts
+                    WHERE receipt_number LIKE 'EDGE%'
+                    ORDER BY created_at DESC
+                    LIMIT 50
+                    """
+                )
+                edge_rcp_nums = [str(r["receipt_number"]) for r in edge_rcp_rows]
+                edge_receipt_prefix_ok, _ = validate_edge_receipt_prefix(edge_rcp_nums)
+                edge_receipts_sample_count = len(edge_rcp_nums)
+
                 for trg in await conn.fetch(
                     """
                     SELECT tgname, tgenabled::text AS tgenabled
@@ -441,6 +553,8 @@ async def _audit_live_tenants(
                 await conn.close()
         except Exception:
             reachable = False
+            edge_receipt_prefix_ok = True
+            edge_receipts_sample_count = 0
 
         reports.append(
             evaluate_tenant_audit_snapshot(
@@ -454,6 +568,10 @@ async def _audit_live_tenants(
                 outbox_counts=outbox_counts,
                 trigger_states=trigger_states,
                 edge_nodes_raw=edges_by_tenant.get(row["id"], []),
+                processed_sync_events_count=processed_sync_events_count,
+                edge_receipt_prefix_ok=edge_receipt_prefix_ok,
+                edge_receipts_sample_count=edge_receipts_sample_count,
+                cross_tenant_routing_ok=cross_tenant_routing_ok,
                 now_utc=now,
                 max_edge_lag_minutes=max_edge_lag_minutes,
                 max_dead_letters=max_dead_letters,

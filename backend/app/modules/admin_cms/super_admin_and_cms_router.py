@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import AuthenticatedUser, require_permission
+from app.core.state_machines import validate_tenant_transition
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
@@ -30,13 +32,21 @@ from app.core.tenancy import (
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
 MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+ALLOWED_MEDIA_EXTENSIONS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".pdf", ".docx", ".xlsx"}
+)
 
 
 async def require_platform_super_admin(
     x_platform_admin_key: str | None = Header(default=None, alias="X-Platform-Admin-Key"),
 ) -> str:
     """Validates Platform Super Admin API Key using constant-time comparison."""
-    expected = settings.PLATFORM_ADMIN_API_KEY
+    expected = (settings.PLATFORM_ADMIN_API_KEY or "").strip()
+    if not expected or expected.upper().startswith("CHANGE_ME"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Platform Super Admin API key is not configured.",
+        )
     if not x_platform_admin_key or not hmac.compare_digest(x_platform_admin_key, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -220,7 +230,7 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                         :db_provisioning_mode, :db_host, :db_port, :db_name, :db_user,
                         :db_password_encrypted, :db_ssl_mode, 'ACTIVE', CAST(:enabled_modules AS jsonb),
                         :default_locale, :currency_code, :hide_platform_branding,
-                        :storage_quota_mb, '0001_init_tenant_schema'
+                        :storage_quota_mb, '0013_student_teacher_dossiers'
                     )
                     RETURNING id::text AS tenant_id, slug, custom_domain, db_host, db_name, status
                     """
@@ -277,33 +287,53 @@ async def update_tenant_status(
     new_status: str = Query(..., pattern="^(ACTIVE|SUSPENDED|PROVISIONING|ARCHIVED)$"),
 ) -> dict[str, Any]:
     async with ControlSessionLocal() as ctrl_db:
+        current = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, slug, custom_domain, status
+                    FROM tenants
+                    WHERE slug = :slug
+                    FOR UPDATE
+                    """
+                ),
+                {"slug": slug.lower()},
+            )
+        ).mappings().first()
+
+        if not current:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+
+        validated_status = validate_tenant_transition(current["status"], new_status)
+
         row = (
             await ctrl_db.execute(
                 text(
                     """
                     UPDATE tenants
                     SET status = :new_status, updated_at = NOW()
-                    WHERE slug = :slug
+                    WHERE id = CAST(:tid AS uuid)
                     RETURNING id::text, slug, custom_domain, status
                     """
                 ),
-                {"new_status": new_status, "slug": slug.lower()},
+                {"new_status": validated_status, "tid": current["id"]},
             )
-        ).mappings().first()
-
-        if not row:
-            raise HTTPException(status_code=404, detail="Tenant not found.")
+        ).mappings().one()
 
         await ctrl_db.execute(
             text(
                 """
                 INSERT INTO platform_audit_logs
-                    (actor_label, tenant_id, action, resource_type, resource_id, new_values)
+                    (actor_label, tenant_id, action, resource_type, resource_id, old_values, new_values)
                 VALUES
-                    ('platform_super_admin', CAST(:tid AS uuid), 'TENANT_STATUS_UPDATE', 'tenants', :tid, CAST(:vals AS jsonb))
+                    ('platform_super_admin', CAST(:tid AS uuid), 'TENANT_STATUS_UPDATE', 'tenants', :tid, CAST(:old_vals AS jsonb), CAST(:vals AS jsonb))
                 """
             ),
-            {"tid": row["id"], "vals": json.dumps({"status": new_status})},
+            {
+                "tid": row["id"],
+                "old_vals": json.dumps({"status": current["status"]}),
+                "vals": json.dumps({"status": validated_status}),
+            },
         )
         await ctrl_db.commit()
 
@@ -354,6 +384,7 @@ async def get_school_landing_page(
 async def upsert_school_landing_page(
     payload: LandingPageUpsertRequest,
     db: AsyncSession = Depends(get_tenant_db),
+    _user: AuthenticatedUser = Depends(require_permission("admin.cms.write")),
 ) -> dict[str, Any]:
     existing = (
         await db.execute(
@@ -429,6 +460,7 @@ async def upsert_school_landing_page(
 async def list_media_assets(
     folder: str | None = None,
     db: AsyncSession = Depends(get_tenant_db),
+    _user: AuthenticatedUser = Depends(require_permission("admin.cms.read")),
 ) -> list[dict[str, Any]]:
     if folder:
         rows = (
@@ -468,6 +500,7 @@ async def upload_media_asset(
     file: UploadFile = File(...),
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
+    _user: AuthenticatedUser = Depends(require_permission("admin.cms.write")),
 ) -> dict[str, Any]:
     raw_bytes = await file.read()
     max_bytes = 10 * 1024 * 1024  # 10 MB per upload
@@ -477,11 +510,22 @@ async def upload_media_asset(
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
     safe_original = os.path.basename(file.filename or "upload.bin")
     ext = Path(safe_original).suffix.lower()[:10]
+    if ext not in ALLOWED_MEDIA_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file extension '{ext}'. Allowed: {sorted(ALLOWED_MEDIA_EXTENSIONS)}",
+        )
     stored_name = f"{uuid.uuid4().hex[:12]}{ext}"
 
-    target_dir = MEDIA_ROOT / tenant.slug / folder
+    media_root_resolved = MEDIA_ROOT.resolve()
+    target_dir = (media_root_resolved / tenant.slug / folder).resolve()
+    if not target_dir.is_relative_to(media_root_resolved):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media target path.")
     target_dir.mkdir(parents=True, exist_ok=True)
-    (target_dir / stored_name).write_bytes(raw_bytes)
+    target_file = (target_dir / stored_name).resolve()
+    if not target_file.is_relative_to(target_dir):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media file path.")
+    target_file.write_bytes(raw_bytes)
     public_url = f"{MEDIA_BASE_URL}/{tenant.slug}/{folder}/{stored_name}"
 
     row = (

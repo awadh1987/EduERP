@@ -3,23 +3,45 @@ from __future__ import annotations
 
 import calendar
 import json
+import os
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.sector_rules import (
+    get_sector_policy,
+    validate_civil_service_export_allowed,
+)
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
     require_permission,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
-from app.modules.finance.gl_service import post_payroll_journal, quantize_money
+from app.modules.finance.gl_service import (
+    post_payroll_disbursement_journal,
+    post_payroll_journal,
+    quantize_money,
+)
+from app.modules.sis.dossier_service import (
+    calculate_dossier_completeness,
+    compute_expiry_flag,
+    render_staff_id_badge_and_dossier_html,
+    store_entity_dossier_file,
+    store_entity_photo,
+    validate_document_verification_transition,
+)
+
+MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
+MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
 
 hr_router = APIRouter(prefix="/api/v1/hr", tags=["HR & Payroll"])
 
@@ -35,6 +57,10 @@ class StaffProfileCreate(BaseModel):
     designation_ar: str = Field(..., min_length=2, max_length=100)
     contract_type: Literal["FULL_TIME", "PART_TIME", "ADJUNCT", "CIVIL_SERVICE"] = "FULL_TIME"
     civil_service_grade: str | None = Field(default=None, max_length=30)
+    max_weekly_periods: int = Field(default=24, ge=1, le=60)
+    qualifications_json: list[dict[str, Any]] = Field(default_factory=list)
+    specializations_json: list[str] = Field(default_factory=list)
+    emergency_contact_json: dict[str, Any] = Field(default_factory=dict)
     basic_salary: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     allowances_json: dict[str, Decimal] = Field(default_factory=dict)
     bank_iban: str | None = Field(default=None, max_length=64)
@@ -76,6 +102,11 @@ class PayrollGenerateRequest(BaseModel):
 
 class PayrollPostGLRequest(BaseModel):
     disburse_immediately: bool = False
+
+
+class PayrollDisburseRequest(BaseModel):
+    payment_method: Literal["BANK_TRANSFER", "CASH", "CHEQUE"] = "BANK_TRANSFER"
+    disbursement_date: date | None = None
 
 
 # ------------------------------------------------------------------
@@ -646,15 +677,25 @@ async def list_payroll_salary_slips(
 async def post_payroll_run_to_gl(
     run_id: UUID,
     payload: PayrollPostGLRequest,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("hr.payroll.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Approves a payroll run and automatically posts balanced Dr 5200 / Cr 2200 (or 1102) GL entry."""
+    """Approves a payroll run (Maker != Checker) and posts gross-to-net GL entry (DR 5200 / CR 2200 / CR 2150 or 1102)."""
+    if not get_sector_policy(tenant.institution_sector).allow_private_payroll_gl_posting:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "[SECTOR_PAYROLL_GL_DISABLED] PUBLIC sector schools are funded via civil-service "
+                "ministry payroll; use export_civil_service_sheet instead of posting private payroll to GL."
+            ),
+        )
     run = (
         await db.execute(
             text(
                 """
-                SELECT id, campus_id, period_month, status, total_net, journal_entry_id
+                SELECT id, campus_id, period_month, status, total_gross,
+                       total_deductions, total_net, journal_entry_id, created_by
                 FROM payroll_runs
                 WHERE id = :run_id
                 FOR UPDATE
@@ -667,6 +708,12 @@ async def post_payroll_run_to_gl(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll run not found.")
     assert_campus_access(current_user, run["campus_id"])
 
+    if run["created_by"] is not None and str(run["created_by"]) == str(current_user.user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Segregation of Duties violation: the user who generated a payroll run cannot approve/post it to GL.",
+        )
+
     if run["journal_entry_id"] is not None:
         return {
             "payroll_run_id": str(run["id"]),
@@ -676,6 +723,8 @@ async def post_payroll_run_to_gl(
         }
 
     net_total = quantize_money(run["total_net"])
+    gross_total = quantize_money(run["total_gross"])
+    deductions_total = quantize_money(run["total_deductions"])
     if net_total <= Decimal("0.00"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -688,6 +737,8 @@ async def post_payroll_run_to_gl(
         payroll_run_id=run["id"],
         period_month=run["period_month"],
         total_net=net_total,
+        total_gross=gross_total,
+        total_deductions=deductions_total,
         disburse_immediately=payload.disburse_immediately,
         created_by=current_user.user_id,
     )
@@ -716,7 +767,63 @@ async def post_payroll_run_to_gl(
     }
 
 
+@hr_router.post("/payroll/runs/{run_id}/disburse")
+async def disburse_approved_payroll_run(
+    run_id: UUID,
+    payload: PayrollDisburseRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Settles an APPROVED payroll run by posting DR 2150 Salaries Payable / CR 1102 Bank (or 1101 Cash)."""
+    run = (
+        await db.execute(
+            text(
+                """
+                SELECT id, campus_id, period_month, status, total_net, journal_entry_id
+                FROM payroll_runs
+                WHERE id = :run_id
+                FOR UPDATE
+                """
+            ),
+            {"run_id": run_id},
+        )
+    ).mappings().first()
+    if not run:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll run not found.")
+    assert_campus_access(current_user, run["campus_id"])
+
+    if run["status"] == "PAID":
+        return {"payroll_run_id": str(run["id"]), "status": "PAID", "already_disbursed": True}
+    if run["status"] != "APPROVED" or run["journal_entry_id"] is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Payroll run must be APPROVED and posted to GL before disbursement.",
+        )
+
+    gl_entry = await post_payroll_disbursement_journal(
+        db,
+        campus_id=run["campus_id"],
+        payroll_run_id=run["id"],
+        disbursement_date=payload.disbursement_date or date.today(),
+        total_net=quantize_money(run["total_net"]),
+        payment_method=payload.payment_method,
+        created_by=current_user.user_id,
+    )
+    await db.execute(
+        text("UPDATE payroll_runs SET status = 'PAID' WHERE id = :run_id"),
+        {"run_id": run["id"]},
+    )
+    await db.commit()
+    return {
+        "payroll_run_id": str(run["id"]),
+        "status": "PAID",
+        "disbursement_journal_entry": gl_entry,
+        "already_disbursed": False,
+    }
+
+
 @hr_router.post("/payroll/runs/{run_id}/export-ministry")
+@hr_router.post("/payroll/runs/{run_id}/export-civil-service-sheet")
 async def export_public_school_ministry_payroll(
     run_id: UUID,
     tenant: TenantContext = Depends(resolve_tenant),
@@ -724,11 +831,7 @@ async def export_public_school_ministry_payroll(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Exports civil-service attendance & payroll sheet for Public/Government schools."""
-    if tenant.institution_sector != "PUBLIC":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Ministry payroll export is reserved for PUBLIC sector school tenants.",
-        )
+    validate_civil_service_export_allowed(tenant.institution_sector)
 
     run = (
         await db.execute(
@@ -781,3 +884,423 @@ async def export_public_school_ministry_payroll(
             for r in rows
         ],
     }
+
+
+export_civil_service_sheet = export_public_school_ministry_payroll
+
+
+# ------------------------------------------------------------------
+# 4. Phase E7.2: Teacher / Staff 360° Profile, Personal Photo & Personnel Dossier
+# ------------------------------------------------------------------
+class StaffProfileUpdateRequest(BaseModel):
+    qualifications_json: list[dict[str, Any]] | None = None
+    specializations_json: list[str] | None = None
+    max_weekly_periods: int | None = Field(default=None, ge=1, le=60)
+    contract_type: Literal["FULL_TIME", "PART_TIME", "ADJUNCT", "CIVIL_SERVICE"] | None = None
+    civil_service_grade: str | None = Field(default=None, max_length=30)
+    emergency_contact_json: dict[str, Any] | None = None
+
+
+class StaffDocumentVerifyRequest(BaseModel):
+    verification_status: Literal["PENDING", "VERIFIED", "REJECTED"]
+    rejection_reason: str | None = Field(default=None, max_length=500)
+
+
+async def _load_staff_and_enforce_access(
+    db: AsyncSession,
+    *,
+    staff_id: UUID,
+    current_user: AuthenticatedUser,
+    allow_self: bool = False,
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT sp.id::text AS id, sp.user_id::text AS user_id, sp.campus_id::text AS campus_id,
+                       sp.employee_code, sp.photo_url, sp.designation_en, sp.designation_ar,
+                       sp.qualifications_json, sp.specializations_json, sp.max_weekly_periods,
+                       sp.contract_type, sp.civil_service_grade, sp.basic_salary,
+                       sp.allowances_json, sp.hire_date, sp.emergency_contact_json,
+                       u.full_name_en, u.full_name_ar, u.email, u.phone
+                FROM staff_profiles sp
+                JOIN users u ON u.id = sp.user_id
+                WHERE sp.id = CAST(:sid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff profile not found.")
+    if allow_self and str(row["user_id"]) == str(current_user.user_id):
+        return dict(row)
+    assert_campus_access(current_user, row["campus_id"])
+    return dict(row)
+
+
+@hr_router.get("/staff/{staff_id}")
+async def get_staff_360_profile(
+    staff_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns full Teacher/Staff 360° profile, leaves, personnel documents, and dossier completeness."""
+    staff = await _load_staff_and_enforce_access(
+        db, staff_id=staff_id, current_user=current_user, allow_self=True
+    )
+    leaves = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, leave_type, start_date, end_date, status, reason, created_at
+                FROM staff_leaves
+                WHERE staff_id = CAST(:sid AS uuid)
+                ORDER BY start_date DESC
+                LIMIT 20
+                """
+            ),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().all()
+
+    doc_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, staff_id::text AS staff_id, campus_id::text AS campus_id,
+                       document_type, title_en, title_ar, file_url, file_mime_type,
+                       file_size_bytes, sha256_hash, verification_status, rejection_reason,
+                       issued_at, expires_at, verified_by::text AS verified_by,
+                       verified_at, created_at
+                FROM staff_documents
+                WHERE staff_id = CAST(:sid AS uuid)
+                ORDER BY created_at DESC
+                """
+            ),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().all()
+    documents = [{**dict(d), "expiry_flag": compute_expiry_flag(d["expires_at"])} for d in doc_rows]
+    completeness = calculate_dossier_completeness(
+        "staff", documents, has_photo=bool(staff.get("photo_url"))
+    )
+
+    return {
+        **staff,
+        "basic_salary": float(staff["basic_salary"]) if staff.get("basic_salary") is not None else 0.0,
+        "leaves": [dict(lv) for lv in leaves],
+        "documents": documents,
+        "dossier_completeness": completeness,
+    }
+
+
+@hr_router.patch("/staff/{staff_id}/profile")
+async def update_staff_360_profile(
+    staff_id: UUID,
+    payload: StaffProfileUpdateRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Updates Teacher/Staff 360° qualifications, specializations, load cap, and emergency contacts."""
+    await _load_staff_and_enforce_access(db, staff_id=staff_id, current_user=current_user)
+    updates: list[str] = []
+    params: dict[str, Any] = {"sid": str(staff_id)}
+
+    if payload.qualifications_json is not None:
+        updates.append("qualifications_json = CAST(:qual AS jsonb)")
+        params["qual"] = json.dumps(payload.qualifications_json, ensure_ascii=False)
+    if payload.specializations_json is not None:
+        updates.append("specializations_json = CAST(:spec AS jsonb)")
+        params["spec"] = json.dumps(payload.specializations_json, ensure_ascii=False)
+    if payload.max_weekly_periods is not None:
+        updates.append("max_weekly_periods = :max_periods")
+        params["max_periods"] = payload.max_weekly_periods
+    if payload.contract_type is not None:
+        updates.append("contract_type = :contract_type")
+        params["contract_type"] = payload.contract_type
+    if payload.civil_service_grade is not None:
+        updates.append("civil_service_grade = :cs_grade")
+        params["cs_grade"] = payload.civil_service_grade
+    if payload.emergency_contact_json is not None:
+        updates.append("emergency_contact_json = CAST(:ec AS jsonb)")
+        params["ec"] = json.dumps(payload.emergency_contact_json, ensure_ascii=False)
+
+    if not updates:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No profile fields supplied.")
+
+    updated = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE staff_profiles
+                SET {', '.join(updates)}
+                WHERE id = CAST(:sid AS uuid)
+                RETURNING id::text AS id, employee_code, photo_url, qualifications_json,
+                          specializations_json, max_weekly_periods, contract_type,
+                          civil_service_grade, emergency_contact_json
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(updated)
+
+
+@hr_router.post("/staff/{staff_id}/photo")
+async def upload_staff_personal_photo(
+    staff_id: UUID,
+    file: UploadFile = File(...),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Uploads staff personal photo (PNG/JPG/WebP <= 2 MB) confined to `/media/{slug}/staff/{id}/photo.*`."""
+    staff = await _load_staff_and_enforce_access(db, staff_id=staff_id, current_user=current_user)
+    raw_bytes = await file.read()
+    try:
+        photo_url, saved_path, cleaned_old = store_entity_photo(
+            media_root=MEDIA_ROOT,
+            tenant_slug=tenant.slug,
+            entity_kind="staff",
+            entity_id=str(staff_id),
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            old_photo_url=staff.get("photo_url"),
+            media_base_url=MEDIA_BASE_URL,
+        )
+        if not saved_path.resolve().is_relative_to(MEDIA_ROOT.resolve()):
+            raise ValueError("Staff photo escaped MEDIA_ROOT boundary.")
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    await db.execute(
+        text("UPDATE staff_profiles SET photo_url = :url WHERE id = CAST(:sid AS uuid)"),
+        {"url": photo_url, "sid": str(staff_id)},
+    )
+    await db.commit()
+    return {
+        "staff_id": str(staff_id),
+        "photo_url": photo_url,
+        "previous_photo_cleaned": cleaned_old,
+    }
+
+
+@hr_router.get("/staff/{staff_id}/documents")
+async def list_staff_official_documents(
+    staff_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Lists official HR personnel dossier files with expiry alert flags and completeness score."""
+    staff = await _load_staff_and_enforce_access(
+        db, staff_id=staff_id, current_user=current_user, allow_self=True
+    )
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, staff_id::text AS staff_id, campus_id::text AS campus_id,
+                       document_type, title_en, title_ar, file_url, file_mime_type,
+                       file_size_bytes, sha256_hash, verification_status, rejection_reason,
+                       issued_at, expires_at, verified_by::text AS verified_by,
+                       verified_at, created_at
+                FROM staff_documents
+                WHERE staff_id = CAST(:sid AS uuid)
+                ORDER BY created_at DESC
+                """
+            ),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().all()
+    items = [{**dict(r), "expiry_flag": compute_expiry_flag(r["expires_at"])} for r in rows]
+    return {
+        "staff_id": str(staff_id),
+        "items": items,
+        "dossier_completeness": calculate_dossier_completeness(
+            "staff", items, has_photo=bool(staff.get("photo_url"))
+        ),
+    }
+
+
+@hr_router.post("/staff/{staff_id}/documents", status_code=status.HTTP_201_CREATED)
+async def upload_staff_official_document(
+    staff_id: UUID,
+    document_type: str = Form(...),
+    title_en: str = Form(...),
+    title_ar: str = Form(...),
+    issued_at: date | None = Form(default=None),
+    expires_at: date | None = Form(default=None),
+    file: UploadFile = File(...),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Uploads an official staff personnel file strictly under `/media/{slug}/staff/{id}/files/`."""
+    staff = await _load_staff_and_enforce_access(db, staff_id=staff_id, current_user=current_user)
+    raw_bytes = await file.read()
+    try:
+        file_url, saved_path, sha256_hex, size_bytes, mime = store_entity_dossier_file(
+            media_root=MEDIA_ROOT,
+            tenant_slug=tenant.slug,
+            entity_kind="staff",
+            entity_id=str(staff_id),
+            document_type=document_type,
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            media_base_url=MEDIA_BASE_URL,
+        )
+        if not saved_path.resolve().is_relative_to(MEDIA_ROOT.resolve()):
+            raise ValueError("Staff dossier file escaped MEDIA_ROOT boundary.")
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO staff_documents (
+                    staff_id, campus_id, document_type, title_en, title_ar,
+                    file_url, file_mime_type, file_size_bytes, sha256_hash,
+                    verification_status, issued_at, expires_at, uploaded_by
+                )
+                VALUES (
+                    CAST(:sid AS uuid), CAST(:cid AS uuid), :doc_type, :title_en, :title_ar,
+                    :file_url, :mime, :size_bytes, :sha256,
+                    'PENDING', :issued_at, :expires_at, CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, staff_id::text AS staff_id, document_type,
+                          title_en, title_ar, file_url, file_mime_type, file_size_bytes,
+                          sha256_hash, verification_status, issued_at, expires_at, created_at
+                """
+            ),
+            {
+                "sid": str(staff_id),
+                "cid": staff.get("campus_id"),
+                "doc_type": document_type.strip().upper(),
+                "title_en": title_en.strip(),
+                "title_ar": title_ar.strip(),
+                "file_url": file_url,
+                "mime": mime,
+                "size_bytes": size_bytes,
+                "sha256": sha256_hex,
+                "issued_at": issued_at,
+                "expires_at": expires_at,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {**dict(row), "expiry_flag": compute_expiry_flag(row["expires_at"])}
+
+
+@hr_router.patch("/staff/{staff_id}/documents/{document_id}/verify")
+async def verify_staff_official_document(
+    staff_id: UUID,
+    document_id: UUID,
+    payload: StaffDocumentVerifyRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Transitions a staff personnel document (`PENDING` -> `VERIFIED` / `REJECTED`) with audit trail."""
+    await _load_staff_and_enforce_access(db, staff_id=staff_id, current_user=current_user)
+    doc = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, verification_status
+                FROM staff_documents
+                WHERE id = CAST(:did AS uuid) AND staff_id = CAST(:sid AS uuid)
+                FOR UPDATE
+                """
+            ),
+            {"did": str(document_id), "sid": str(staff_id)},
+        )
+    ).mappings().first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff document not found.")
+
+    try:
+        next_status = validate_document_verification_transition(
+            doc["verification_status"],
+            payload.verification_status,
+            rejection_reason=payload.rejection_reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    updated = (
+        await db.execute(
+            text(
+                """
+                UPDATE staff_documents
+                SET verification_status = :next_status,
+                    rejection_reason = :reason,
+                    verified_by = CAST(:uid AS uuid),
+                    verified_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = CAST(:did AS uuid)
+                RETURNING id::text AS id, staff_id::text AS staff_id, document_type,
+                          verification_status, rejection_reason,
+                          verified_by::text AS verified_by, verified_at, expires_at
+                """
+            ),
+            {
+                "next_status": next_status,
+                "reason": payload.rejection_reason.strip() if payload.rejection_reason else None,
+                "uid": current_user.user_id,
+                "did": str(document_id),
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {**dict(updated), "expiry_flag": compute_expiry_flag(updated["expires_at"])}
+
+
+@hr_router.get("/staff/{staff_id}/id-badge-pdf", response_class=HTMLResponse)
+async def render_staff_id_badge_pdf(
+    staff_id: UUID,
+    locale: str = Query(default="ar", pattern="^(ar|en)$"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("hr.staff.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> HTMLResponse:
+    """Returns a printable bilingual RTL/LTR Staff ID Badge & Personnel Dossier ready for WeasyPrint."""
+    staff = await _load_staff_and_enforce_access(
+        db, staff_id=staff_id, current_user=current_user, allow_self=True
+    )
+    docs = (
+        await db.execute(
+            text(
+                """
+                SELECT title_en, title_ar, verification_status, expires_at
+                FROM staff_documents
+                WHERE staff_id = CAST(:sid AS uuid)
+                ORDER BY created_at DESC
+                """
+            ),
+            {"sid": str(staff_id)},
+        )
+    ).mappings().all()
+
+    rendered = render_staff_id_badge_and_dossier_html(
+        {**staff, "documents": [dict(d) for d in docs]},
+        tenant_slug=tenant.slug,
+        school_name_ar=tenant.branding_config.get("brand_name_ar", tenant.slug),
+        school_name_en=tenant.branding_config.get("brand_name_en", tenant.slug),
+        locale=locale,
+    )
+    return HTMLResponse(content=rendered)
+

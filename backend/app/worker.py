@@ -38,6 +38,7 @@ from celery.schedules import crontab
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.state_machines import validate_outbox_transition
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
@@ -93,6 +94,21 @@ celery_app.conf.update(
             "task": "app.worker.process_all_tenants_notification_outbox",
             "schedule": 30.0,
             "args": (50,),
+        },
+        "dispatch-signed-webhooks-every-30s": {
+            "task": "app.worker.dispatch_all_tenants_webhook_deliveries",
+            "schedule": 30.0,
+            "args": (50,),
+        },
+        "scan-lms-reminders-every-15m": {
+            "task": "app.worker.scan_and_enqueue_lms_reminders",
+            "schedule": 900.0,
+            "kwargs": {"live_window_minutes": 30, "assignment_due_hours": 24},
+        },
+        "monitor-approval-slas-every-10m": {
+            "task": "app.worker.monitor_and_escalate_approval_slas",
+            "schedule": 600.0,
+            "kwargs": {"warning_window_hours": 4},
         },
         "nightly-offsite-s3-r2-sync": {
             "task": "app.worker.trigger_offsite_backup_mirror",
@@ -342,7 +358,7 @@ async def _send_http_sms(
         headers[auth_header] = f"{auth_prefix} {api_key}".strip() if auth_prefix else api_key
 
     payload = {
-        "sender_id": channel_cfg.get("sender_id") or extra.get("sender_name") or "EduERP",
+        "sender_id": channel_cfg.get("sender_id") or extra.get("sender_name") or "SchoolCloud",
         "to": recipient.strip(),
         "message": body,
         "unicode": True,
@@ -435,6 +451,67 @@ async def _send_fcm_push(
     return str(data.get("name") or f"fcm-{resp.status_code}")
 
 
+async def _send_telegram(
+    client: httpx.AsyncClient,
+    channel_cfg: dict[str, Any],
+    api_key: str,
+    recipient: str,
+    body: str,
+    attachments: list[dict[str, Any]] | None = None,
+) -> str:
+    """Dispatches messages & multi-attachment media groups via Telegram Bot API."""
+    if not api_key:
+        raise ValueError("Telegram channel is missing bot token (api_key).")
+    base_api = (channel_cfg.get("endpoint_url") or f"https://api.telegram.org/bot{api_key}").rstrip("/")
+    safe_attachments = attachments or []
+    if len(safe_attachments) > 1:
+        endpoint = _validate_outbound_url(f"{base_api}/sendMediaGroup")
+        media = [
+            {
+                "type": "photo"
+                if str(a.get("category", "")).upper() == "IMAGE"
+                else ("audio" if str(a.get("category", "")).upper() == "AUDIO" else "document"),
+                "media": str(a.get("url", "")),
+                "caption": body if idx == 0 else str(a.get("filename", "")),
+            }
+            for idx, a in enumerate(safe_attachments)
+        ]
+        payload: dict[str, Any] = {"chat_id": recipient.strip(), "media": media}
+    elif len(safe_attachments) == 1:
+        endpoint = _validate_outbound_url(f"{base_api}/sendDocument")
+        payload = {
+            "chat_id": recipient.strip(),
+            "document": str(safe_attachments[0].get("url", "")),
+            "caption": body,
+        }
+    else:
+        endpoint = _validate_outbound_url(f"{base_api}/sendMessage")
+        payload = {"chat_id": recipient.strip(), "text": body}
+
+    resp = await client.post(endpoint, json=payload, timeout=HTTP_TIMEOUT_SECONDS)
+    resp.raise_for_status()
+    data = resp.json() if resp.content else {}
+    res = data.get("result")
+    if isinstance(res, list) and res:
+        return f"tg-{res[0].get('message_id', resp.status_code)}"
+    if isinstance(res, dict):
+        return f"tg-{res.get('message_id', resp.status_code)}"
+    return f"tg-{resp.status_code}"
+
+
+def _parse_attachments_list(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [item for item in parsed if isinstance(item, dict)]
+        except json.JSONDecodeError:
+            return []
+    return []
+
+
 async def _dispatch_single_notification(
     client: httpx.AsyncClient,
     channel_cfg: dict[str, Any],
@@ -443,6 +520,7 @@ async def _dispatch_single_notification(
     encrypted = channel_cfg.get("api_key_encrypted") or ""
     api_key = decrypt_secret(encrypted) if encrypted else ""
     channel_type = str(row["channel"]).upper()
+    attachments = _parse_attachments_list(row.get("attachments_json"))
 
     if channel_type == "WHATSAPP":
         return await _send_whatsapp(client, channel_cfg, api_key, row["recipient"], row["body"])
@@ -465,6 +543,15 @@ async def _dispatch_single_notification(
             row["recipient"],
             row.get("subject"),
             row["body"],
+        )
+    if channel_type == "TELEGRAM":
+        return await _send_telegram(
+            client,
+            channel_cfg,
+            api_key,
+            row["recipient"],
+            row["body"],
+            attachments=attachments,
         )
     raise ValueError(f"Unsupported notification channel: {channel_type}")
 
@@ -501,7 +588,7 @@ async def _process_tenant_outbox_async(
             await db.execute(
                 text(
                     """
-                    SELECT id, channel, recipient, subject, body, retry_count
+                    SELECT id, channel, recipient, subject, body, status, retry_count
                     FROM notification_outbox
                     WHERE status = 'QUEUED'
                       AND scheduled_at <= NOW()
@@ -534,23 +621,28 @@ async def _process_tenant_outbox_async(
                             f"No active communication_channels provider configured for {ch_type}."
                         )
                     provider_msg_id = await dispatch_provider_notification(client, ch_cfg, dict(item))
+                    next_sent = validate_outbox_transition(item["status"], "SENT")
                     await db.execute(
                         text(
                             """
                             UPDATE notification_outbox
-                            SET status = 'SENT',
+                            SET status = :st,
                                 provider_message_id = :pmid,
                                 error_message = NULL,
                                 sent_at = NOW()
                             WHERE id = :id
                             """
                         ),
-                        {"id": item["id"], "pmid": provider_msg_id[:255]},
+                        {"id": item["id"], "st": next_sent, "pmid": provider_msg_id[:255]},
                     )
                     sent += 1
                 except Exception as exc:
                     transition = classify_outbox_failure(int(item["retry_count"] or 0), exc)
+                    validated_fail_status = validate_outbox_transition(
+                        item["status"], transition["next_status"]
+                    )
                     if transition["dead_lettered"]:
+                        validate_outbox_transition(item["status"], "DEAD_LETTER")
                         await db.execute(
                             text(
                                 """
@@ -585,7 +677,7 @@ async def _process_tenant_outbox_async(
                             text(
                                 """
                                 UPDATE notification_outbox
-                                SET status = 'QUEUED',
+                                SET status = :st,
                                     retry_count = :rc,
                                     error_message = :err,
                                     scheduled_at = :next_at
@@ -594,6 +686,7 @@ async def _process_tenant_outbox_async(
                             ),
                             {
                                 "id": item["id"],
+                                "st": validated_fail_status,
                                 "rc": transition["next_retry"],
                                 "err": transition["error_message"],
                                 "next_at": next_at,
@@ -685,7 +778,7 @@ def _report_card_labels(is_ar: bool) -> dict[str, str]:
             "registrar_signature": "توقيع شؤون الطلاب",
             "official_stamp": "الختم الرسمي للمؤسسة",
             "principal_signature": "توقيع المدير / العميد",
-            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر نظام إدارة المؤسسة التعليمية.",
+            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر سحابة التعليم المدرسي (School Education Cloud).",
             "page": "صفحة",
         }
     return {
@@ -710,7 +803,7 @@ def _report_card_labels(is_ar: bool) -> dict[str, str]:
         "registrar_signature": "Registrar Signature",
         "official_stamp": "Official School Stamp",
         "principal_signature": "Principal / Dean Signature",
-        "generated_electronically": "Electronically generated academic transcript.",
+        "generated_electronically": "Electronically generated academic transcript · Powered by School Education Cloud.",
         "page": "Page",
     }
 
@@ -978,3 +1071,591 @@ def trigger_offsite_backup_mirror(
     stats = sync_backups_to_offsite(prune_remote=prune_remote, dry_run=dry_run)
     logger.info("[WORKER OFFSITE MIRROR] %s", stats)
     return stats
+
+
+# ------------------------------------------------------------------
+# Online Learning Suite Notification Enqueueing & Reminder Scanners
+# ------------------------------------------------------------------
+async def _enqueue_lms_event_async(
+    tenant: TenantContext,
+    *,
+    event_code: str,
+    channel: str,
+    recipient: str,
+    locale: str,
+    variables: dict[str, Any],
+) -> dict[str, Any]:
+    from app.modules.communications.communications_service import enqueue_lms_event_notification
+
+    session_maker = get_tenant_sessionmaker(tenant)
+    async with session_maker() as db:
+        row = await enqueue_lms_event_notification(
+            db,
+            event_code=event_code,
+            channel=channel,
+            recipient=recipient,
+            locale=locale,
+            variables=variables,
+        )
+        await db.commit()
+    return {"tenant_slug": tenant.slug, **row}
+
+
+@celery_app.task(name="app.worker.enqueue_lms_notification_event")
+def enqueue_lms_notification_event(
+    tenant_slug: str,
+    event_code: str,
+    channel: str,
+    recipient: str,
+    locale: str = "ar",
+    variables: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enqueues LIVE_CLASS_REMINDER, ASSIGNMENT_DUE, ASSESSMENT_GRADED, or CERTIFICATE_ISSUED into notification_outbox."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants(slug_filter=tenant_slug)
+        if not tenants:
+            return {"tenant_slug": tenant_slug, "queued": False, "error": "Tenant not found or inactive."}
+        return await _enqueue_lms_event_async(
+            tenants[0],
+            event_code=event_code,
+            channel=channel,
+            recipient=recipient,
+            locale=locale,
+            variables=variables or {},
+        )
+
+    return _run_async(_run())
+
+
+async def _scan_tenant_lms_reminders_async(
+    tenant: TenantContext,
+    *,
+    live_window_minutes: int = 30,
+    assignment_due_hours: int = 24,
+) -> dict[str, Any]:
+    from app.modules.communications.communications_service import enqueue_lms_event_notification
+
+    session_maker = get_tenant_sessionmaker(tenant)
+    live_queued = 0
+    assignment_queued = 0
+
+    async with session_maker() as db:
+        upcoming_sessions = (
+            await db.execute(
+                text(
+                    """
+                    SELECT ls.id::text AS id, ls.title_ar, ls.title_en, ls.meeting_url,
+                           ls.scheduled_start, u.email AS recipient_email
+                    FROM lms_live_sessions ls
+                    JOIN lms_courses c ON c.id = ls.course_id
+                    JOIN student_enrollments se ON se.section_id = c.section_id AND se.status = 'ACTIVE'
+                    JOIN students s ON s.id = se.student_id
+                    JOIN users u ON u.id = s.user_id
+                    WHERE ls.status = 'SCHEDULED'
+                      AND ls.scheduled_start > NOW()
+                      AND ls.scheduled_start <= NOW() + MAKE_INTERVAL(mins => :mins)
+                      AND u.email IS NOT NULL
+                    LIMIT 200
+                    """
+                ),
+                {"mins": max(5, int(live_window_minutes))},
+            )
+        ).mappings().all()
+
+        for sess in upcoming_sessions:
+            await enqueue_lms_event_notification(
+                db,
+                event_code="LIVE_CLASS_REMINDER",
+                channel="EMAIL",
+                recipient=sess["recipient_email"],
+                locale=tenant.default_locale or "ar",
+                variables={
+                    "session_title": sess["title_ar"] if tenant.default_locale == "ar" else sess["title_en"],
+                    "scheduled_start": sess["scheduled_start"].isoformat(),
+                    "launch_url": sess["meeting_url"],
+                },
+            )
+            live_queued += 1
+
+        due_assignments = (
+            await db.execute(
+                text(
+                    """
+                    SELECT a.id::text AS id, a.title_ar, a.title_en, a.due_at,
+                           u.email AS recipient_email
+                    FROM lms_assignments a
+                    JOIN lms_courses c ON c.id = a.course_id
+                    JOIN student_enrollments se ON se.section_id = c.section_id AND se.status = 'ACTIVE'
+                    JOIN students s ON s.id = se.student_id
+                    JOIN users u ON u.id = s.user_id
+                    LEFT JOIN lms_assignment_submissions sub
+                      ON sub.assignment_id = a.id AND sub.student_id = s.id AND sub.status IN ('SUBMITTED', 'GRADED', 'RESUBMITTED')
+                    WHERE a.is_published = TRUE
+                      AND sub.id IS NULL
+                      AND a.due_at > NOW()
+                      AND a.due_at <= NOW() + MAKE_INTERVAL(hours => :hrs)
+                      AND u.email IS NOT NULL
+                    LIMIT 200
+                    """
+                ),
+                {"hrs": max(1, int(assignment_due_hours))},
+            )
+        ).mappings().all()
+
+        for asgn in due_assignments:
+            await enqueue_lms_event_notification(
+                db,
+                event_code="ASSIGNMENT_DUE",
+                channel="EMAIL",
+                recipient=asgn["recipient_email"],
+                locale=tenant.default_locale or "ar",
+                variables={
+                    "assignment_title": asgn["title_ar"] if tenant.default_locale == "ar" else asgn["title_en"],
+                    "due_at": asgn["due_at"].isoformat(),
+                },
+            )
+            assignment_queued += 1
+
+        await db.commit()
+
+    return {
+        "tenant_slug": tenant.slug,
+        "live_reminders_queued": live_queued,
+        "assignment_due_queued": assignment_queued,
+    }
+
+
+@celery_app.task(name="app.worker.scan_and_enqueue_lms_reminders")
+def scan_and_enqueue_lms_reminders(
+    live_window_minutes: int = 30,
+    assignment_due_hours: int = 24,
+) -> dict[str, Any]:
+    """Periodic task scanning upcoming live classes and due assignments across active tenants."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants()
+        results: list[dict[str, Any]] = []
+        for tenant in tenants:
+            try:
+                results.append(
+                    await _scan_tenant_lms_reminders_async(
+                        tenant,
+                        live_window_minutes=live_window_minutes,
+                        assignment_due_hours=assignment_due_hours,
+                    )
+                )
+            except Exception as exc:
+                logger.exception("[LMS REMINDERS] Failed tenant=%s: %s", tenant.slug, exc)
+                results.append({"tenant_slug": tenant.slug, "error": str(exc)[:300]})
+        return {"tenants_scanned": len(tenants), "results": results}
+
+    return _run_async(_run())
+
+
+# ------------------------------------------------------------------
+# Signed Outbound Webhook Delivery Worker (HMAC-SHA256 + Backoff + DLQ)
+# ------------------------------------------------------------------
+async def _dispatch_tenant_webhooks_async(
+    tenant: TenantContext,
+    batch_size: int = 50,
+) -> dict[str, Any]:
+    from app.modules.communications.webhooks_and_chat_service import (
+        canonical_webhook_body,
+        classify_webhook_delivery_failure,
+        validate_webhook_target_url,
+    )
+
+    session_maker = get_tenant_sessionmaker(tenant)
+    delivered = 0
+    retrying = 0
+    dead_lettered = 0
+
+    async with session_maker() as db:
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT d.id::text AS id, d.event_type, d.payload_json,
+                           d.signature_header, d.timestamp_header, d.attempt_count,
+                           s.target_url, s.max_retries
+                    FROM webhook_deliveries d
+                    JOIN webhook_subscriptions s ON s.id = d.subscription_id
+                    WHERE d.status IN ('PENDING', 'RETRYING')
+                      AND d.next_attempt_at <= NOW()
+                      AND s.is_active = TRUE
+                    ORDER BY d.next_attempt_at ASC, d.created_at ASC
+                    LIMIT :lim
+                    FOR UPDATE OF d SKIP LOCKED
+                    """
+                ),
+                {"lim": max(1, min(200, batch_size))},
+            )
+        ).mappings().all()
+
+        if not rows:
+            return {
+                "tenant_slug": tenant.slug,
+                "processed": 0,
+                "delivered": 0,
+                "retrying": 0,
+                "dead_lettered": 0,
+            }
+
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            for item in rows:
+                http_code: int | None = None
+                try:
+                    safe_url = validate_webhook_target_url(item["target_url"])
+                    payload_obj = (
+                        item["payload_json"]
+                        if isinstance(item["payload_json"], dict)
+                        else json.loads(item["payload_json"])
+                    )
+                    raw_body = canonical_webhook_body(payload_obj)
+                    resp = await client.post(
+                        safe_url,
+                        content=raw_body.encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-SchoolERP-Event": str(item["event_type"]),
+                            "X-SchoolERP-Delivery": str(item["id"]),
+                            "X-SchoolERP-Timestamp": str(item["timestamp_header"]),
+                            "X-SchoolERP-Signature": str(item["signature_header"]),
+                        },
+                        timeout=HTTP_TIMEOUT_SECONDS,
+                    )
+                    http_code = resp.status_code
+                    resp.raise_for_status()
+                    await db.execute(
+                        text(
+                            """
+                            UPDATE webhook_deliveries
+                            SET status = 'DELIVERED',
+                                attempt_count = attempt_count + 1,
+                                http_status = :code,
+                                response_excerpt = :excerpt,
+                                error_message = NULL,
+                                delivered_at = NOW()
+                            WHERE id = CAST(:did AS uuid)
+                            """
+                        ),
+                        {
+                            "did": item["id"],
+                            "code": http_code,
+                            "excerpt": (resp.text or "")[:500],
+                        },
+                    )
+                    delivered += 1
+                except Exception as exc:
+                    outcome = classify_webhook_delivery_failure(
+                        int(item["attempt_count"] or 0),
+                        int(item["max_retries"] or 5),
+                        str(exc),
+                        http_status=http_code,
+                    )
+                    if outcome["dead_lettered"]:
+                        await db.execute(
+                            text(
+                                """
+                                UPDATE webhook_deliveries
+                                SET status = 'DEAD_LETTER',
+                                    attempt_count = :ac,
+                                    http_status = :code,
+                                    error_message = :err
+                                WHERE id = CAST(:did AS uuid)
+                                """
+                            ),
+                            {
+                                "did": item["id"],
+                                "ac": outcome["attempt_count"],
+                                "code": http_code,
+                                "err": outcome["error_message"],
+                            },
+                        )
+                        dead_lettered += 1
+                    else:
+                        next_at = datetime.now(timezone.utc) + timedelta(
+                            seconds=outcome["retry_delay_seconds"]
+                        )
+                        await db.execute(
+                            text(
+                                """
+                                UPDATE webhook_deliveries
+                                SET status = 'RETRYING',
+                                    attempt_count = :ac,
+                                    http_status = :code,
+                                    error_message = :err,
+                                    next_attempt_at = :next_at
+                                WHERE id = CAST(:did AS uuid)
+                                """
+                            ),
+                            {
+                                "did": item["id"],
+                                "ac": outcome["attempt_count"],
+                                "code": http_code,
+                                "err": outcome["error_message"],
+                                "next_at": next_at,
+                            },
+                        )
+                        retrying += 1
+
+        await db.commit()
+
+    return {
+        "tenant_slug": tenant.slug,
+        "processed": len(rows),
+        "delivered": delivered,
+        "retrying": retrying,
+        "dead_lettered": dead_lettered,
+    }
+
+
+@celery_app.task(name="app.worker.dispatch_tenant_webhook_deliveries")
+def dispatch_tenant_webhook_deliveries(tenant_slug: str, batch_size: int = 50) -> dict[str, Any]:
+    """Dispatches pending/retrying signed webhooks for a single tenant."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants(slug_filter=tenant_slug)
+        if not tenants:
+            return {"tenant_slug": tenant_slug, "processed": 0, "error": "Tenant not found or inactive."}
+        return await _dispatch_tenant_webhooks_async(tenants[0], batch_size=batch_size)
+
+    return _run_async(_run())
+
+
+@celery_app.task(name="app.worker.dispatch_all_tenants_webhook_deliveries")
+def dispatch_all_tenants_webhook_deliveries(batch_size: int = 50) -> dict[str, Any]:
+    """Periodic task dispatching signed outbound webhooks across all active tenants."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants()
+        results: list[dict[str, Any]] = []
+        for tenant in tenants:
+            try:
+                results.append(await _dispatch_tenant_webhooks_async(tenant, batch_size=batch_size))
+            except Exception as exc:
+                logger.exception("[WEBHOOK WORKER] Failed tenant=%s: %s", tenant.slug, exc)
+                results.append({"tenant_slug": tenant.slug, "error": str(exc)[:300]})
+        return {"tenants_scanned": len(tenants), "results": results}
+
+    return _run_async(_run())
+
+
+# ------------------------------------------------------------------
+# Approval Engine SLA Monitoring, Auto-Escalation & Bilingual Alerts (Phase E8.2)
+# ------------------------------------------------------------------
+async def _monitor_tenant_approval_slas_async(
+    tenant: TenantContext,
+    warning_window_hours: int = 4,
+) -> dict[str, Any]:
+    """Scans approaching & breached `due_at` deadlines on active `approval_instances`.
+
+    - Breached deadlines auto-escalate to `escalation_role_code` (recording an immutable
+      `audit_logs` entry) and enqueue bilingual `APPROVAL_SLA_BREACH` notifications into
+      `notification_outbox` and signed HMAC-SHA256 `webhook_deliveries`.
+    - Approaching deadlines enqueue bilingual `APPROVAL_REQUIRED` reminders.
+    """
+    from app.modules.approvals.sla_and_notifications import (
+        enqueue_approval_event_db,
+        evaluate_approval_sla_state,
+    )
+
+    session_maker = get_tenant_sessionmaker(tenant)
+    now_utc = datetime.now(timezone.utc)
+    fallback_role = (
+        "MINISTRY_AUDITOR"
+        if (tenant.institution_sector or "").strip().upper() == "PUBLIC"
+        else "PRINCIPAL"
+    )
+    escalated_count = 0
+    approaching_count = 0
+    outbox_queued = 0
+    webhooks_queued = 0
+
+    async with session_maker() as db:
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT i.id::text AS id, i.workflow_id::text AS workflow_id,
+                           i.entity_type, i.entity_id, i.campus_id::text AS campus_id,
+                           i.status, i.current_step_order, i.resubmission_count, i.due_at,
+                           s.id::text AS step_id, s.target_role_code,
+                           s.escalation_role_code, s.sla_hours
+                    FROM approval_instances i
+                    JOIN approval_workflow_steps s
+                      ON s.workflow_id = i.workflow_id AND s.step_order = i.current_step_order
+                    WHERE i.status IN ('PENDING', 'IN_REVIEW')
+                      AND i.due_at IS NOT NULL
+                      AND i.due_at <= NOW() + MAKE_INTERVAL(hours => :warn_hrs)
+                    ORDER BY i.due_at ASC
+                    LIMIT 200
+                    FOR UPDATE OF i SKIP LOCKED
+                    """
+                ),
+                {"warn_hrs": max(1, int(warning_window_hours))},
+            )
+        ).mappings().all()
+
+        for row in rows:
+            sla_state = evaluate_approval_sla_state(
+                row["due_at"],
+                now=now_utc,
+                warning_window_hours=warning_window_hours,
+            )
+            due_iso = row["due_at"].isoformat() if row["due_at"] else None
+
+            if sla_state == "BREACHED":
+                esc_role = (row["escalation_role_code"] or fallback_role).strip().upper()
+                next_due = now_utc + timedelta(hours=max(1, int(row["sla_hours"] or 24)))
+
+                # Record escalated reviewer assignment & extend next SLA window to prevent infinite storm
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO approval_step_tasks (
+                            instance_id, step_id, step_order, cycle_number,
+                            assigned_role_code, decision, remarks_en, remarks_ar, due_at
+                        )
+                        VALUES (
+                            CAST(:iid AS uuid), CAST(:sid AS uuid), :step_order, :cycle_no,
+                            :esc_role, 'PENDING',
+                            'Auto-escalated due to SLA deadline breach.',
+                            'تم التصعيد تلقائياً بسبب تجاوز المهلة الزمنية للاعتماد.',
+                            :next_due
+                        )
+                        """
+                    ),
+                    {
+                        "iid": row["id"],
+                        "sid": row["step_id"],
+                        "step_order": int(row["current_step_order"]),
+                        "cycle_no": int(row["resubmission_count"] or 0) + 1,
+                        "esc_role": esc_role,
+                        "next_due": next_due,
+                    },
+                )
+                await db.execute(
+                    text(
+                        """
+                        UPDATE approval_instances
+                        SET due_at = :next_due, updated_at = NOW()
+                        WHERE id = CAST(:iid AS uuid)
+                        """
+                    ),
+                    {"iid": row["id"], "next_due": next_due},
+                )
+                # Append immutable escalation audit log entry
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO audit_logs (action, entity_table, entity_id, old_values, new_values)
+                        VALUES (
+                            'ESCALATE',
+                            'approval_instances',
+                            CAST(:iid AS uuid),
+                            CAST(:old_vals AS jsonb),
+                            CAST(:new_vals AS jsonb)
+                        )
+                        """
+                    ),
+                    {
+                        "iid": row["id"],
+                        "old_vals": json.dumps(
+                            {
+                                "assigned_role_code": row["target_role_code"],
+                                "due_at": due_iso,
+                            }
+                        ),
+                        "new_vals": json.dumps(
+                            {
+                                "escalated_to_role": esc_role,
+                                "step_order": int(row["current_step_order"]),
+                                "next_due_at": next_due.isoformat(),
+                            }
+                        ),
+                    },
+                )
+
+                enq = await enqueue_approval_event_db(
+                    db,
+                    tenant_slug=tenant.slug,
+                    event_type="APPROVAL_SLA_BREACH",
+                    entity_type=str(row["entity_type"]),
+                    entity_id=str(row["entity_id"]),
+                    instance_id=row["id"],
+                    step_order=int(row["current_step_order"]),
+                    campus_id=row["campus_id"],
+                    escalated_to_role=esc_role,
+                    due_at_iso=due_iso,
+                )
+                escalated_count += 1
+                outbox_queued += enq["outbox_queued"]
+                webhooks_queued += enq["webhooks_queued"]
+
+            elif sla_state == "APPROACHING_DUE":
+                enq = await enqueue_approval_event_db(
+                    db,
+                    tenant_slug=tenant.slug,
+                    event_type="APPROVAL_REQUIRED",
+                    entity_type=str(row["entity_type"]),
+                    entity_id=str(row["entity_id"]),
+                    instance_id=row["id"],
+                    step_order=int(row["current_step_order"]),
+                    campus_id=row["campus_id"],
+                    target_role=row["target_role_code"],
+                    due_at_iso=due_iso,
+                )
+                approaching_count += 1
+                outbox_queued += enq["outbox_queued"]
+                webhooks_queued += enq["webhooks_queued"]
+
+        await db.commit()
+
+    return {
+        "tenant_slug": tenant.slug,
+        "escalated": escalated_count,
+        "approaching": approaching_count,
+        "outbox_queued": outbox_queued,
+        "webhooks_queued": webhooks_queued,
+    }
+
+
+@celery_app.task(name="app.worker.monitor_tenant_approval_slas")
+def monitor_tenant_approval_slas(
+    tenant_slug: str,
+    warning_window_hours: int = 4,
+) -> dict[str, Any]:
+    """Monitors and escalates breached approval SLAs for a single tenant."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants(slug_filter=tenant_slug)
+        if not tenants:
+            return {"tenant_slug": tenant_slug, "escalated": 0, "error": "Tenant not found or inactive."}
+        return await _monitor_tenant_approval_slas_async(
+            tenants[0],
+            warning_window_hours=warning_window_hours,
+        )
+
+    return _run_async(_run())
+
+
+@celery_app.task(name="app.worker.monitor_and_escalate_approval_slas")
+def monitor_and_escalate_approval_slas(warning_window_hours: int = 4) -> dict[str, Any]:
+    """Periodic Celery Beat task scanning approval SLAs and escalating breaches across active tenants."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants()
+        results: list[dict[str, Any]] = []
+        for tenant in tenants:
+            try:
+                results.append(
+                    await _monitor_tenant_approval_slas_async(
+                        tenant,
+                        warning_window_hours=warning_window_hours,
+                    )
+                )
+            except Exception as exc:
+                logger.exception("[APPROVAL SLA WORKER] Failed tenant=%s: %s", tenant.slug, exc)
+                results.append({"tenant_slug": tenant.slug, "error": str(exc)[:300]})
+        return {"tenants_scanned": len(tenants), "results": results}
+
+    return _run_async(_run())
+
+
+

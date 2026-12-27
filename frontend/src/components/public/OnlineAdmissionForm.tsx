@@ -4,6 +4,10 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import {
+  NextActionButton,
+  NextThemeSwitcher,
+} from "@/components/shared/PhaseE73ThemeAndPrimitives";
 
 export default function OnlineAdmissionForm() {
   const { locale, dir, isAr, brand, toggleLocale } = useLocale();
@@ -84,7 +88,8 @@ export default function OnlineAdmissionForm() {
           >
             {isAr ? brand.brand_name_ar : brand.brand_name_en}
           </Link>
-          <div className="flex items-center gap-4 text-sm">
+          <div className="flex items-center gap-3 text-sm">
+            <NextThemeSwitcher compact />
             <button
               type="button"
               onClick={toggleLocale}
@@ -95,7 +100,7 @@ export default function OnlineAdmissionForm() {
             <Link
               href="/login"
               style={{ backgroundColor: "var(--brand-primary)" }}
-              className="rounded-lg px-4 py-2 text-xs font-semibold text-white whitespace-nowrap"
+              className="rounded-full px-4 py-2 text-xs font-semibold text-white whitespace-nowrap"
             >
               {isAr ? "بوابة الدخول" : "Portal Login"}
             </Link>
@@ -260,11 +265,12 @@ export default function OnlineAdmissionForm() {
                 </div>
               </div>
 
-              <button
+              <NextActionButton
                 type="submit"
+                variant="primary"
+                pill
                 disabled={submitting}
-                style={{ backgroundColor: "var(--brand-primary)" }}
-                className="rounded-lg px-5 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                className="px-5 py-2.5 text-sm"
               >
                 {submitting
                   ? isAr
@@ -273,7 +279,7 @@ export default function OnlineAdmissionForm() {
                   : isAr
                     ? "إرسال طلب الالتحاق"
                     : "Submit Admission Application"}
-              </button>
+              </NextActionButton>
             </form>
           )}
         </section>

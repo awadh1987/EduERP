@@ -8,12 +8,22 @@ export type AdminDashboardModuleKey =
   | 'attendance'
   | 'timetable'
   | 'gradebook'
+  | 'curricula'
+  | 'remote_exams'
+  | 'online_learning'
+  | 'lms_insights'
   | 'finance'
+  | 'approvals'
+  | 'approval_workflows'
   | 'budget_vs_actual'
   | 'shareholders_equity'
   | 'hr_payroll'
   | 'transport'
   | 'library_inventory'
+  | 'health_counseling'
+  | 'canteen_wallet'
+  | 'campus_life_hub'
+  | 'ai_copilot'
   | 'branding'
   | 'cms'
   | 'media'
@@ -81,16 +91,26 @@ export const ADMIN_DASHBOARD_MODULES: Array<{
   { key: 'attendance', labelEn: 'Attendance', labelAr: 'الحضور والغياب', endpoint: '/api/v1/attendance/bulk' },
   { key: 'timetable', labelEn: 'Timetable', labelAr: 'الجدول الدراسي', endpoint: '/api/v1/academics/timetable/slots' },
   { key: 'gradebook', labelEn: 'Gradebook', labelAr: 'سجل الدرجات', endpoint: '/api/v1/academics/exams' },
+  { key: 'curricula', labelEn: 'Curricula Studio', labelAr: 'استوديو المناهج العلمية', endpoint: '/api/v1/curricula/frameworks' },
+  { key: 'remote_exams', labelEn: 'Remote Exams & Proctoring', labelAr: 'الاختبارات عن بُعد والمراقبة', endpoint: '/api/v1/remote-exams/policies' },
+  { key: 'online_learning', labelEn: 'Online Learning', labelAr: 'التعليم الإلكتروني', endpoint: '/api/v1/lms/courses' },
+  { key: 'lms_insights', labelEn: 'LMS Insights', labelAr: 'تحليلات التعلم الإلكتروني', endpoint: '/api/v1/lms/courses' },
   { key: 'finance', labelEn: 'Finance & Receipts', labelAr: 'المالية والإيصالات', endpoint: '/api/v1/finance/receipts/pending-verification' },
+  { key: 'approvals', labelEn: 'Approvals Inbox', labelAr: 'صندوق الاعتمادات', endpoint: '/api/v1/approvals/instances' },
+  { key: 'approval_workflows', labelEn: 'Approval Workflows Studio', labelAr: 'استوديو مسارات الاعتماد', endpoint: '/api/v1/approvals/workflows' },
   { key: 'budget_vs_actual', labelEn: 'Budget vs. Actual', labelAr: 'الميزانية مقابل الفعلي', endpoint: '/api/v1/finance/reports/budget-vs-actual' },
   { key: 'shareholders_equity', labelEn: 'Shareholders & Equity', labelAr: 'الشركاء وحقوق الملكية', endpoint: '/api/v1/finance/equity' },
   { key: 'hr_payroll', labelEn: 'HR & Payroll', labelAr: 'الموارد والرواتب', endpoint: '/api/v1/hr/payroll/runs/generate' },
   { key: 'transport', labelEn: 'Transport', labelAr: 'النقل المدرسي', endpoint: '/api/v1/operations/transport/routes' },
-  { key: 'library_inventory', labelEn: 'Library & Inventory', labelAr: 'المكتبة والمخزن', endpoint: '/api/v1/operations/library/loans' },
+  { key: 'library_inventory', labelEn: 'Multi-Scope Libraries', labelAr: 'المكتبات متعددة النطاق', endpoint: '/api/v1/library/collections' },
+  { key: 'health_counseling', labelEn: 'Health & Counseling', labelAr: 'العيادة والإرشاد', endpoint: '/api/v1/campus-life/counseling/cases' },
+  { key: 'canteen_wallet', labelEn: 'Wallet & Canteen POS', labelAr: 'المحفظة والمقصف', endpoint: '/api/v1/campus-life/canteen/pos/checkout' },
+  { key: 'campus_life_hub', labelEn: 'Substitutions, Hostel, PTC & QA', labelAr: 'الاحتياط والسكن والفعاليات والجودة', endpoint: '/api/v1/campus-life/substitutions' },
   { key: 'branding', labelEn: 'White-Label Branding', labelAr: 'الهوية والألوان', endpoint: '/api/v1/branding' },
   { key: 'cms', labelEn: 'Landing Page CMS', labelAr: 'إدارة الموقع', endpoint: '/api/v1/cms/landing-page' },
   { key: 'media', labelEn: 'Media Manager', labelAr: 'مدير الوسائط', endpoint: '/api/v1/cms/media' },
   { key: 'templates', labelEn: 'Message Templates', labelAr: 'قوالب الإشعارات', endpoint: '/api/v1/communications/templates' },
+  { key: 'ai_copilot', labelEn: 'AI Copilot & Assistants', labelAr: 'المساعد الذكي والذكاء الاصطناعي', endpoint: '/api/v1/ai/copilot/query' },
   { key: 'backups', labelEn: 'School Backups', labelAr: 'النسخ الاحتياطي', endpoint: '/api/v1/system/backups' },
 ];
 

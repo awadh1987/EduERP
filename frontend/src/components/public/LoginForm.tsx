@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import {
+  NextActionButton,
+  NextThemeSwitcher,
+} from "@/components/shared/PhaseE73ThemeAndPrimitives";
 
 export default function LoginForm() {
   const router = useRouter();
@@ -49,10 +53,10 @@ export default function LoginForm() {
       return;
     }
     try {
-      await clientApiFetch("/api/v1/auth/password-reset/request", {
+      await clientApiFetch("/api/v1/auth/forgot-password", {
         method: "POST",
         locale,
-        body: JSON.stringify({ identifier: identifier.trim() }),
+        body: JSON.stringify({ email: identifier.trim() }),
       });
       setResetRequested(true);
     } catch {
@@ -71,13 +75,16 @@ export default function LoginForm() {
           >
             {isAr ? brand.brand_name_ar : brand.brand_name_en}
           </Link>
-          <button
-            type="button"
-            onClick={toggleLocale}
-            className="text-xs font-semibold text-slate-600 hover:text-slate-900"
-          >
-            {isAr ? "English" : "العربية"}
-          </button>
+          <div className="flex items-center gap-2">
+            <NextThemeSwitcher compact />
+            <button
+              type="button"
+              onClick={toggleLocale}
+              className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+            >
+              {isAr ? "English" : "العربية"}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -137,11 +144,12 @@ export default function LoginForm() {
               />
             </div>
 
-            <button
+            <NextActionButton
               type="submit"
+              variant="primary"
+              pill
               disabled={submitting}
-              style={{ backgroundColor: "var(--brand-primary)" }}
-              className="w-full rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+              className="w-full py-2.5 text-sm"
             >
               {submitting
                 ? isAr
@@ -150,7 +158,7 @@ export default function LoginForm() {
                 : isAr
                   ? "دخول"
                   : "Sign In"}
-            </button>
+            </NextActionButton>
 
             <div className="flex items-center justify-between pt-2 text-xs">
               <button
@@ -170,7 +178,7 @@ export default function LoginForm() {
 
       {!brand.hide_platform_branding && (
         <footer className="py-4 text-center text-xs text-slate-400">
-          Powered by EduERP Cloud
+          {isAr ? "مدعوم من سحابة التعليم المدرسي" : "Powered by School Education Cloud"}
         </footer>
       )}
     </div>

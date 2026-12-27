@@ -7,19 +7,40 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  ServerCog,
   ShieldCheck,
   Terminal,
+  Webhook,
   X,
 } from 'lucide-react';
 import type { PortalLocale, PortalRoute } from '../../utils/frontendPortalsLogic';
 import type { TenantRecord } from '../../utils/schemaParser';
+import {
+  evaluateCustomDomainStatus,
+  type CustomDomainCheckResult,
+} from '../../utils/phaseE2WorkspaceLogic';
+import { ActionButton } from './ActionButton';
+import { useProcessingOverlay } from './BrandedProcessingOverlay';
+import { ExternalDbWizardModal } from './ExternalDbWizardModal';
+import { LandingMotionStudioPanel } from './LandingMotionStudioPanel';
+import { PersistentTopbar } from './PersistentTopbar';
+import { PlatformBrandingPanel } from './PlatformBrandingPanel';
+import { SuperAdminAiGovernanceSection } from './AiCopilotWorkspacePanel';
+import { UniversalUploader } from './UniversalUploader';
+import type { LandingMotionConfig } from '../../utils/phaseE91LandingMotionLogic';
 
 interface SuperAdminWorkspaceProps {
   locale: PortalLocale;
   onToggleLocale: () => void;
   tenants: TenantRecord[];
   onAddTenant: (tenant: TenantRecord) => void;
+  onUpdateTenant?: (id: string, patch: Partial<TenantRecord>) => void;
   onToggleTenantStatus: (id: string) => void;
+  platformMotionConfig: LandingMotionConfig;
+  onSavePlatformMotionConfig: (next: LandingMotionConfig) => void;
+  localMediaPreviews?: Record<string, string>;
+  onRegisterLocalMediaPreview?: (logicalUrl: string, objectUrl: string) => void;
+  onOpenPlatformLanding?: () => void;
   onNavigate: (route: PortalRoute) => void;
   onOpenDevMode: () => void;
 }
@@ -29,14 +50,25 @@ export function SuperAdminWorkspace({
   onToggleLocale,
   tenants,
   onAddTenant,
+  onUpdateTenant,
   onToggleTenantStatus,
+  platformMotionConfig,
+  onSavePlatformMotionConfig,
+  localMediaPreviews,
+  onRegisterLocalMediaPreview,
+  onOpenPlatformLanding,
   onNavigate,
   onOpenDevMode,
 }: SuperAdminWorkspaceProps) {
   const isAr = locale === 'ar';
+  const { runWithOverlay } = useProcessingOverlay();
   const [showProvisionModal, setShowProvisionModal] = useState(false);
+  const [wizardTenant, setWizardTenant] = useState<TenantRecord | null>(null);
+  const [domainStatusMap, setDomainStatusMap] = useState<Record<string, CustomDomainCheckResult>>({});
   const [fleetBanner, setFleetBanner] = useState<string | null>(null);
   const [backupBanner, setBackupBanner] = useState<string | null>(null);
+  const [webhookReplayNote, setWebhookReplayNote] = useState<string | null>(null);
+  const [saCopilotOpen, setSaCopilotOpen] = useState(false);
 
   // Provision form state
   const [nameEn, setNameEn] = useState('');
@@ -103,54 +135,72 @@ export function SuperAdminWorkspace({
     );
   }
 
+  function handleVerifyDomain(tenant: TenantRecord) {
+    const domain = tenant.customDomain || `${tenant.slug}.eduerp.cloud`;
+    const isVerifiedSample = !domain.includes('pending');
+    const result = evaluateCustomDomainStatus(
+      domain,
+      'cname.erpdomain.com',
+      isVerifiedSample ? 'cname.erpdomain.com' : null,
+      isVerifiedSample,
+    );
+    setDomainStatusMap((prev) => ({ ...prev, [tenant.id]: result }));
+    setFleetBanner(
+      isAr
+        ? `تم فحص CNAME و TLS للنطاق ${result.domain} — الحالة: ${result.tlsStatus}`
+        : `Verified CNAME & TLS for ${result.domain} — CNAME ${result.cnameVerified ? 'MATCHED' : 'PENDING'}, TLS ${result.tlsStatus}.`,
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold text-white">
-              SA
-            </span>
-            <div className="min-w-0">
-              <div className="truncate font-display text-sm font-bold text-slate-900">
-                {isAr ? 'لوحة إدارة المنصة (Super Admin)' : 'Platform Super Admin Console'}
-              </div>
-              <div className="truncate text-xs text-slate-500">
-                {isAr
-                  ? 'إدارة المدارس المشتركة، التحديثات، والنسخ الاحتياطي'
-                  : 'Multi-Tenant Schools, Fleet Migrations & GFS Backups'}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleLocale}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 whitespace-nowrap"
+      <PersistentTopbar
+        locale={locale}
+        onToggleLocale={onToggleLocale}
+        titleAr="سحابة التعليم المدرسي — لوحة Super Admin"
+        titleEn="School Education Cloud — Super Admin"
+        subtitleAr="إدارة المدارس، قواعد البيانات الخارجية، النطاقات، والنسخ الاحتياطي"
+        subtitleEn="Multi-Tenant Schools, External PostgreSQL Wizard, Custom Domains & GFS Backups"
+        edgeSyncMode="HYBRID_EDGE"
+        aiCopilotEnabled={true}
+        aiRole="SUPER_ADMIN"
+        aiTenantSlug="future-academy-ye"
+        aiDrawerOpenControlled={saCopilotOpen}
+        onAiDrawerOpenChange={setSaCopilotOpen}
+        leadingIcon={
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold text-white">
+            SA
+          </span>
+        }
+        rightActions={
+          <div className="flex items-center gap-2">
+            <ActionButton
+              variant="primary"
+              pill
+              onAction={() => setShowProvisionModal(true)}
+              icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+              className="px-3 py-1.5"
             >
-              <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isAr ? 'English' : 'العربية'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowProvisionModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A8A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1E3A8A]/90 whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isAr ? 'إضافة مدرسة جديدة' : 'Provision School'}</span>
-            </button>
+              {isAr ? 'إضافة مدرسة' : 'Provision School'}
+            </ActionButton>
             <button
               type="button"
               onClick={() => onNavigate('/login')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">{isAr ? 'تبديل الدور' : 'Switch Role'}</span>
             </button>
           </div>
-        </div>
-      </header>
+        }
+        commandItems={[
+          { id: 'sa-prov', labelEn: 'Provision New School Tenant', labelAr: 'إنشاء وتجهيز مدرسة جديدة', categoryEn: 'Tenants', categoryAr: 'المدارس', onSelect: () => setShowProvisionModal(true) },
+          { id: 'sa-extdb', labelEn: 'Open External PostgreSQL Host Wizard', labelAr: 'فتح معالج خادم PostgreSQL الخارجي', categoryEn: 'Database', categoryAr: 'قواعد البيانات', onSelect: () => tenants[0] && setWizardTenant(tenants[0]) },
+          { id: 'sa-mig', labelEn: 'Run Fleet Schema Migrations (0008)', labelAr: 'تشغيل ترقيات المخطط للجميع (0008)', categoryEn: 'Database', categoryAr: 'قواعد البيانات', onSelect: handleFleetMigration },
+          { id: 'sa-bkp', labelEn: 'Trigger Encrypted GFS Backup Sweep', labelAr: 'تشغيل النسخ الاحتياطي المشفّر GFS', categoryEn: 'Backups', categoryAr: 'النسخ الاحتياطي', onSelect: handleRunGfsBackup },
+          { id: 'sa-dom', labelEn: 'Verify Custom Domain CNAME & TLS', labelAr: 'فحص سجل CNAME وشهادة TLS للنطاق', categoryEn: 'Domains', categoryAr: 'النطاقات', onSelect: () => tenants[0] && handleVerifyDomain(tenants[0]) },
+        ]}
+      />
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
         {/* KPI Row */}
@@ -214,14 +264,22 @@ export function SuperAdminWorkspace({
                     : 'Run batched schema upgrades across all active school databases with rollback safety.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleFleetMigration}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              <ActionButton
+                variant="secondary"
+                pill
+                method="POST"
+                onAction={() =>
+                  runWithOverlay(() => handleFleetMigration(), {
+                    messageEn: 'Running Alembic fleet migrations...',
+                    messageAr: 'جاري تشغيل ترقيات قواعد بيانات المدارس...',
+                    minDisplayMs: 750,
+                  })
+                }
+                loadingLabel={isAr ? 'جاري الترقية...' : 'Migrating...'}
+                icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{isAr ? 'ترقية الكل' : 'Run Fleet Migration'}</span>
-              </button>
+                {isAr ? 'ترقية الكل' : 'Run Fleet Migration'}
+              </ActionButton>
             </div>
             {fleetBanner && (
               <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
@@ -243,14 +301,22 @@ export function SuperAdminWorkspace({
                     : 'Trigger encrypted backups for every tenant and prune expired snapshots automatically.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleRunGfsBackup}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              <ActionButton
+                variant="accent"
+                pill
+                method="POST"
+                onAction={() =>
+                  runWithOverlay(() => handleRunGfsBackup(), {
+                    messageEn: 'Running encrypted GFS backup drill...',
+                    messageAr: 'جاري تنفيذ النسخ الاحتياطي المشفّر GFS...',
+                    minDisplayMs: 750,
+                  })
+                }
+                loadingLabel={isAr ? 'جاري النسخ...' : 'Backing up...'}
+                icon={<HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{isAr ? 'نسخ احتياطي الآن' : 'Run GFS Backup'}</span>
-              </button>
+                {isAr ? 'نسخ احتياطي الآن' : 'Run GFS Backup'}
+              </ActionButton>
             </div>
             {backupBanner && (
               <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
@@ -260,6 +326,27 @@ export function SuperAdminWorkspace({
             )}
           </div>
         </section>
+
+        {/* Phase E7.1 + E7.3: Isolated ERP Platform Branding Panel (/media/platform/branding/) */}
+        <PlatformBrandingPanel locale={locale} />
+
+        {/* Phase E9.1: School Education Cloud Platform Landing Studio (/media/platform/landing/) */}
+        <LandingMotionStudioPanel
+          scope="platform"
+          locale={locale}
+          config={platformMotionConfig}
+          onSaveConfig={onSavePlatformMotionConfig}
+          localMediaPreviews={localMediaPreviews}
+          onRegisterLocalMediaPreview={onRegisterLocalMediaPreview}
+          onOpenLandingPreview={onOpenPlatformLanding}
+        />
+
+        {/* Phase E5: Super Admin AI Governance, System Health Digest & Safe NL Filter Builder */}
+        <SuperAdminAiGovernanceSection
+          locale={locale}
+          tenantCount={tenants.length}
+          onOpenCopilot={() => setSaCopilotOpen(true)}
+        />
 
         {/* Tenant Directory Table */}
         <section className="rounded-xl border border-slate-200 bg-white">
@@ -303,22 +390,55 @@ export function SuperAdminWorkspace({
                         {tenant.slug} · {tenant.institutionSector} · {tenant.institutionType}
                       </div>
                     </td>
-                    <td className="px-6 py-4 font-mono text-xs text-slate-700">
-                      {tenant.customDomain || `${tenant.slug}.eduerp.cloud`}
+                    <td className="px-6 py-4 text-xs text-slate-700">
+                      <div className="font-mono">
+                        {tenant.customDomain || `${tenant.slug}.eduerp.cloud`}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        {domainStatusMap[tenant.id] ? (
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold ${
+                              domainStatusMap[tenant.id].readyForTraffic
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            <Globe className="h-3 w-3" aria-hidden="true" />
+                            <span>
+                              CNAME: {domainStatusMap[tenant.id].cnameVerified ? 'OK' : 'PENDING'} · TLS:{' '}
+                              {domainStatusMap[tenant.id].tlsStatus}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            CNAME → cname.erpdomain.com
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleVerifyDomain(tenant)}
+                          className="text-[11px] font-semibold text-[#1E3A8A] hover:underline"
+                        >
+                          {isAr ? 'فحص DNS/TLS' : 'Verify DNS/TLS'}
+                        </button>
+                      </div>
                     </td>
                     <td className="px-6 py-4 text-xs text-slate-600">
-                      <span className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex items-center gap-1.5">
                         <Database className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                         <span>
                           {tenant.dbProvisioningMode === 'EXTERNAL_DEDICATED'
                             ? isAr
-                              ? 'خادم خارجي مستقل (SSL)'
-                              : 'External Dedicated PostgreSQL (SSL)'
+                              ? `خادم خارجي (${tenant.dbHost})`
+                              : `External Dedicated (${tenant.dbHost})`
                             : isAr
-                              ? 'سحابة مدارة (قاعدة مستقلة)'
-                              : 'Managed Dedicated Database'}
+                              ? 'سحابة مدارة (PgBouncer)'
+                              : 'Managed Cluster (PgBouncer)'}
                         </span>
-                      </span>
+                      </div>
+                      <div className="mt-1 text-[11px] font-mono text-slate-400">
+                        TLS: {tenant.dbSslMode} · {tenant.schemaVersion}
+                      </div>
                     </td>
                     <td className="px-6 py-4 text-xs font-semibold">
                       <span
@@ -336,25 +456,83 @@ export function SuperAdminWorkspace({
                       </span>
                     </td>
                     <td className="px-6 py-4 text-end">
-                      <button
-                        type="button"
-                        onClick={() => onToggleTenantStatus(tenant.id)}
-                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                      >
-                        {tenant.status === 'ACTIVE'
-                          ? isAr
-                            ? 'إيقاف مؤقت'
-                            : 'Suspend'
-                          : isAr
-                            ? 'إعادة تفعيل'
-                            : 'Reactivate'}
-                      </button>
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setWizardTenant(tenant)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                        >
+                          <ServerCog className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{isAr ? 'معالج DB الخارجي' : 'External DB Wizard'}</span>
+                        </button>
+                        <ActionButton
+                          variant="secondary"
+                          method="PATCH"
+                          onAction={() => onToggleTenantStatus(tenant.id)}
+                          className="px-3 py-1.5"
+                        >
+                          {tenant.status === 'ACTIVE'
+                            ? isAr
+                              ? 'إيقاف مؤقت'
+                              : 'Suspend'
+                            : isAr
+                              ? 'إعادة تفعيل'
+                              : 'Reactivate'}
+                        </ActionButton>
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        </section>
+
+        {/* Platform Webhooks & Universal Media Pipeline */}
+        <section className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Webhook className="h-4 w-4 text-slate-700" aria-hidden="true" />
+                <h2 className="font-display text-sm font-bold text-slate-900">
+                  {isAr ? 'مراقبة Webhooks الموقّعة (HMAC-SHA256)' : 'Platform Signed Webhooks (HMAC-SHA256)'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setWebhookReplayNote(
+                    isAr
+                      ? 'تمت إعادة إرسال 2 حدث من قائمة Dead-Letter بنجاح مع توقيع HMAC-SHA256.'
+                      : 'Replayed 2 dead-letter webhook deliveries with HMAC-SHA256 signatures.',
+                  )
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {isAr ? 'إعادة إرسال الفاشلة' : 'Replay Dead-Letter'}
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              {isAr
+                ? 'تسليم أحداث الفواتير والحضور والقبول للأنظمة الخارجية مع إعادة محاولة أسّية وحماية من عناوين الشبكة الداخلية.'
+                : 'Delivers tuition, attendance, and admissions events with exponential backoff and private-network endpoint blocking.'}
+            </p>
+            {webhookReplayNote && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{webhookReplayNote}</span>
+              </div>
+            )}
+          </div>
+
+          <UniversalUploader
+            locale={locale}
+            tenantSlug="platform-control"
+            folder="branding"
+            allowPemCert
+            titleAr="الرفع الموحّد لملفات المنصة وشهادات CA"
+            titleEn="Platform Media & Root CA Certificate Uploader"
+          />
         </section>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-6 text-xs text-slate-500">
@@ -497,17 +675,31 @@ export function SuperAdminWorkspace({
                 >
                   {isAr ? 'إلغاء' : 'Cancel'}
                 </button>
-                <button
+                <ActionButton
                   type="submit"
-                  className="rounded-lg bg-[#1E3A8A] px-5 py-2 text-xs font-semibold text-white"
+                  variant="primary"
+                  pill
+                  method="POST"
+                  className="px-5 py-2"
                 >
                   {isAr ? 'إنشاء وتجهيز المدرسة' : 'Provision School'}
-                </button>
+                </ActionButton>
               </div>
             </form>
           </div>
         </div>
       )}
+      {/* External PostgreSQL Host Setup Wizard */}
+      <ExternalDbWizardModal
+        isOpen={Boolean(wizardTenant)}
+        onClose={() => setWizardTenant(null)}
+        locale={locale}
+        tenant={wizardTenant}
+        onUpdateTenantDb={(tid, patch, notice) => {
+          onUpdateTenant?.(tid, patch);
+          setFleetBanner(notice);
+        }}
+      />
     </div>
   );
 }

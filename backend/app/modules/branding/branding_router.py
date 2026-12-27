@@ -1,38 +1,87 @@
+"""Isolated Platform Branding, Per-Tenant White-Label Branding & Host-Aware Manifest Router (Phase E7.1).
+
+Exposes:
+  - Platform Branding (Control Plane):
+      * GET   /api/v1/platform/bootstrap
+      * PATCH /api/v1/super-admin/platform-branding
+      * POST  /api/v1/super-admin/platform-branding/assets
+  - Per-Tenant Branding (Isolated School DB + tenants.branding_config):
+      * GET   /api/v1/branding/public
+      * PUT   /api/v1/branding
+      * POST  /api/v1/branding/assets/{asset_type}
+      * GET   /api/v1/branding/manifest.webmanifest
+  - Root Host-Aware PWA Manifest:
+      * GET   /manifest.webmanifest
+"""
 from __future__ import annotations
 
 import json
 import os
-import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import AuthenticatedUser, require_permission
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
     get_tenant_db,
     invalidate_tenant_cache,
     resolve_tenant,
+    settings,
+)
+from app.modules.admin_cms.super_admin_and_cms_router import require_platform_super_admin
+from app.modules.branding.asset_security import (
+    MAX_BRANDING_ASSET_BYTES,
+    PLATFORM_BRANDING_ASSET_COLUMNS,
+    TENANT_BRANDING_ASSET_COLUMNS,
+    assert_confined_media_url,
+    build_dynamic_manifest,
+    resolve_manifest_scope_for_host,
+    store_confined_media_asset,
 )
 
 branding_router = APIRouter(prefix="/api/v1/branding", tags=["White-Label Branding"])
+platform_branding_router = APIRouter(tags=["Platform Branding & Manifest"])
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
 MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
-ALLOWED_IMAGE_TYPES = {
-    "image/png": ".png",
-    "image/jpeg": ".jpg",
-    "image/webp": ".webp",
-    "image/svg+xml": ".svg",
-    "image/x-icon": ".ico",
-    "image/vnd.microsoft.icon": ".ico",
+
+DEFAULT_PLATFORM_BRANDING: dict[str, Any] = {
+    "platform_name_en": "School Education Cloud",
+    "platform_name_ar": "سحابة التعليم المدرسي",
+    "logo_light_url": None,
+    "logo_dark_url": None,
+    "favicon_url": None,
+    "apple_touch_icon_url": None,
+    "primary_color": "#1E3A8A",
+    "secondary_color": "#0F766E",
+    "accent_color": "#D97706",
+    "support_email": None,
+    "support_phone": None,
 }
-MAX_ASSET_BYTES = 2 * 1024 * 1024  # 2 MB
+
+
+# ------------------------------------------------------------------
+# Request Schemas
+# ------------------------------------------------------------------
+class PlatformBrandingPatchRequest(BaseModel):
+    platform_name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    platform_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    logo_light_url: str | None = None
+    logo_dark_url: str | None = None
+    favicon_url: str | None = None
+    apple_touch_icon_url: str | None = None
+    primary_color: str | None = Field(default=None, pattern="^#[0-9A-Fa-f]{6}$")
+    secondary_color: str | None = Field(default=None, pattern="^#[0-9A-Fa-f]{6}$")
+    accent_color: str | None = Field(default=None, pattern="^#[0-9A-Fa-f]{6}$")
+    support_email: str | None = Field(default=None, max_length=255)
+    support_phone: str | None = Field(default=None, max_length=50)
 
 
 class BrandingUpdateRequest(BaseModel):
@@ -49,6 +98,210 @@ class BrandingUpdateRequest(BaseModel):
     support_phone: str | None = None
 
 
+async def _load_platform_branding() -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT platform_name_en, platform_name_ar,
+                           logo_light_url, logo_dark_url, favicon_url, apple_touch_icon_url,
+                           primary_color, secondary_color, accent_color,
+                           support_email, support_phone, updated_at
+                    FROM platform_branding
+                    WHERE id = 1
+                    LIMIT 1
+                    """
+                )
+            )
+        ).mappings().first()
+    if not row:
+        return dict(DEFAULT_PLATFORM_BRANDING)
+    data = dict(row)
+    if data.get("updated_at") is not None:
+        data["updated_at"] = data["updated_at"].isoformat()
+    return data
+
+
+# ------------------------------------------------------------------
+# 1. Control-Plane Platform Branding Endpoints
+# ------------------------------------------------------------------
+@platform_branding_router.get("/api/v1/platform/bootstrap")
+async def get_platform_bootstrap() -> dict[str, Any]:
+    """Public bootstrap returning isolated ERP Platform branding (`edu-ye.online` / `/super-admin`)."""
+    branding = await _load_platform_branding()
+    return {
+        "branding_scope": "platform",
+        "base_domain": settings.BASE_DOMAIN,
+        "media_namespace": f"{MEDIA_BASE_URL}/platform/branding/",
+        "branding": branding,
+    }
+
+
+@platform_branding_router.patch("/api/v1/super-admin/platform-branding")
+async def update_platform_branding(
+    payload: PlatformBrandingPatchRequest,
+    actor: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    """Updates singleton `platform_branding` while enforcing `/media/platform/branding/` URL confinement."""
+    updates: list[str] = []
+    params: dict[str, Any] = {}
+
+    for url_field in ("logo_light_url", "logo_dark_url", "favicon_url", "apple_touch_icon_url"):
+        val = getattr(payload, url_field)
+        if val is not None:
+            try:
+                safe_url = assert_confined_media_url(
+                    val,
+                    scope_prefix="platform",
+                    category="branding",
+                    media_base_url=MEDIA_BASE_URL,
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
+            updates.append(f"{url_field} = :{url_field}")
+            params[url_field] = safe_url
+
+    for field_name in (
+        "platform_name_en",
+        "platform_name_ar",
+        "primary_color",
+        "secondary_color",
+        "accent_color",
+        "support_email",
+        "support_phone",
+    ):
+        val = getattr(payload, field_name)
+        if val is not None:
+            updates.append(f"{field_name} = :{field_name}")
+            params[field_name] = val.strip() if isinstance(val, str) else val
+
+    if not updates:
+        return {"status": "unchanged", "branding": await _load_platform_branding()}
+
+    updates.append("updated_at = NOW()")
+    async with ControlSessionLocal() as ctrl_db:
+        updated = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    UPDATE platform_branding
+                    SET {", ".join(updates)}
+                    WHERE id = 1
+                    RETURNING platform_name_en, platform_name_ar,
+                              logo_light_url, logo_dark_url, favicon_url, apple_touch_icon_url,
+                              primary_color, secondary_color, accent_color,
+                              support_email, support_phone, updated_at
+                    """
+                ),
+                params,
+            )
+        ).mappings().first()
+
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (
+                    actor_label, action, resource_type, resource_id, new_values
+                )
+                VALUES (:actor, 'PLATFORM_BRANDING_UPDATED', 'platform_branding', '1', CAST(:vals AS jsonb))
+                """
+            ),
+            {"actor": actor, "vals": json.dumps(params, default=str)},
+        )
+        await ctrl_db.commit()
+
+    result = dict(updated) if updated else await _load_platform_branding()
+    if result.get("updated_at") is not None and hasattr(result["updated_at"], "isoformat"):
+        result["updated_at"] = result["updated_at"].isoformat()
+    return {"status": "updated", "branding": result}
+
+
+@platform_branding_router.post("/api/v1/super-admin/platform-branding/assets")
+async def upload_platform_branding_asset(
+    asset_type: str = Form(..., description="logo-light | logo-dark | favicon | touch-icon"),
+    file: UploadFile = File(...),
+    actor: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    """Uploads & sanitizes an ERP Platform branding asset strictly under `/media/platform/branding/`."""
+    normalized_type = asset_type.strip().lower()
+    column_name = PLATFORM_BRANDING_ASSET_COLUMNS.get(normalized_type)
+    if not column_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid asset_type. Allowed: {sorted(PLATFORM_BRANDING_ASSET_COLUMNS.keys())}",
+        )
+
+    raw_bytes = await file.read()
+    current = await _load_platform_branding()
+    old_url = current.get(column_name)
+
+    try:
+        public_url, _path, cleaned_old = store_confined_media_asset(
+            media_root=MEDIA_ROOT,
+            scope_prefix="platform",
+            category="branding",
+            asset_prefix=normalized_type,
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            old_url=old_url,
+            allow_svg=True,
+            allow_ico=True,
+            max_bytes=MAX_BRANDING_ASSET_BYTES,
+            media_base_url=MEDIA_BASE_URL,
+        )
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    async with ControlSessionLocal() as ctrl_db:
+        await ctrl_db.execute(
+            text(
+                f"""
+                UPDATE platform_branding
+                SET {column_name} = :url, updated_at = NOW()
+                WHERE id = 1
+                """
+            ),
+            {"url": public_url},
+        )
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (
+                    actor_label, action, resource_type, resource_id, new_values
+                )
+                VALUES (
+                    :actor, 'PLATFORM_BRANDING_ASSET_UPLOADED', 'platform_branding', '1',
+                    CAST(:vals AS jsonb)
+                )
+                """
+            ),
+            {
+                "actor": actor,
+                "vals": json.dumps({"asset_type": normalized_type, "url": public_url}),
+            },
+        )
+        await ctrl_db.commit()
+
+    return {
+        "branding_scope": "platform",
+        "asset_type": normalized_type,
+        "url": public_url,
+        "previous_file_cleaned": cleaned_old,
+    }
+
+
+# ------------------------------------------------------------------
+# 2. Per-Tenant White-Label Branding Endpoints
+# ------------------------------------------------------------------
 @branding_router.get("/public")
 async def get_public_branding(
     tenant: TenantContext = Depends(resolve_tenant),
@@ -60,6 +313,7 @@ async def get_public_branding(
                 """
                 SELECT brand_name_en, brand_name_ar, logo_light_url, logo_dark_url,
                        favicon_url, apple_touch_icon_url, login_banner_url,
+                       official_stamp_url, principal_signature_url,
                        primary_color, secondary_color, accent_color,
                        hide_platform_branding
                 FROM school_branding_settings
@@ -75,8 +329,8 @@ async def get_public_branding(
             "slug": tenant.slug,
             "brand_name_en": tenant.slug.replace("-", " ").title(),
             "brand_name_ar": tenant.slug,
-            "logo_light_url": "/assets/default-school-logo.svg",
-            "favicon_url": "/assets/default-favicon.ico",
+            "logo_light_url": f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-school-logo.svg",
+            "favicon_url": f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-favicon.ico",
             "primary_color": "#1E3A8A",
             "secondary_color": "#0D9488",
             "accent_color": "#D97706",
@@ -91,6 +345,7 @@ async def update_school_branding(
     payload: BrandingUpdateRequest,
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
+    _user: AuthenticatedUser = Depends(require_permission("admin.branding.write")),
 ) -> dict[str, Any]:
     updated = (
         await db.execute(
@@ -109,8 +364,9 @@ async def update_school_branding(
                     updated_at = NOW()
                 WHERE campus_id IS NULL
                 RETURNING brand_name_en, brand_name_ar, logo_light_url, logo_dark_url,
-                          favicon_url, apple_touch_icon_url, primary_color,
-                          secondary_color, accent_color, hide_platform_branding
+                          favicon_url, apple_touch_icon_url, login_banner_url,
+                          official_stamp_url, principal_signature_url,
+                          primary_color, secondary_color, accent_color, hide_platform_branding
                 """
             ),
             payload.model_dump(),
@@ -149,43 +405,56 @@ async def upload_brand_asset(
     file: UploadFile = File(...),
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
-) -> dict[str, str]:
-    column_map = {
-        "logo-light": "logo_light_url",
-        "logo-dark": "logo_dark_url",
-        "favicon": "favicon_url",
-        "touch-icon": "apple_touch_icon_url",
-        "login-banner": "login_banner_url",
-        "stamp": "official_stamp_url",
-        "signature": "principal_signature_url",
-    }
-    if asset_type not in column_map:
+    _user: AuthenticatedUser = Depends(require_permission("admin.branding.write")),
+) -> dict[str, Any]:
+    """Uploads, sanitizes & cache-busts a tenant asset strictly under `/media/{tenant_slug}/branding/`."""
+    normalized_type = asset_type.strip().lower()
+    column_name = TENANT_BRANDING_ASSET_COLUMNS.get(normalized_type)
+    if not column_name:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid asset_type. Allowed: {sorted(column_map.keys())}",
-        )
-
-    ext = ALLOWED_IMAGE_TYPES.get(file.content_type or "")
-    if not ext:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported image format. Use PNG, SVG, WEBP, JPG, or ICO.",
+            detail=f"Invalid asset_type. Allowed: {sorted(TENANT_BRANDING_ASSET_COLUMNS.keys())}",
         )
 
     raw_bytes = await file.read()
-    if len(raw_bytes) > MAX_ASSET_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="File exceeds 2 MB limit.",
+
+    existing_row = (
+        await db.execute(
+            text(
+                f"""
+                SELECT {column_name} AS old_url
+                FROM school_branding_settings
+                WHERE campus_id IS NULL
+                LIMIT 1
+                """
+            )
         )
+    ).mappings().first()
+    old_url = existing_row["old_url"] if existing_row else None
 
-    tenant_dir = MEDIA_ROOT / tenant.slug / "branding"
-    tenant_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{asset_type}-{uuid.uuid4().hex[:10]}{ext}"
-    (tenant_dir / filename).write_bytes(raw_bytes)
-
-    public_url = f"{MEDIA_BASE_URL}/{tenant.slug}/branding/{filename}"
-    column_name = column_map[asset_type]
+    try:
+        public_url, saved_path, cleaned_old = store_confined_media_asset(
+            media_root=MEDIA_ROOT,
+            scope_prefix=tenant.slug,
+            category="branding",
+            asset_prefix=normalized_type,
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            old_url=old_url,
+            allow_svg=True,
+            allow_ico=True,
+            max_bytes=MAX_BRANDING_ASSET_BYTES,
+            media_base_url=MEDIA_BASE_URL,
+        )
+        if not saved_path.resolve().is_relative_to(MEDIA_ROOT.resolve()):
+            raise ValueError("Uploaded asset path escaped MEDIA_ROOT boundary.")
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
 
     await db.execute(
         text(
@@ -198,33 +467,101 @@ async def upload_brand_asset(
         {"url": public_url},
     )
 
-    if column_name in {
-        "logo_light_url",
-        "logo_dark_url",
-        "favicon_url",
-        "apple_touch_icon_url",
-        "login_banner_url",
-    }:
-        async with ControlSessionLocal() as ctrl_db:
+    # Sync ALL 7 tenant branding asset URLs to control plane tenants.branding_config
+    async with ControlSessionLocal() as ctrl_db:
+        await ctrl_db.execute(
+            text(
+                """
+                UPDATE tenants
+                SET branding_config = jsonb_set(
+                    COALESCE(branding_config, '{}'::jsonb),
+                    ARRAY[:key],
+                    to_jsonb(CAST(:url AS text)),
+                    true
+                ),
+                updated_at = NOW()
+                WHERE id = CAST(:tid AS uuid)
+                """
+            ),
+            {"key": column_name, "url": public_url, "tid": tenant.tenant_id},
+        )
+        await ctrl_db.commit()
+
+    await invalidate_tenant_cache(tenant.slug, tenant.custom_domain)
+    return {
+        "branding_scope": "tenant",
+        "tenant_slug": tenant.slug,
+        "asset_type": normalized_type,
+        "url": public_url,
+        "previous_file_cleaned": cleaned_old,
+    }
+
+
+# ------------------------------------------------------------------
+# 3. Host-Aware `/manifest.webmanifest` (Root & `/api/v1/branding/`)
+# ------------------------------------------------------------------
+@platform_branding_router.get("/manifest.webmanifest")
+async def root_host_aware_manifest(
+    request: Request,
+    scope: str | None = Query(default=None, description="Optional explicit 'platform' or 'super-admin' scope"),
+) -> JSONResponse:
+    """Serves Platform branding on `edu-ye.online` / `/super-admin`, and Tenant branding on school hosts."""
+    host = request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or ""
+    referer = request.headers.get("Referer") or ""
+    locale = getattr(request.state, "locale", "ar")
+
+    resolved_scope, tenant_key = resolve_manifest_scope_for_host(
+        host=host,
+        base_domain=settings.BASE_DOMAIN,
+        referer=referer,
+        explicit_scope=scope,
+    )
+    platform_branding = await _load_platform_branding()
+
+    if resolved_scope == "platform" or not tenant_key:
+        manifest = build_dynamic_manifest(
+            scope="platform",
+            platform_branding=platform_branding,
+            tenant_branding=None,
+            locale=locale,
+        )
+        return JSONResponse(content=manifest, media_type="application/manifest+json")
+
+    async with ControlSessionLocal() as ctrl_db:
+        t_row = (
             await ctrl_db.execute(
                 text(
                     """
-                    UPDATE tenants
-                    SET branding_config = jsonb_set(
-                        branding_config,
-                        ARRAY[:key],
-                        to_jsonb(CAST(:url AS text)),
-                        true
-                    )
-                    WHERE id = CAST(:tid AS uuid)
+                    SELECT slug, default_locale, hide_platform_branding, branding_config
+                    FROM tenants
+                    WHERE LOWER(slug) = LOWER(:key)
+                       OR LOWER(custom_domain) = LOWER(:key)
+                    LIMIT 1
                     """
                 ),
-                {"key": column_name, "url": public_url, "tid": tenant.tenant_id},
+                {"key": tenant_key},
             )
-            await ctrl_db.commit()
+        ).mappings().first()
 
-    await invalidate_tenant_cache(tenant.slug, tenant.custom_domain)
-    return {"asset_type": asset_type, "url": public_url}
+    if not t_row:
+        manifest = build_dynamic_manifest(
+            scope="platform",
+            platform_branding=platform_branding,
+            tenant_branding=None,
+            locale=locale,
+        )
+        return JSONResponse(content=manifest, media_type="application/manifest+json")
+
+    cfg = dict(t_row["branding_config"] or {})
+    cfg.setdefault("slug", t_row["slug"])
+    manifest = build_dynamic_manifest(
+        scope="tenant",
+        platform_branding=platform_branding,
+        tenant_branding=cfg,
+        locale=t_row["default_locale"] or locale,
+        hide_platform_branding=bool(t_row["hide_platform_branding"]),
+    )
+    return JSONResponse(content=manifest, media_type="application/manifest+json")
 
 
 @branding_router.get("/manifest.webmanifest")
@@ -238,7 +575,7 @@ async def dynamic_pwa_manifest(
             text(
                 """
                 SELECT brand_name_en, brand_name_ar, apple_touch_icon_url,
-                       favicon_url, primary_color
+                       favicon_url, logo_light_url, primary_color, hide_platform_branding
                 FROM school_branding_settings
                 WHERE campus_id IS NULL
                 LIMIT 1
@@ -247,26 +584,19 @@ async def dynamic_pwa_manifest(
         )
     ).mappings().first()
 
-    name = (
-        (row["brand_name_ar"] if tenant.default_locale == "ar" else row["brand_name_en"])
-        if row
-        else tenant.slug
+    platform_branding = await _load_platform_branding()
+    tenant_cfg = dict(row) if row else {"slug": tenant.slug}
+    tenant_cfg["slug"] = tenant.slug
+    hide_platform = (
+        bool(row["hide_platform_branding"])
+        if row and row["hide_platform_branding"] is not None
+        else bool(tenant.hide_platform_branding)
     )
-    icon_192 = (row["apple_touch_icon_url"] or row["favicon_url"]) if row else "/assets/default-touch-icon.png"
-    theme_color = row["primary_color"] if row else "#1E3A8A"
-
-    manifest = {
-        "name": name,
-        "short_name": name[:20],
-        "start_url": "/",
-        "display": "standalone",
-        "background_color": "#FFFFFF",
-        "theme_color": theme_color,
-        "dir": "rtl" if tenant.default_locale == "ar" else "ltr",
-        "lang": tenant.default_locale,
-        "icons": [
-            {"src": icon_192, "sizes": "192x192", "type": "image/png"},
-            {"src": icon_192, "sizes": "512x512", "type": "image/png"},
-        ],
-    }
+    manifest = build_dynamic_manifest(
+        scope="tenant",
+        platform_branding=platform_branding,
+        tenant_branding=tenant_cfg,
+        locale=tenant.default_locale or getattr(request.state, "locale", "ar"),
+        hide_platform_branding=hide_platform,
+    )
     return JSONResponse(content=manifest, media_type="application/manifest+json")

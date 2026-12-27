@@ -16,6 +16,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.grade_matrix import (
+    SEPARATED_35_GRADE_MATRIX,
+    validate_stage_code,
+)
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
@@ -354,6 +358,40 @@ async def list_programs_or_grades(
     return [dict(r) for r in rows]
 
 
+@academics_router.get("/grades-matrix")
+async def get_canonical_35_grades_matrix(
+    stage_code: str | None = Query(default=None),
+    gender_scope: str | None = Query(default=None),
+    _user: AuthenticatedUser = Depends(require_permission("academics.structure.read")),
+) -> dict[str, Any]:
+    """Returns the canonical 23-grade / 35-separated-section education matrix (Pre-0 to Postgrad)."""
+    norm_stage = validate_stage_code(stage_code) if stage_code else None
+    norm_gender = gender_scope.strip().upper() if gender_scope else None
+    items = [
+        {
+            "sequence_order": e.sequence_order,
+            "stage_code": e.stage_code,
+            "level_type": e.level_type,
+            "grade_code": e.grade_code,
+            "grade_name_en": e.grade_name_en,
+            "grade_name_ar": e.grade_name_ar,
+            "section_code": e.section_code,
+            "section_name_en": e.section_name_en,
+            "section_name_ar": e.section_name_ar,
+            "gender_scope": e.gender_scope,
+            "default_capacity": e.default_capacity,
+        }
+        for e in SEPARATED_35_GRADE_MATRIX
+        if (norm_stage is None or e.stage_code == norm_stage)
+        and (norm_gender is None or e.gender_scope == norm_gender)
+    ]
+    return {
+        "total_entries": len(items),
+        "distinct_grades": len({i["grade_code"] for i in items}),
+        "items": items,
+    }
+
+
 @academics_router.post("/programs", status_code=status.HTTP_201_CREATED)
 async def create_program_or_grade(
     payload: ProgramGradeCreate,
@@ -361,6 +399,9 @@ async def create_program_or_grade(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     assert_campus_access(current_user, str(payload.campus_id))
+    normalized_stage = validate_stage_code(
+        payload.stage_code, level_type=payload.level_type
+    )
     row = (
         await db.execute(
             text(
@@ -380,7 +421,7 @@ async def create_program_or_grade(
             {
                 "cid": str(payload.campus_id),
                 "level_type": payload.level_type,
-                "stage_code": payload.stage_code,
+                "stage_code": normalized_stage,
                 "code": payload.code.strip().upper(),
                 "name_en": payload.name_en.strip(),
                 "name_ar": payload.name_ar.strip(),
@@ -1098,7 +1139,7 @@ async def export_bilingual_report_card_pdf(
             "registrar_signature": "توقيع شؤون الطلاب",
             "official_stamp": "الختم الرسمي للمؤسسة",
             "principal_signature": "توقيع المدير / العميد",
-            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر نظام إدارة المؤسسة التعليمية.",
+            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر سحابة التعليم المدرسي (School Education Cloud).",
             "page": "صفحة",
         }
         if is_ar
@@ -1124,7 +1165,7 @@ async def export_bilingual_report_card_pdf(
             "registrar_signature": "Registrar Signature",
             "official_stamp": "Official School Stamp",
             "principal_signature": "Principal / Dean Signature",
-            "generated_electronically": "Electronically generated academic transcript.",
+            "generated_electronically": "Electronically generated academic transcript · Powered by School Education Cloud.",
             "page": "Page",
         }
     )

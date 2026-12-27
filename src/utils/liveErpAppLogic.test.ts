@@ -5,6 +5,7 @@ import {
   buildReportCardPayload,
   DEMO_ROLE_LIST,
   gradeLetterFromPct,
+  isDemoLoginEnabled,
   resolveRoleDestination,
   validateAdmissionStep,
 } from './liveErpAppLogic';
@@ -122,4 +123,13 @@ test('buildReportCardPayload calculates totals, GPA, honors standing, and letter
   assert.equal(card.gpa, 3.8);
   assert.equal(card.standingEn, 'First Honors List');
   assert.ok(ALL_SCHOOL_PRESETS.some((p) => p.slug === 'future-academy-ye'));
+});
+
+test('isDemoLoginEnabled disables role switchers in production or when ALLOW_DEMO_LOGIN=false', () => {
+  assert.equal(isDemoLoginEnabled({ nodeEnv: 'production', allowDemoLogin: 'true' }), false);
+  assert.equal(isDemoLoginEnabled({ mode: 'production', allowDemoLogin: true }), false);
+  assert.equal(isDemoLoginEnabled({ nodeEnv: 'development', allowDemoLogin: 'false' }), false);
+  assert.equal(isDemoLoginEnabled({ nodeEnv: 'development', allowDemoLogin: false }), false);
+  assert.equal(isDemoLoginEnabled({ nodeEnv: 'development', allowDemoLogin: 'true' }), true);
+  assert.equal(isDemoLoginEnabled({ mode: 'development' }), true);
 });

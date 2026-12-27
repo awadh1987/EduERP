@@ -16,18 +16,44 @@ from passlib.context import CryptContext
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from urllib.parse import urlparse
+
 from app.core.tenancy import (
     TenantContext,
     get_tenant_db,
     redis_client,
     resolve_tenant,
+    settings,
 )
 
 # ------------------------------------------------------------------
 # Cryptographic & JWT Configuration
 # ------------------------------------------------------------------
+ACCESS_COOKIE_NAME: str = "erp_access_token"
+REFRESH_COOKIE_NAME: str = "erp_refresh_token"
+_STATE_CHANGING_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def is_production_env() -> bool:
+    env = (os.getenv("APP_ENV") or settings.APP_ENV or "development").strip().lower()
+    return env in {"production", "prod"}
+
+
+def should_use_secure_cookies(request: Request | None = None) -> bool:
+    if settings.COOKIE_SECURE is not None:
+        return bool(settings.COOKIE_SECURE)
+    if is_production_env():
+        return True
+    if request is not None:
+        forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if forwarded_proto == "https" or request.url.scheme == "https":
+            return True
+    return False
+
+
 _ENV_JWT_SECRET = os.getenv("JWT_SECRET_KEY", "").strip()
 # Avoid shipping a static predictable signing key if env var is omitted or left as placeholder.
+# In production, validate_production_secrets() fails fast on startup before any token is signed.
 _RUNTIME_JWT_SECRET = (
     _ENV_JWT_SECRET
     if _ENV_JWT_SECRET and not _ENV_JWT_SECRET.startswith("CHANGE_ME")
@@ -41,6 +67,58 @@ PASSWORD_RESET_EXPIRE_MINUTES: int = int(os.getenv("PASSWORD_RESET_EXPIRE_MINUTE
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def verify_cookie_csrf(request: Request) -> None:
+    """Enforces same-origin or explicit X-Requested-With header on cookie-authenticated mutations."""
+    if request.method.upper() not in _STATE_CHANGING_METHODS:
+        return
+
+    origin = (request.headers.get("Origin") or "").strip()
+    referer = (request.headers.get("Referer") or "").strip()
+    expected_host = (
+        request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or ""
+    ).split(":")[0].strip().lower()
+
+    if origin:
+        parsed_origin = urlparse(origin)
+        origin_host = (parsed_origin.hostname or "").strip().lower()
+        if expected_host and origin_host == expected_host:
+            return
+        allowed_origins = {
+            urlparse(o.strip()).hostname.lower()
+            for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",")
+            if o.strip() and urlparse(o.strip()).hostname
+        }
+        if origin_host and origin_host in allowed_origins:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-origin cookie mutation rejected by CSRF protection.",
+        )
+
+    if referer:
+        parsed_ref = urlparse(referer)
+        ref_host = (parsed_ref.hostname or "").strip().lower()
+        if expected_host and ref_host == expected_host:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-origin Referer rejected by CSRF protection.",
+        )
+
+    # Require explicit custom request header if neither Origin nor Referer is present.
+    if (request.headers.get("X-Requested-With") or "").strip().lower() in {
+        "xmlhttprequest",
+        "fetch",
+        "school-erp-web",
+    }:
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Missing Origin or X-Requested-With header for cookie-authenticated mutation.",
+    )
 
 
 # ------------------------------------------------------------------
@@ -61,6 +139,9 @@ class AuthenticatedUser:
     has_all_campus_access: bool
     permissions: list[str]
     token_jti: str
+    avatar_url: str | None = None
+    theme_preference: str = "obsidian-midnight"
+    password_changed_at: str | None = None
 
 
 # ------------------------------------------------------------------
@@ -105,11 +186,13 @@ def has_permission(granted_permissions: Iterable[str], required_permission: str)
     return False
 
 
-def assert_campus_access(user: AuthenticatedUser, campus_id: str) -> None:
+def assert_campus_access(user: AuthenticatedUser, campus_id: str | UUID) -> None:
     """Enforces multi-campus scope for campus-restricted staff roles."""
     if user.has_all_campus_access:
         return
-    if campus_id not in user.campus_ids:
+    target_campus = str(campus_id).strip().lower()
+    allowed_campuses = {str(cid).strip().lower() for cid in user.campus_ids}
+    if target_campus not in allowed_campuses:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied for the requested campus.",
@@ -226,6 +309,28 @@ async def is_token_revoked(tenant_id: str, jti: str) -> bool:
     return bool(await redis_client.exists(f"jwt:revoked:{tenant_id}:{jti}"))
 
 
+async def revoke_all_user_refresh_tokens(tenant_id: str, user_id: str) -> int:
+    """Marks all refresh tokens issued prior to `now` as invalid for this user."""
+    cutoff_ts = int(datetime.now(timezone.utc).timestamp())
+    ttl_seconds = max(REFRESH_TOKEN_EXPIRE_DAYS * 86400, 86400)
+    await redis_client.setex(f"jwt:user_min_iat:{tenant_id}:{user_id}", ttl_seconds, str(cutoff_ts))
+    return cutoff_ts
+
+
+async def is_user_token_invalidated_by_password_change(
+    tenant_id: str, user_id: str, token_iat: int
+) -> bool:
+    """Returns True if token was issued before the user's latest password rotation/reset."""
+    raw_min = await redis_client.get(f"jwt:user_min_iat:{tenant_id}:{user_id}")
+    if not raw_min:
+        return False
+    try:
+        min_iat = int(raw_min)
+    except (TypeError, ValueError):
+        return False
+    return int(token_iat) < min_iat
+
+
 # ------------------------------------------------------------------
 # PostgreSQL Transaction-Local Audit Actor Binding
 # ------------------------------------------------------------------
@@ -269,7 +374,10 @@ async def load_user_rbac_context(
             text(
                 """
                 SELECT id::text AS id, username, email, phone, full_name_en, full_name_ar,
-                       preferred_locale, is_active
+                       preferred_locale, is_active,
+                       avatar_url,
+                       COALESCE(theme_preference, 'obsidian-midnight') AS theme_preference,
+                       password_changed_at
                 FROM users
                 WHERE id = CAST(:user_id AS uuid)
                 LIMIT 1
@@ -328,6 +436,7 @@ async def load_user_rbac_context(
         )
     ).scalars().all()
 
+    pwd_changed = user_row.get("password_changed_at")
     return AuthenticatedUser(
         user_id=user_row["id"],
         tenant_id=tenant_id,
@@ -342,6 +451,9 @@ async def load_user_rbac_context(
         has_all_campus_access=has_all_campus_access,
         permissions=list(perm_rows),
         token_jti=token_jti,
+        avatar_url=user_row.get("avatar_url"),
+        theme_preference=user_row.get("theme_preference") or "obsidian-midnight",
+        password_changed_at=pwd_changed.isoformat() if hasattr(pwd_changed, "isoformat") else (str(pwd_changed) if pwd_changed else None),
     )
 
 
@@ -351,21 +463,34 @@ async def get_current_user(
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> AuthenticatedUser:
-    """Validates Bearer JWT, enforces tenant isolation, and binds `app.current_user_id`."""
-    if not credentials or credentials.scheme.lower() != "bearer":
+    """Validates Bearer or HttpOnly cookie JWT, enforces tenant isolation, and binds `app.current_user_id`."""
+    raw_token: str | None = None
+    authenticated_via_cookie = False
+
+    if credentials and credentials.scheme.lower() == "bearer":
+        raw_token = credentials.credentials
+    else:
+        cookie_token = request.cookies.get(ACCESS_COOKIE_NAME)
+        if cookie_token:
+            verify_cookie_csrf(request)
+            raw_token = cookie_token
+            authenticated_via_cookie = True
+
+    if not raw_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing Bearer authentication token.",
+            detail="Missing authentication credentials.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    payload = decode_jwt_token(credentials.credentials, expected_type="access")
+    payload = decode_jwt_token(raw_token, expected_type="access")
     if payload["tenant_id"] != tenant.tenant_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token tenant mismatch. Cross-tenant access is forbidden.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    request.state.auth_transport = "cookie" if authenticated_via_cookie else "bearer"
 
     if await is_token_revoked(tenant.tenant_id, payload["jti"]):
         raise HTTPException(

@@ -56,6 +56,8 @@ services:
       REDIS_URL: redis://redis-edge:6379/0
       MEDIA_ROOT: /app/media
       BACKUP_ROOT: /var/backups/school-erp
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      AI_DEFAULT_ROUTING_POLICY: EDGE_OLLAMA_ONLY
     depends_on:
       postgres-edge:
         condition: service_healthy
@@ -73,6 +75,26 @@ services:
       campus_lan:
         aliases:
           - api
+
+  ollama:
+    image: ollama/ollama:0.6.5
+    profiles: ["ai-edge"]
+    restart: unless-stopped
+    # Strictly internal to campus_lan bridge; NEVER publish ports to 0.0.0.0.
+    expose:
+      - "11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-15m}
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-2}
+    volumes:
+      - edge_ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks:
+      - campus_lan
 
   sync-agent:
     build:
@@ -144,9 +166,11 @@ volumes:
   edge_media_data:
   edge_backup_data:
   edge_sync_state:
+  edge_ollama_models:
   edge_frontend_node_modules:
   edge_frontend_next_cache:
 
 networks:
   campus_lan:
     driver: bridge
+

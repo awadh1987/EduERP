@@ -52,7 +52,7 @@ export interface AdmissionApplicationRecord {
   guardianPhone: string;
   guardianRelationship: 'FATHER' | 'MOTHER' | 'GUARDIAN' | 'SPONSOR';
   publicZoningCode: string | null;
-  status: 'APPLIED' | 'DOC_REVIEW' | 'EXAM' | 'ACCEPTED' | 'REJECTED' | 'ENROLLED';
+  status: 'INQUIRY' | 'APPLIED' | 'DOC_REVIEW' | 'EXAM' | 'ACCEPTED' | 'REJECTED' | 'ENROLLED';
   submittedAt: string;
 }
 

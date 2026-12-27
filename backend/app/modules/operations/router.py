@@ -12,13 +12,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.sector_rules import validate_textbook_inventory_sector_rule
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
     require_permission,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
-from app.modules.finance.gl_service import post_inventory_sale_journal, quantize_money
+from app.modules.finance.gl_service import (
+    post_inventory_sale_journal,
+    post_inventory_stock_in_journal,
+    quantize_money,
+)
 
 operations_router = APIRouter(prefix="/api/v1/operations", tags=["Transport, Library & Inventory"])
 
@@ -72,6 +77,7 @@ class InventoryItemCreate(BaseModel):
     quantity_on_hand: int = Field(default=0, ge=0)
     reorder_level: int = Field(default=5, ge=0)
     unit_price: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    unit_cost: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
 
 
 class LibraryLoanCreate(BaseModel):
@@ -90,7 +96,9 @@ class InventoryTransactionCreate(BaseModel):
     item_id: UUID
     tx_type: Literal["STOCK_IN", "STOCK_OUT", "STUDENT_SALE", "TEXTBOOK_LOAN", "ADJUSTMENT"]
     quantity: int = Field(..., gt=0)
+    adjustment_direction: Literal["INCREASE", "DECREASE"] = "DECREASE"
     unit_price: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    unit_cost: Decimal | None = Field(default=None, ge=Decimal("0.00"))
     reference_student_id: UUID | None = None
     paid_in_cash: bool = True
     notes: str | None = Field(default=None, max_length=500)
@@ -503,14 +511,14 @@ async def create_inventory_item(
                 """
                 INSERT INTO inventory_items (
                     campus_id, sku, item_category, isbn, name_en, name_ar,
-                    quantity_on_hand, reorder_level, unit_price
+                    quantity_on_hand, reorder_level, unit_price, unit_cost
                 )
                 VALUES (
                     :campus_id, :sku, :item_category, :isbn, :name_en, :name_ar,
-                    :qty, :reorder, :price
+                    :qty, :reorder, :price, :cost
                 )
                 RETURNING id, campus_id, sku, item_category, isbn, name_en, name_ar,
-                          quantity_on_hand, reorder_level, unit_price
+                          quantity_on_hand, reorder_level, unit_price, unit_cost
                 """
             ),
             {
@@ -523,6 +531,7 @@ async def create_inventory_item(
                 "qty": payload.quantity_on_hand,
                 "reorder": payload.reorder_level,
                 "price": quantize_money(payload.unit_price),
+                "cost": quantize_money(payload.unit_cost),
             },
         )
     ).mappings().one()
@@ -538,6 +547,7 @@ async def create_inventory_item(
         "quantity_on_hand": row["quantity_on_hand"],
         "reorder_level": row["reorder_level"],
         "unit_price": float(row["unit_price"]),
+        "unit_cost": float(row["unit_cost"]),
     }
 
 
@@ -575,7 +585,7 @@ async def list_inventory_items(
             text(
                 f"""
                 SELECT id, campus_id, sku, item_category, isbn, name_en, name_ar,
-                       quantity_on_hand, reorder_level, unit_price
+                       quantity_on_hand, reorder_level, unit_price, COALESCE(unit_cost, 0.00) AS unit_cost
                 FROM inventory_items
                 WHERE {' AND '.join(conditions)}
                 ORDER BY sku ASC
@@ -598,6 +608,7 @@ async def list_inventory_items(
             "reorder_level": r["reorder_level"],
             "is_low_stock": r["quantity_on_hand"] <= r["reorder_level"],
             "unit_price": float(r["unit_price"]),
+            "unit_cost": float(r["unit_cost"]),
         }
         for r in rows
     ]
@@ -610,12 +621,13 @@ async def record_inventory_transaction(
     current_user: AuthenticatedUser = Depends(require_permission("operations.inventory.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Handles Stock-In, Stock-Out, Public Textbook Loan, and Private Uniform/Book POS Sales (with GL posting)."""
+    """Handles Stock-In, Stock-Out, Public Textbook Loan, Adjustments, and POS Sales (with IAS 2 COGS GL posting)."""
     item = (
         await db.execute(
             text(
                 """
-                SELECT id, campus_id, sku, item_category, quantity_on_hand, unit_price
+                SELECT id, campus_id, sku, item_category, quantity_on_hand, unit_price,
+                       COALESCE(unit_cost, 0.00) AS unit_cost
                 FROM inventory_items
                 WHERE id = :id
                 FOR UPDATE
@@ -628,13 +640,19 @@ async def record_inventory_transaction(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inventory item not found.")
     assert_campus_access(current_user, item["campus_id"])
 
-    if payload.tx_type == "STUDENT_SALE" and tenant.institution_sector == "PUBLIC" and item["item_category"] == "TEXTBOOK":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Public schools issue textbooks via free TEXTBOOK_LOAN rather than commercial STUDENT_SALE.",
-        )
+    validate_textbook_inventory_sector_rule(
+        tenant.institution_sector,
+        item_category=str(item["item_category"]),
+        tx_type=payload.tx_type,
+    )
 
-    delta = payload.quantity if payload.tx_type == "STOCK_IN" else -payload.quantity
+    if payload.tx_type == "STOCK_IN":
+        delta = payload.quantity
+    elif payload.tx_type == "ADJUSTMENT":
+        delta = payload.quantity if payload.adjustment_direction == "INCREASE" else -payload.quantity
+    else:
+        delta = -payload.quantity
+
     next_qty = int(item["quantity_on_hand"]) + delta
     if next_qty < 0:
         raise HTTPException(
@@ -646,6 +664,9 @@ async def record_inventory_transaction(
         Decimal("0.00")
         if payload.tx_type == "TEXTBOOK_LOAN"
         else quantize_money(payload.unit_price if payload.unit_price is not None else item["unit_price"])
+    )
+    effective_cost = quantize_money(
+        payload.unit_cost if payload.unit_cost is not None else item["unit_cost"]
     )
 
     await db.execute(
@@ -689,8 +710,19 @@ async def record_inventory_transaction(
             transaction_id=tx_id,
             item_sku=item["sku"],
             sale_amount=quantize_money(effective_price * Decimal(payload.quantity)),
+            cost_of_goods_sold=quantize_money(effective_cost * Decimal(payload.quantity)),
             entry_date=date.today(),
             paid_in_cash=payload.paid_in_cash,
+            created_by=current_user.user_id,
+        )
+    elif payload.tx_type == "STOCK_IN" and effective_cost > Decimal("0.00"):
+        gl_entry = await post_inventory_stock_in_journal(
+            db,
+            campus_id=item["campus_id"],
+            transaction_id=tx_id,
+            item_sku=item["sku"],
+            total_cost=quantize_money(effective_cost * Decimal(payload.quantity)),
+            entry_date=date.today(),
             created_by=current_user.user_id,
         )
 
@@ -703,5 +735,8 @@ async def record_inventory_transaction(
         "stock_delta": delta,
         "quantity_on_hand": next_qty,
         "total_amount": float(quantize_money(effective_price * Decimal(payload.quantity))),
+        "cost_of_goods_sold": float(quantize_money(effective_cost * Decimal(payload.quantity)))
+        if payload.tx_type == "STUDENT_SALE"
+        else 0.0,
         "journal_entry": gl_entry,
     }

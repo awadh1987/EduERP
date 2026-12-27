@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import AuthenticatedUser, require_permission
+from app.core.state_machines import validate_outbox_transition
 from app.core.tenancy import encrypt_secret, get_tenant_db
 
 comms_router = APIRouter(prefix="/api/v1/communications", tags=["Omnichannel Communications"])
@@ -77,7 +78,7 @@ def validate_channel_endpoint_url(
 
 
 class ChannelConfigPayload(BaseModel):
-    channel: str = Field(pattern="^(WHATSAPP|SMS|EMAIL|PUSH)$")
+    channel: str = Field(pattern="^(WHATSAPP|SMS|EMAIL|PUSH|TELEGRAM)$")
     provider_name: str = Field(min_length=2, max_length=60)
     endpoint_url: str | None = None
     sender_id: str | None = None
@@ -88,7 +89,7 @@ class ChannelConfigPayload(BaseModel):
 
 class TemplateUpsertPayload(BaseModel):
     event_code: str = Field(min_length=2, max_length=60)
-    channel: str = Field(pattern="^(WHATSAPP|SMS|EMAIL|PUSH)$")
+    channel: str = Field(pattern="^(WHATSAPP|SMS|EMAIL|PUSH|TELEGRAM)$")
     subject_en: str | None = None
     subject_ar: str | None = None
     body_en: str = Field(min_length=1)
@@ -98,7 +99,7 @@ class TemplateUpsertPayload(BaseModel):
 
 class EnqueueNotificationPayload(BaseModel):
     event_code: str
-    channel: str = Field(pattern="^(WHATSAPP|SMS|EMAIL|PUSH)$")
+    channel: str = Field(pattern="^(WHATSAPP|SMS|EMAIL|PUSH|TELEGRAM)$")
     recipient: str = Field(min_length=3, max_length=255)
     locale: str = Field(default="ar", pattern="^(ar|en)$")
     variables: dict[str, Any] = Field(default_factory=dict)
@@ -161,6 +162,120 @@ async def enqueue_templated_notification(
         )
     ).mappings().one()
     return dict(row)
+
+
+LMS_DEFAULT_NOTIFICATION_TEMPLATES: dict[str, dict[str, str]] = {
+    "LIVE_CLASS_REMINDER": {
+        "subject_ar": "تذكير: حصة مباشرة قريبة — {{session_title}}",
+        "subject_en": "Reminder: Upcoming Live Class — {{session_title}}",
+        "body_ar": "تبدأ الحصة المباشرة ({{session_title}}) في {{scheduled_start}}. رابط الدخول: {{launch_url}}",
+        "body_en": "Your live class ({{session_title}}) starts at {{scheduled_start}}. Join link: {{launch_url}}",
+    },
+    "ASSIGNMENT_DUE": {
+        "subject_ar": "تذكير بموعد تسليم الواجب: {{assignment_title}}",
+        "subject_en": "Assignment Due Soon: {{assignment_title}}",
+        "body_ar": "يرجى تسليم الواجب ({{assignment_title}}) قبل الموعد النهائي {{due_at}}.",
+        "body_en": "Please submit assignment ({{assignment_title}}) before the deadline {{due_at}}.",
+    },
+    "ASSESSMENT_GRADED": {
+        "subject_ar": "تم تصحيح التقييم: {{assessment_title}}",
+        "subject_en": "Assessment Graded: {{assessment_title}}",
+        "body_ar": "تم اعتماد درجتك في ({{assessment_title}}): {{score}} من {{max_score}}.",
+        "body_en": "Your grade for ({{assessment_title}}) is posted: {{score}} / {{max_score}}.",
+    },
+    "CERTIFICATE_ISSUED": {
+        "subject_ar": "تهانينا! صدرت شهادتك لمساق {{course_title}}",
+        "subject_en": "Congratulations! Certificate Issued for {{course_title}}",
+        "body_ar": "تم إصدار الشهادة رقم {{certificate_no}} لمساق {{course_title}}. رمز التحقق: {{verification_token}}",
+        "body_en": "Certificate {{certificate_no}} for {{course_title}} has been issued. Verification token: {{verification_token}}",
+    },
+}
+
+
+def render_lms_notification(
+    event_code: str,
+    locale: str = "ar",
+    variables: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Renders bilingual subject and body for supported LMS outbox notification events."""
+    code = (event_code or "").strip().upper()
+    tpl = LMS_DEFAULT_NOTIFICATION_TEMPLATES.get(code)
+    if not tpl:
+        raise ValueError(
+            f"Unsupported LMS notification event_code '{event_code}'. "
+            f"Allowed: {', '.join(sorted(LMS_DEFAULT_NOTIFICATION_TEMPLATES))}."
+        )
+    vars_map = variables or {}
+    lang = "en" if str(locale).lower().startswith("en") else "ar"
+    subject = render_template(tpl[f"subject_{lang}"], vars_map)
+    body = render_template(tpl[f"body_{lang}"], vars_map)
+    return subject, body
+
+
+async def enqueue_lms_event_notification(
+    db: AsyncSession,
+    *,
+    event_code: str,
+    channel: str,
+    recipient: str,
+    locale: str = "ar",
+    variables: dict[str, Any] | None = None,
+    scheduled_at: Any = None,
+) -> dict[str, Any]:
+    """Enqueues an LMS notification into `notification_outbox` using tenant template or bilingual default."""
+    code = (event_code or "").strip().upper()
+    if code not in LMS_DEFAULT_NOTIFICATION_TEMPLATES:
+        raise ValueError(f"Unsupported LMS notification event_code: {event_code!r}")
+
+    tpl = (
+        await db.execute(
+            text(
+                """
+                SELECT subject_en, subject_ar, body_en, body_ar
+                FROM communication_templates
+                WHERE event_code = :event_code
+                  AND channel = :channel
+                  AND is_active = TRUE
+                LIMIT 1
+                """
+            ),
+            {"event_code": code, "channel": channel.upper()},
+        )
+    ).mappings().first()
+
+    vars_map = variables or {}
+    if tpl:
+        lang = "en" if str(locale).lower().startswith("en") else "ar"
+        raw_subject = tpl[f"subject_{lang}"] or ""
+        raw_body = tpl[f"body_{lang}"]
+        rendered_subject = render_template(raw_subject, vars_map) if raw_subject else None
+        rendered_body = render_template(raw_body, vars_map)
+    else:
+        rendered_subject, rendered_body = render_lms_notification(code, locale=locale, variables=vars_map)
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO notification_outbox (
+                    channel, recipient, subject, body, status, scheduled_at
+                )
+                VALUES (
+                    :channel, :recipient, :subject, :body, 'QUEUED', COALESCE(:sched, NOW())
+                )
+                RETURNING id::text, channel, recipient, subject, status, scheduled_at, created_at
+                """
+            ),
+            {
+                "channel": channel.upper(),
+                "recipient": recipient.strip(),
+                "subject": rendered_subject,
+                "body": rendered_body,
+                "sched": scheduled_at,
+            },
+        )
+    ).mappings().one()
+    return {**dict(row), "event_code": code}
 
 
 @comms_router.get("/channels")
@@ -309,28 +424,71 @@ async def requeue_dead_letter_notification(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Requeues a DEAD_LETTER or FAILED notification back into the active worker queue."""
+    existing = (
+        await db.execute(
+            text("SELECT id, status FROM notification_outbox WHERE id = :id FOR UPDATE"),
+            {"id": outbox_id},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Notification outbox entry not found.",
+        )
+    next_status = validate_outbox_transition(existing["status"], "QUEUED")
     row = (
         await db.execute(
             text(
                 """
                 UPDATE notification_outbox
-                SET status = 'QUEUED',
+                SET status = :st,
                     retry_count = 0,
                     error_message = NULL,
                     scheduled_at = NOW()
                 WHERE id = :id
-                  AND status IN ('DEAD_LETTER', 'FAILED')
                 RETURNING id::text, channel, recipient, status, retry_count, scheduled_at
                 """
             ),
+            {"id": outbox_id, "st": next_status},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@comms_router.post("/outbox/{outbox_id}/delivered")
+async def mark_notification_delivered(
+    outbox_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("comms.outbox.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Transitions a SENT outbox notification to DELIVERED upon provider delivery receipt."""
+    existing = (
+        await db.execute(
+            text("SELECT id, status FROM notification_outbox WHERE id = :id FOR UPDATE"),
             {"id": outbox_id},
         )
     ).mappings().first()
-    if not row:
+    if not existing:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Notification not found or is not in DEAD_LETTER/FAILED state.",
+            detail="Notification outbox entry not found.",
         )
+    next_status = validate_outbox_transition(existing["status"], "DELIVERED")
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE notification_outbox
+                SET status = :st,
+                    delivered_at = NOW()
+                WHERE id = :id
+                RETURNING id::text, channel, recipient, status, sent_at, delivered_at
+                """
+            ),
+            {"id": outbox_id, "st": next_status},
+        )
+    ).mappings().one()
     await db.commit()
     return dict(row)
 
@@ -376,3 +534,10 @@ async def list_notification_outbox(
             )
         ).mappings().all()
     return [dict(r) for r in rows]
+
+
+# Mount Signed Webhooks, In-App Messaging & Multi-Attachment External Share routes
+from app.modules.communications.webhooks_and_chat_service import webhooks_chat_router  # noqa: E402
+
+comms_router.include_router(webhooks_chat_router)
+
