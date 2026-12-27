@@ -321,7 +321,7 @@ async def discover_and_login_from_root(
             await ctrl_db.execute(
                 text(
                     """
-                    SELECT id::text AS id, email, password_hash, full_name, is_active
+                    SELECT id::text AS id, email, password_hash, full_name_en, full_name_ar, is_active
                     FROM platform_users
                     WHERE LOWER(email) = :ident
                     LIMIT 1
@@ -362,8 +362,8 @@ async def discover_and_login_from_root(
                 "user": {
                     "user_id": plat_user["id"],
                     "email": plat_user["email"],
-                    "full_name_en": plat_user["full_name"],
-                    "full_name_ar": plat_user["full_name"],
+                    "full_name_en": plat_user["full_name_en"],
+                    "full_name_ar": plat_user["full_name_ar"],
                     "roles": ["PLATFORM_SUPER_ADMIN"],
                 },
             }
