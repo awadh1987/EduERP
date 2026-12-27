@@ -8,6 +8,42 @@ import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModal
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
 import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
+import BookDocumentPreviewModal, {
+  type PreviewableDocument,
+} from "@/components/shared/BookDocumentPreviewModal";
+
+interface PortalStudyResource extends PreviewableDocument {
+  source_kind?: string;
+  size_bytes?: number;
+  subject_code?: string | null;
+  subject_en?: string | null;
+  subject_ar?: string | null;
+  subject_color_hex?: string | null;
+  curriculum_en?: string | null;
+  curriculum_ar?: string | null;
+}
+
+interface PortalTimetableSlot {
+  id?: string;
+  day_of_week: number;
+  period_number?: number;
+  start_time: string;
+  end_time: string;
+  room_code?: string | null;
+  room_name: string | null;
+  slot_type?: string;
+  subject_code?: string | null;
+  subject_en: string | null;
+  subject_ar: string | null;
+  subject_color_hex?: string | null;
+  teacher_name_en?: string | null;
+  teacher_name_ar?: string | null;
+  substitute_teacher_name_en?: string | null;
+  substitute_teacher_name_ar?: string | null;
+  section_name_en?: string | null;
+  section_name_ar?: string | null;
+  is_substitute?: boolean;
+}
 
 interface PortalChild {
   id: string;
@@ -42,15 +78,8 @@ interface PortalChild {
   }>;
   wallet: { balance: number; daily_spend_limit: number | null; is_frozen: boolean } | null;
   health: { blood_type: string | null; allergies: string | null; chronic_conditions: string | null } | null;
-  timetable: Array<{
-    day_of_week: number;
-    period_number: number;
-    start_time: string;
-    end_time: string;
-    room_name: string | null;
-    subject_en: string | null;
-    subject_ar: string | null;
-  }>;
+  timetable: PortalTimetableSlot[];
+  study_resources?: PortalStudyResource[];
 }
 
 interface PortalOverviewData {
@@ -92,6 +121,8 @@ interface PortalOverviewData {
       wallet_phone: string | null;
       currency_code: string;
     } | null;
+    timetable?: PortalTimetableSlot[];
+    study_resources?: PortalStudyResource[];
   } | null;
   payment_gateways: Array<{
     provider: string;
@@ -142,8 +173,9 @@ export default function ParentStudentPortal() {
   const [data, setData] = useState<PortalOverviewData | null>(null);
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [portalTab, setPortalTab] = useState<
-    "overview" | "timetable" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
+    "overview" | "timetable" | "textbooks" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
   >("overview");
+  const [previewDoc, setPreviewDoc] = useState<PreviewableDocument | null>(null);
 
   // Bank transfer receipt form
   const [selectedInvoiceId, setSelectedInvoiceId] = useState("");
@@ -471,6 +503,7 @@ export default function ParentStudentPortal() {
                 [
                   ["overview", "Overview & Attendance", "الملخص والحضور"],
                   ["timetable", "Timetable", "الجدول الدراسي"],
+                  ["textbooks", "Textbooks & Resources", "الكتب والمصادر"],
                   ["grades", "Grades & Exams", "الدرجات والاختبارات"],
                   ["fees", "Fees & Receipts", "الرسوم والإيصالات"],
                   ["documents", "My Documents & Downloads", "الوثائق والملفات"],
@@ -550,28 +583,226 @@ export default function ParentStudentPortal() {
               )
             )}
 
-            {portalTab === "timetable" && (
-              <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                <h2 className="text-sm font-bold">{isAr ? "الجدول الدراسي الأسبوعي" : "Weekly Timetable"}</h2>
-                {!activeChild || activeChild.timetable.length === 0 ? (
-                  <div className="mt-4 text-xs text-slate-500">
-                    {isAr ? "لم يتم نشر جدول دراسي للشعبة بعد." : "No timetable slots published for this section yet."}
+            {portalTab === "timetable" && (() => {
+              const ttSlots = activeChild?.timetable?.length
+                ? activeChild.timetable
+                : data?.teacher_profile?.timetable || [];
+              const dayLabels = [
+                { day: 0, en: "Sunday", ar: "الأحد" },
+                { day: 1, en: "Monday", ar: "الإثنين" },
+                { day: 2, en: "Tuesday", ar: "الثلاثاء" },
+                { day: 3, en: "Wednesday", ar: "الأربعاء" },
+                { day: 4, en: "Thursday", ar: "الخميس" },
+                { day: 5, en: "Friday", ar: "الجمعة" },
+                { day: 6, en: "Saturday", ar: "السبت" },
+              ];
+              const extraDays = new Set(ttSlots.map((s) => s.day_of_week));
+              const visDays = dayLabels.filter((d) => d.day <= 4 || extraDays.has(d.day));
+              const bands = Array.from(
+                new Set(ttSlots.map((s) => `${s.start_time.slice(0, 5)}-${s.end_time.slice(0, 5)}`)),
+              ).sort();
+
+              return (
+                <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-bold">{isAr ? "الجدول الدراسي الأسبوعي المباشر" : "Live Weekly Timetable"}</h2>
+                      <p className="text-[11px] text-slate-500">
+                        {activeChild
+                          ? `${isAr ? activeChild.grade_ar : activeChild.grade_en} — ${activeChild.section_name}`
+                          : data?.teacher_profile
+                            ? isAr
+                              ? `جدول المعلم: ${data.teacher_profile.full_name_ar}`
+                              : `Teacher Schedule: ${data.teacher_profile.full_name_en}`
+                            : ""}
+                      </p>
+                    </div>
+                    {activeChild && (
+                      <a
+                        href={`/api/v1/portal/documents/pdf/${activeChild.id}/timetable?lang=${locale}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
+                      >
+                        🖨️ {isAr ? "طباعة الجدول PDF" : "Print Timetable PDF"}
+                      </a>
+                    )}
                   </div>
-                ) : (
-                  <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-                    {activeChild.timetable.map((slot, i) => (
-                      <div key={i} className="rounded-lg border p-3 dark:border-white/10">
-                        <div className="font-bold">{isAr ? slot.subject_ar : slot.subject_en}</div>
-                        <div className="text-slate-500">
-                          Day {slot.day_of_week} · P{slot.period_number} ({slot.start_time}–{slot.end_time})
+
+                  {ttSlots.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-500">
+                      {isAr ? "لم يتم نشر جدول دراسي للشعبة بعد." : "No timetable slots published yet."}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[680px] border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b bg-slate-50 dark:border-white/10 dark:bg-slate-800">
+                            <th className="border-e px-3 py-2 text-start font-bold dark:border-white/10">
+                              {isAr ? "اليوم" : "Day"}
+                            </th>
+                            {bands.map((b, idx) => (
+                              <th key={b} className="border-e px-2 py-2 text-center dark:border-white/10">
+                                <div className="font-bold">P{idx + 1}</div>
+                                <div className="font-mono text-[10px] text-slate-400">{b}</div>
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y dark:divide-white/10">
+                          {visDays.map((d) => (
+                            <tr key={d.day}>
+                              <td className="border-e bg-slate-50/60 px-3 py-2.5 font-bold dark:border-white/10 dark:bg-slate-800/40">
+                                {isAr ? d.ar : d.en}
+                              </td>
+                              {bands.map((b) => {
+                                const matches = ttSlots.filter(
+                                  (s) => s.day_of_week === d.day && `${s.start_time.slice(0, 5)}-${s.end_time.slice(0, 5)}` === b,
+                                );
+                                return (
+                                  <td key={b} className="border-e p-1.5 align-top dark:border-white/10">
+                                    {matches.length === 0 ? (
+                                      <div className="py-3 text-center text-slate-300">—</div>
+                                    ) : (
+                                      <div className="space-y-1">
+                                        {matches.map((slot, i) => (
+                                          <div
+                                            key={slot.id || i}
+                                            style={{ borderInlineStartColor: slot.subject_color_hex || "#4F46E5" }}
+                                            className="rounded-lg border border-s-4 bg-slate-50 p-2 dark:border-white/10 dark:bg-slate-800/70"
+                                          >
+                                            <div className="font-bold">
+                                              {slot.slot_type === "BREAK"
+                                                ? isAr
+                                                  ? "استراحة"
+                                                  : "Break"
+                                                : isAr
+                                                  ? slot.subject_ar || slot.subject_en
+                                                  : slot.subject_en || slot.subject_ar}
+                                            </div>
+                                            {(slot.teacher_name_en || slot.section_name_en) && (
+                                              <div className="text-[10px] text-slate-500">
+                                                {slot.section_name_en
+                                                  ? isAr
+                                                    ? slot.section_name_ar
+                                                    : slot.section_name_en
+                                                  : isAr
+                                                    ? slot.substitute_teacher_name_ar || slot.teacher_name_ar
+                                                    : slot.substitute_teacher_name_en || slot.teacher_name_en}
+                                              </div>
+                                            )}
+                                            <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                                              {(slot.room_name || slot.room_code) && (
+                                                <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono font-semibold text-indigo-700">
+                                                  {slot.room_name || slot.room_code}
+                                                </span>
+                                              )}
+                                              {(slot.substitute_teacher_name_en || slot.is_substitute) && (
+                                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800">
+                                                  {isAr ? "احتياط" : "Sub"}
+                                                </span>
+                                              )}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {portalTab === "textbooks" && (() => {
+              const resList = activeChild?.study_resources?.length
+                ? activeChild.study_resources
+                : data?.teacher_profile?.study_resources || [];
+              return (
+                <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <div>
+                    <h2 className="text-sm font-bold">
+                      {isAr ? "الكتب المدرسية ومصادر المواد الدراسية" : "Assigned Textbooks & Subject Resources"}
+                    </h2>
+                    <p className="text-[11px] text-slate-500">
+                      {isAr
+                        ? "اضغط على «قراءة الكتاب» لمعاينة الكتب والمذكرات مباشرة داخل المتصفح."
+                        : "Click Read / Preview to open assigned textbooks and syllabi inline in the reader."}
+                    </p>
+                  </div>
+                  {resList.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-500">
+                      {isAr ? "لا توجد كتب أو مصادر منشورة لهذا الصف حالياً." : "No textbooks or subject resources published yet."}
+                    </div>
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                      {resList.map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex flex-col justify-between rounded-xl border p-3.5 shadow-xs dark:border-white/10"
+                        >
+                          <div className="flex items-start gap-3">
+                            {r.cover_image_url ? (
+                              /* eslint-disable-next-line @next/next/no-img-element */
+                              <img
+                                src={r.cover_image_url}
+                                alt={r.title_en}
+                                className="h-14 w-11 shrink-0 rounded-lg object-cover ring-1 ring-slate-200"
+                              />
+                            ) : (
+                              <div
+                                className="flex h-14 w-11 shrink-0 items-center justify-center rounded-lg text-lg text-white"
+                                style={{ backgroundColor: r.subject_color_hex || "#4F46E5" }}
+                              >
+                                📖
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-700">
+                                  {r.resource_type}
+                                </span>
+                                {r.subject_en && (
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                    {isAr ? r.subject_ar || r.subject_en : r.subject_en}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 truncate font-extrabold">
+                                {isAr ? r.title_ar : r.title_en}
+                              </div>
+                              <div className="mt-0.5 text-[10px] text-slate-400">
+                                {r.page_count ? `${r.page_count} ${isAr ? "صفحة" : "pages"}` : r.original_filename || "Resource"}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="mt-3 flex items-center justify-between border-t pt-2.5 dark:border-white/10">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewDoc(r)}
+                              className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-500"
+                            >
+                              📖 {isAr ? "قراءة ومعاينة" : "Read / Preview"}
+                            </button>
+                            {!r.is_downloadable && (
+                              <span className="text-[10px] font-semibold text-amber-600">
+                                {isAr ? "قراءة فقط" : "Read-Only"}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        {slot.room_name && <div className="text-[11px] text-indigo-600">{slot.room_name}</div>}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {portalTab === "grades" && (
               <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
@@ -1006,6 +1237,12 @@ export default function ParentStudentPortal() {
           </>
         )}
       </main>
+      <BookDocumentPreviewModal
+        open={Boolean(previewDoc)}
+        doc={previewDoc}
+        isAr={isAr}
+        onClose={() => setPreviewDoc(null)}
+      />
     </div>
   );
 }

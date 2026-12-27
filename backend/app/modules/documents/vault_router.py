@@ -2777,14 +2777,16 @@ async def download_portal_branded_pdf(
                 await db.execute(
                     text(
                         """
-                        SELECT ts.day_of_week, ts.period_number,
+                        SELECT ts.day_of_week,
+                               ROW_NUMBER() OVER (PARTITION BY ts.day_of_week ORDER BY ts.start_time) AS period_number,
                                ts.start_time::text AS start_time, ts.end_time::text AS end_time,
-                               COALESCE(ts.room_name, '—') AS room_name,
+                               COALESCE(ts.room_name, ts.room_code, '—') AS room_name,
+                               COALESCE(ts.slot_type, 'LESSON') AS slot_type,
                                sub.name_en AS subject_en, sub.name_ar AS subject_ar
                         FROM timetable_slots ts
-                        LEFT JOIN subjects sub ON sub.id = ts.subject_id
+                        LEFT JOIN subjects_courses sub ON sub.id = ts.subject_id
                         WHERE ts.section_id = CAST(:sec_id AS uuid)
-                        ORDER BY ts.day_of_week, ts.period_number
+                        ORDER BY ts.day_of_week, ts.start_time
                         """
                     ),
                     {"sec_id": st["section_id"]},

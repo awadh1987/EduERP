@@ -2325,12 +2325,14 @@ async def get_portal_overview(
                            s.full_name_en, s.full_name_ar,
                            s.date_of_birth, s.gender, s.status, s.photo_url,
                            c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                           se.program_grade_id::text AS program_grade_id,
+                           pg.code AS grade_code,
                            pg.name_en AS grade_en, pg.name_ar AS grade_ar,
                            sec.name_en AS section_name, sec.id::text AS section_id
                     FROM students s
                     JOIN student_guardians sg ON sg.student_id = s.id
                     JOIN guardians g ON g.id = sg.guardian_id
-                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status = 'ACTIVE'
+                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status IN ('ENROLLED', 'PROMOTED')
                     LEFT JOIN campuses c ON c.id = se.campus_id
                     LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
                     LEFT JOIN sections sec ON sec.id = se.section_id
@@ -2351,10 +2353,12 @@ async def get_portal_overview(
                            s.full_name_en, s.full_name_ar,
                            s.date_of_birth, s.gender, s.status, s.photo_url,
                            c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                           se.program_grade_id::text AS program_grade_id,
+                           pg.code AS grade_code,
                            pg.name_en AS grade_en, pg.name_ar AS grade_ar,
                            sec.name_en AS section_name, sec.id::text AS section_id
                     FROM students s
-                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status = 'ACTIVE'
+                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status IN ('ENROLLED', 'PROMOTED')
                     LEFT JOIN campuses c ON c.id = se.campus_id
                     LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
                     LEFT JOIN sections sec ON sec.id = se.section_id
@@ -2468,11 +2472,23 @@ async def get_portal_overview(
                 await db.execute(
                     text(
                         """
-                        SELECT ts.day_of_week, ts.start_time::text AS start_time,
-                               ts.end_time::text AS end_time, ts.room_code AS room_name,
-                               sc.name_en AS subject_en, sc.name_ar AS subject_ar
+                        SELECT ts.id::text AS id, ts.day_of_week,
+                               ts.start_time::text AS start_time,
+                               ts.end_time::text AS end_time,
+                               ts.room_code,
+                               COALESCE(ts.room_name, ts.room_code) AS room_name,
+                               COALESCE(ts.slot_type, 'LESSON') AS slot_type,
+                               sc.code AS subject_code,
+                               sc.name_en AS subject_en, sc.name_ar AS subject_ar,
+                               COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                               u.full_name_en AS teacher_name_en,
+                               u.full_name_ar AS teacher_name_ar,
+                               sub_u.full_name_en AS substitute_teacher_name_en,
+                               sub_u.full_name_ar AS substitute_teacher_name_ar
                         FROM timetable_slots ts
                         LEFT JOIN subjects_courses sc ON sc.id = ts.subject_id
+                        LEFT JOIN users u ON u.id = ts.teacher_id
+                        LEFT JOIN users sub_u ON sub_u.id = ts.substitute_teacher_id
                         WHERE ts.section_id = CAST(:sec_id AS uuid)
                         ORDER BY ts.day_of_week, ts.start_time
                         """
@@ -2484,11 +2500,91 @@ async def get_portal_overview(
                 {**dict(r), "period_number": idx + 1} for idx, r in enumerate(t_rows)
             ]
 
+        # Assigned Textbooks, Syllabi & Curriculum Resources for Student/Parent Portal
+        study_resources: list[dict[str, Any]] = []
+        pg_id = st.get("program_grade_id")
+        g_code = st.get("grade_code")
+        if pg_id or g_code:
+            cur_res_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT cr.id::text AS id, 'CURRICULUM' AS source_kind,
+                               cr.resource_type, cr.title_en, cr.title_ar,
+                               cr.original_filename, cr.mime_type, cr.size_bytes,
+                               cr.page_count, cr.is_downloadable, cr.cover_image_url,
+                               cr.external_url,
+                               c.title_en AS curriculum_en, c.title_ar AS curriculum_ar,
+                               sc.code AS subject_code,
+                               sc.name_en AS subject_en, sc.name_ar AS subject_ar,
+                               COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex
+                        FROM curriculum_resources cr
+                        JOIN curricula c ON c.id = cr.curriculum_id
+                        LEFT JOIN subjects_courses sc ON sc.id = c.subject_id
+                        WHERE cr.visibility IN ('STUDENT_PARENT', 'PUBLIC')
+                          AND COALESCE(c.is_active, TRUE) = TRUE
+                          AND (
+                              (CAST(:pg_id AS uuid) IS NOT NULL AND c.program_grade_id = CAST(:pg_id AS uuid))
+                              OR (CAST(:g_code AS text) IS NOT NULL AND UPPER(c.grade_code) = UPPER(CAST(:g_code AS text)))
+                          )
+                        ORDER BY cr.sort_order ASC, cr.created_at DESC
+                        LIMIT 100
+                        """
+                    ),
+                    {"pg_id": pg_id, "g_code": g_code},
+                )
+            ).mappings().all()
+            for r in cur_res_rows:
+                study_resources.append(
+                    {
+                        **dict(r),
+                        "stream_url": f"/api/v1/curricula/resources/{r['id']}/stream" if not r.get("external_url") else None,
+                    }
+                )
+
+            sub_res_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT sr.id::text AS id, 'SUBJECT' AS source_kind,
+                               sr.resource_type, sr.title_en, sr.title_ar,
+                               sr.original_filename, sr.mime_type, sr.size_bytes,
+                               sr.page_count, sr.is_downloadable,
+                               NULL::text AS cover_image_url, NULL::text AS external_url,
+                               NULL::text AS curriculum_en, NULL::text AS curriculum_ar,
+                               sc.code AS subject_code,
+                               sc.name_en AS subject_en, sc.name_ar AS subject_ar,
+                               COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex
+                        FROM subject_resources sr
+                        JOIN subjects_courses sc ON sc.id = sr.subject_id
+                        WHERE sr.visibility = 'STUDENT_PARENT'
+                          AND (
+                              sc.program_grade_id IS NULL
+                              OR (CAST(:pg_id AS uuid) IS NOT NULL AND sc.program_grade_id = CAST(:pg_id AS uuid))
+                          )
+                        ORDER BY sr.created_at DESC
+                        LIMIT 100
+                        """
+                    ),
+                    {"pg_id": pg_id},
+                )
+            ).mappings().all()
+            for r in sub_res_rows:
+                study_resources.append(
+                    {
+                        **dict(r),
+                        "stream_url": f"/api/v1/academics/subjects/resources/{r['id']}/stream",
+                    }
+                )
+
         children.append(
             {
                 "id": sid,
                 "admission_no": st["admission_no"],
                 "campus_id": st["campus_id"],
+                "section_id": st.get("section_id"),
+                "program_grade_id": pg_id,
+                "grade_code": g_code,
                 "name_en": st["full_name_en"],
                 "name_ar": st["full_name_ar"],
                 "grade_en": st.get("grade_en") or "",
@@ -2514,6 +2610,7 @@ async def get_portal_overview(
                 "wallet": dict(wallet) if wallet else None,
                 "health": dict(health) if health else None,
                 "timetable": timetable_rows,
+                "study_resources": study_resources,
             }
         )
 
@@ -2571,11 +2668,70 @@ async def get_portal_overview(
                     {"stid": staff["id"]},
                 )
             ).mappings().first()
+            teacher_tt_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT ts.id::text AS id, ts.day_of_week,
+                               ts.start_time::text AS start_time,
+                               ts.end_time::text AS end_time,
+                               ts.room_code,
+                               COALESCE(ts.room_name, ts.room_code) AS room_name,
+                               COALESCE(ts.slot_type, 'LESSON') AS slot_type,
+                               sc.code AS subject_code,
+                               sc.name_en AS subject_en, sc.name_ar AS subject_ar,
+                               COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                               sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                               (ts.substitute_teacher_id = CAST(:uid AS uuid)) AS is_substitute
+                        FROM timetable_slots ts
+                        LEFT JOIN subjects_courses sc ON sc.id = ts.subject_id
+                        LEFT JOIN sections sec ON sec.id = ts.section_id
+                        WHERE ts.teacher_id = CAST(:uid AS uuid)
+                           OR ts.substitute_teacher_id = CAST(:uid AS uuid)
+                        ORDER BY ts.day_of_week, ts.start_time
+                        """
+                    ),
+                    {"uid": current_user.user_id},
+                )
+            ).mappings().all()
+
+            teacher_res_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT cr.id::text AS id, 'CURRICULUM' AS source_kind,
+                               cr.resource_type, cr.title_en, cr.title_ar,
+                               cr.original_filename, cr.mime_type, cr.size_bytes,
+                               cr.page_count, cr.is_downloadable, cr.cover_image_url,
+                               cr.external_url,
+                               sc.code AS subject_code,
+                               sc.name_en AS subject_en, sc.name_ar AS subject_ar,
+                               COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex
+                        FROM curriculum_resources cr
+                        JOIN curricula c ON c.id = cr.curriculum_id
+                        LEFT JOIN subjects_courses sc ON sc.id = c.subject_id
+                        WHERE cr.visibility <> 'ADMIN_ONLY'
+                          AND COALESCE(c.is_active, TRUE) = TRUE
+                        ORDER BY cr.created_at DESC
+                        LIMIT 60
+                        """
+                    )
+                )
+            ).mappings().all()
+
             teacher_profile = {
                 **dict(staff),
                 "currency_code": tenant.currency_code,
                 "payslips": [dict(s) for s in slips],
                 "payout_method": dict(payout) if payout else None,
+                "timetable": [dict(r) for r in teacher_tt_rows],
+                "study_resources": [
+                    {
+                        **dict(r),
+                        "stream_url": f"/api/v1/curricula/resources/{r['id']}/stream" if not r.get("external_url") else None,
+                    }
+                    for r in teacher_res_rows
+                ],
             }
 
     gateways = (

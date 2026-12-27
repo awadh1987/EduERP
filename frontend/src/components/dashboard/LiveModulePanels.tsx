@@ -13,6 +13,9 @@ import {
   useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 import { ContextualMiniVault } from "@/components/dashboard/DocumentVaultPanel";
+import CurriculumStudioPanel from "@/components/dashboard/CurriculumStudioPanel";
+import SubjectsStudioPanel from "@/components/dashboard/SubjectsStudioPanel";
+import TimetableStudioPanel from "@/components/dashboard/TimetableStudioPanel";
 
 export {
   LiveCampusLifeModulePanel,
@@ -951,6 +954,10 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
         ))}
       </div>
 
+      {subTab === "subjects" ? (
+        <SubjectsStudioPanel />
+      ) : (
+      <>
       <CrudToolbar
         isAr={isAr}
         title={isAr ? "إدارة الهيكل الأكاديمي" : "Academic Structure Management"}
@@ -988,7 +995,6 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
                   <td className="px-4 py-2.5 text-slate-500">
                     {subTab === "programs" && `${String(r.level_type || "")} · ${String(r.stage_code || "")}`}
                     {subTab === "sections" && `Cap: ${String(r.capacity || 30)}`}
-                    {subTab === "subjects" && `Credits: ${String(r.credit_hours || 1)}`}
                     {subTab === "campuses" && String(r.phone || r.address_en || "ACTIVE")}
                     {subTab === "years" && `${String(r.start_date || "")} → ${String(r.end_date || "")} ${r.is_current ? "(CURRENT)" : ""}`}
                   </td>
@@ -1035,6 +1041,8 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
             </tbody>
           </table>
         </div>
+      )}
+      </>
       )}
 
       <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل السجل" : "Edit Record") : isAr ? "إضافة سجل جديد" : "Add New Record"} onClose={() => setModalOpen(false)} onSubmit={handleSave} busy={busy} error={modalErr}>
@@ -1369,148 +1377,7 @@ export function LiveAttendancePanel() {
 }
 
 export function LiveTimetablePanel({ campusId, yearId }: GenericModuleProps) {
-  const { locale, isAr } = useLocale();
-  const [slots, setSlots] = useState<Array<Record<string, unknown>>>([]);
-  const [sections, setSections] = useState<Array<Record<string, unknown>>>([]);
-  const [subjects, setSubjects] = useState<Array<Record<string, unknown>>>([]);
-  const [staff, setStaff] = useState<Array<Record<string, unknown>>>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<Record<string, unknown> | null>(null);
-  const [deleting, setDeleting] = useState<Record<string, unknown> | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [modalErr, setModalErr] = useState<string | null>(null);
-  const [form, setForm] = useState({ section_id: "", subject_id: "", teacher_id: "", day_of_week: 0, start_time: "08:00", end_time: "08:45", room_code: "R-101" });
-
-  const load = useCallback(async () => {
-    setError(null);
-    const [t, sec, sub, st] = await Promise.all([
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/timetable", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/sections", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/subjects", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/staff", { locale }).catch(() => []),
-    ]);
-    setSlots(Array.isArray(t) ? t : []);
-    const secList = Array.isArray(sec) ? sec : [];
-    const subList = Array.isArray(sub) ? sub : [];
-    const stList = Array.isArray(st) ? st : [];
-    setSections(secList);
-    setSubjects(subList);
-    setStaff(stList);
-    if (secList[0]?.id && !form.section_id) setForm((f) => ({ ...f, section_id: String(secList[0].id) }));
-    if (subList[0]?.id && !form.subject_id) setForm((f) => ({ ...f, subject_id: String(subList[0].id) }));
-    if (stList[0]?.user_id && !form.teacher_id) setForm((f) => ({ ...f, teacher_id: String(stList[0].user_id) }));
-  }, [locale, form.section_id, form.subject_id, form.teacher_id]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function saveSlot() {
-    setBusy(true);
-    setModalErr(null);
-    try {
-      if (editing) {
-        await clientApiFetch(`/api/v1/academics/timetable/slots/${String(editing.id)}`, {
-          method: "PATCH",
-          locale,
-          body: JSON.stringify({ day_of_week: Number(form.day_of_week), start_time: form.start_time, end_time: form.end_time, room_code: form.room_code }),
-        });
-        setNotice(isAr ? "تم تحديث الحصة." : "Timetable slot updated.");
-      } else {
-        const { cid, yid } = await resolveCampusAndYear(campusId, yearId, locale);
-        await clientApiFetch("/api/v1/academics/timetable/slots", {
-          method: "POST",
-          locale,
-          body: JSON.stringify({ campus_id: cid, academic_year_id: yid, ...form, day_of_week: Number(form.day_of_week) }),
-        });
-        setNotice(isAr ? "تمت إضافة الحصة إلى الجدول." : "Timetable slot created.");
-      }
-      setModalOpen(false);
-      await load();
-    } catch (err: unknown) {
-      setModalErr(err instanceof Error ? err.message : "Failed to save slot.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function confirmDelete() {
-    if (!deleting) return;
-    setBusy(true);
-    try {
-      await clientApiFetch(`/api/v1/academics/timetable/slots/${String(deleting.id)}`, { method: "DELETE", locale });
-      setDeleting(null);
-      setNotice(isAr ? "تم حذف الحصة." : "Slot deleted.");
-      await load();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to delete slot.");
-      setDeleting(null);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <Banner notice={notice} error={error} />
-      <CrudToolbar
-        isAr={isAr}
-        title={isAr ? "الجدول الدراسي الأسبوعي" : "Weekly Timetable Slots"}
-        totalCount={slots.length}
-        addLabelAr="إضافة حصة"
-        addLabelEn="Add Timetable Slot"
-        onAdd={() => { setEditing(null); setModalErr(null); setModalOpen(true); }}
-        onRefresh={load}
-      />
-      {slots.length === 0 ? (
-        <CrudEmptyState isAr={isAr} titleAr="لا توجد حصص مجدولة بعد" titleEn="No timetable slots configured yet" ctaLabelAr="إضافة أول حصة" ctaLabelEn="Add First Slot" onAdd={() => { setEditing(null); setModalOpen(true); }} />
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-          {slots.map((sl) => (
-            <div key={String(sl.id)} className="flex items-center justify-between rounded-xl border bg-white p-3.5 dark:border-white/10 dark:bg-slate-900">
-              <div>
-                <div className="font-bold">Day {String(sl.day_of_week)} · {String(sl.start_time)}–{String(sl.end_time)}</div>
-                <div className="text-slate-500">{String(sl.room_code || "—")}</div>
-              </div>
-              <div className="flex gap-1.5">
-                <button type="button" onClick={() => { setEditing(sl); setForm((f) => ({ ...f, day_of_week: Number(sl.day_of_week) || 0, start_time: String(sl.start_time || "08:00").slice(0, 5), end_time: String(sl.end_time || "08:45").slice(0, 5), room_code: String(sl.room_code || "") })); setModalOpen(true); }} className="rounded border px-2 py-1 font-semibold">{isAr ? "تعديل" : "Edit"}</button>
-                <button type="button" onClick={() => setDeleting(sl)} className="rounded border border-rose-200 px-2 py-1 font-semibold text-rose-700">{isAr ? "حذف" : "Delete"}</button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل الحصة" : "Edit Timetable Slot") : isAr ? "إضافة حصة دراسية" : "Add Timetable Slot"} onClose={() => setModalOpen(false)} onSubmit={saveSlot} busy={busy} error={modalErr}>
-        <div className="grid gap-3 text-xs sm:grid-cols-2">
-          {!editing && (
-            <>
-              <select required value={form.section_id} onChange={(e) => setForm({ ...form, section_id: e.target.value })} className="rounded-lg border px-3 py-2">
-                <option value="">{isAr ? "اختر الشعبة..." : "Select Section..."}</option>
-                {sections.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
-              </select>
-              <select required value={form.subject_id} onChange={(e) => setForm({ ...form, subject_id: e.target.value })} className="rounded-lg border px-3 py-2">
-                <option value="">{isAr ? "اختر المادة..." : "Select Subject..."}</option>
-                {subjects.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
-              </select>
-              <select required value={form.teacher_id} onChange={(e) => setForm({ ...form, teacher_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
-                <option value="">{isAr ? "اختر المعلم..." : "Select Teacher..."}</option>
-                {staff.map((st) => <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>{String(isAr ? st.full_name_ar : st.full_name_en)}</option>)}
-              </select>
-            </>
-          )}
-          <input type="number" min={0} max={6} value={form.day_of_week} onChange={(e) => setForm({ ...form, day_of_week: Number(e.target.value) })} placeholder="Day (0-6)" className="rounded-lg border px-3 py-2" />
-          <input value={form.room_code} onChange={(e) => setForm({ ...form, room_code: e.target.value })} placeholder="Room (R-101)" className="rounded-lg border px-3 py-2 font-mono" />
-          <input required type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time: e.target.value })} className="rounded-lg border px-3 py-2" />
-          <input required type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time: e.target.value })} className="rounded-lg border px-3 py-2" />
-        </div>
-      </CrudModal>
-
-      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting ? `Day ${String(deleting.day_of_week)} ${String(deleting.start_time)}` : ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
-    </div>
-  );
+  return <TimetableStudioPanel campusId={campusId} yearId={yearId} />;
 }
 
 export function LiveGradebookPanel() {
@@ -1686,165 +1553,7 @@ export function LiveGradebookPanel() {
 // 4. Live Curricula, Remote Exams, LMS & Approvals Panels (Full CRUD)
 // ------------------------------------------------------------------
 export function LiveCurriculaPanel() {
-  const { locale, isAr } = useLocale();
-  const [frameworks, setFrameworks] = useState<Array<Record<string, unknown>>>([]);
-  const [curricula, setCurricula] = useState<Array<Record<string, unknown>>>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [fwModal, setFwModal] = useState(false);
-  const [fwForm, setFwForm] = useState({ code: "", framework_type: "NATIONAL", name_en: "", name_ar: "", authority_name: "" });
-  const [curModal, setCurModal] = useState(false);
-  const [curForm, setCurForm] = useState({ framework_id: "", grade_code: "G1", code: "", title_en: "", title_ar: "" });
-  const [deleting, setDeleting] = useState<{ url: string; label: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [modalErr, setModalErr] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setError(null);
-    const [f, c] = await Promise.all([
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/curricula/frameworks", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/curricula", { locale }).catch(() => []),
-    ]);
-    const fList = Array.isArray(f) ? f : [];
-    setFrameworks(fList);
-    setCurricula(Array.isArray(c) ? c : []);
-    if (fList[0]?.id && !curForm.framework_id) setCurForm((cf) => ({ ...cf, framework_id: String(fList[0].id) }));
-  }, [locale, curForm.framework_id]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function saveFramework() {
-    setBusy(true);
-    setModalErr(null);
-    try {
-      await clientApiFetch("/api/v1/curricula/frameworks", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({ ...fwForm, code: fwForm.code.trim().toUpperCase() }),
-      });
-      setFwModal(false);
-      setNotice(isAr ? "تم إضافة الإطار المنهجي." : "Curriculum framework created.");
-      await load();
-    } catch (err: unknown) {
-      setModalErr(err instanceof Error ? err.message : "Failed to create framework.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveCurriculum() {
-    setBusy(true);
-    setModalErr(null);
-    try {
-      await clientApiFetch("/api/v1/curricula", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({ ...curForm, code: curForm.code.trim().toUpperCase() }),
-      });
-      setCurModal(false);
-      setNotice(isAr ? "تم إضافة المنهج الدراسي." : "Curriculum created.");
-      await load();
-    } catch (err: unknown) {
-      setModalErr(err instanceof Error ? err.message : "Failed to create curriculum.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function confirmDelete() {
-    if (!deleting) return;
-    setBusy(true);
-    try {
-      await clientApiFetch(deleting.url, { method: "DELETE", locale });
-      setDeleting(null);
-      setNotice(isAr ? "تم الحذف." : "Deleted.");
-      await load();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Delete failed.");
-      setDeleting(null);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <Banner notice={notice} error={error} />
-      <CrudToolbar
-        isAr={isAr}
-        title={isAr ? "استوديو المناهج والأطر العلمية" : "Curriculum & Frameworks Studio"}
-        totalCount={frameworks.length + curricula.length}
-        addLabelAr="إضافة إطار منهجي"
-        addLabelEn="Add Framework"
-        onAdd={() => { setModalErr(null); setFwForm({ code: "", framework_type: "NATIONAL", name_en: "", name_ar: "", authority_name: "" }); setFwModal(true); }}
-        onRefresh={load}
-        extraActions={
-          <button type="button" onClick={() => { setModalErr(null); setCurModal(true); }} className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
-            {isAr ? "+ إضافة منهج" : "+ Add Curriculum"}
-          </button>
-        }
-      />
-      <div className="grid gap-4 md:grid-cols-2 text-xs">
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الأطر المنهجية (${frameworks.length})` : `Frameworks (${frameworks.length})`}</div>
-          {frameworks.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد أطر بعد." : "No frameworks yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">
-              {frameworks.map((f) => (
-                <li key={String(f.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
-                  <span><strong className="font-mono">{String(f.code)}</strong> — {String(isAr ? f.name_ar : f.name_en)}</span>
-                  <button type="button" onClick={() => setDeleting({ url: `/api/v1/curricula/frameworks/${String(f.id)}`, label: String(f.code) })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `المناهج الدراسية (${curricula.length})` : `Curricula (${curricula.length})`}</div>
-          {curricula.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد مناهج بعد." : "No curricula yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">
-              {curricula.map((c) => (
-                <li key={String(c.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
-                  <span><strong className="font-mono">{String(c.code)}</strong> — {String(isAr ? c.title_ar : c.title_en)}</span>
-                  <button type="button" onClick={() => setDeleting({ url: `/api/v1/curricula/${String(c.id)}`, label: String(c.code) })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-
-      <CrudModal open={fwModal} isAr={isAr} title={isAr ? "إضافة إطار منهجي" : "Add Curriculum Framework"} onClose={() => setFwModal(false)} onSubmit={saveFramework} busy={busy} error={modalErr}>
-        <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input required value={fwForm.code} onChange={(e) => setFwForm({ ...fwForm, code: e.target.value.toUpperCase() })} placeholder="NAT-YE" className="rounded-lg border px-3 py-2 font-mono" />
-          <select value={fwForm.framework_type} onChange={(e) => setFwForm({ ...fwForm, framework_type: e.target.value })} className="rounded-lg border px-3 py-2">
-            <option value="NATIONAL">NATIONAL</option>
-            <option value="INTERNATIONAL_IB">INTERNATIONAL_IB</option>
-            <option value="CAMBRIDGE">CAMBRIDGE</option>
-            <option value="CUSTOM">CUSTOM</option>
-          </select>
-          <input required value={fwForm.name_en} onChange={(e) => setFwForm({ ...fwForm, name_en: e.target.value })} placeholder="Framework Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={fwForm.name_ar} onChange={(e) => setFwForm({ ...fwForm, name_ar: e.target.value })} placeholder="اسم الإطار (عربي)" className="rounded-lg border px-3 py-2" />
-        </div>
-      </CrudModal>
-
-      <CrudModal open={curModal} isAr={isAr} title={isAr ? "إضافة منهج دراسي" : "Add Curriculum"} onClose={() => setCurModal(false)} onSubmit={saveCurriculum} busy={busy} error={modalErr}>
-        <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <select required value={curForm.framework_id} onChange={(e) => setCurForm({ ...curForm, framework_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
-            <option value="">{isAr ? "اختر الإطار..." : "Select Framework..."}</option>
-            {frameworks.map((f) => <option key={String(f.id)} value={String(f.id)}>{String(isAr ? f.name_ar : f.name_en)}</option>)}
-          </select>
-          <input required value={curForm.code} onChange={(e) => setCurForm({ ...curForm, code: e.target.value.toUpperCase() })} placeholder="CUR-MATH-G1" className="rounded-lg border px-3 py-2 font-mono" />
-          <input required value={curForm.grade_code} onChange={(e) => setCurForm({ ...curForm, grade_code: e.target.value.toUpperCase() })} placeholder="G1" className="rounded-lg border px-3 py-2 font-mono" />
-          <input required value={curForm.title_en} onChange={(e) => setCurForm({ ...curForm, title_en: e.target.value })} placeholder="Curriculum Title (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={curForm.title_ar} onChange={(e) => setCurForm({ ...curForm, title_ar: e.target.value })} placeholder="عنوان المنهج (عربي)" className="rounded-lg border px-3 py-2" />
-        </div>
-      </CrudModal>
-
-      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
-    </div>
-  );
+  return <CurriculumStudioPanel />;
 }
 
 export function LiveRemoteExamsPanel() {

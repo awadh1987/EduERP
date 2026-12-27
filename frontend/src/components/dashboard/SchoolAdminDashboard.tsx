@@ -20,6 +20,7 @@ import FinanceAssetsCostCentersHub from "@/components/dashboard/FinanceAssetsCos
 import DocumentVaultPanel, {
   TenantTemplatePacksCard,
 } from "@/components/dashboard/DocumentVaultPanel";
+import SubjectsStudioPanel from "@/components/dashboard/SubjectsStudioPanel";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -51,6 +52,7 @@ type ModuleId =
   | "admissions"
   | "students"
   | "academic_grades"
+  | "subjects_studio"
   | "attendance"
   | "timetable"
   | "gradebook"
@@ -89,6 +91,7 @@ const MODULE_NAV: Array<{
   { id: "admissions", group: "academic", label_en: "Admissions & Registration", label_ar: "القبول والتسجيل" },
   { id: "students", group: "academic", label_en: "Student Affairs", label_ar: "شؤون الطلاب" },
   { id: "academic_grades", group: "academic", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
+  { id: "subjects_studio", group: "academic", label_en: "Subjects Studio", label_ar: "استوديو المواد الدراسية" },
   { id: "attendance", group: "academic", label_en: "Attendance", label_ar: "الحضور والغياب" },
   { id: "timetable", group: "academic", label_en: "Timetable", label_ar: "الجدول الدراسي" },
   { id: "gradebook", group: "academic", label_en: "Gradebook", label_ar: "سجل الدرجات" },
@@ -1106,6 +1109,7 @@ export default function SchoolAdminDashboard({
           {/* 2–12 & 16–21 Delegated Full-CRUD Panels */}
           {activeModule === "students" && <LiveStudentsPanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "academic_grades" && <LiveAcademicGradesPanel campusId={activeCampusId} yearId={activeYearId} />}
+          {activeModule === "subjects_studio" && <SubjectsStudioPanel />}
           {activeModule === "attendance" && <LiveAttendancePanel />}
           {activeModule === "timetable" && <LiveTimetablePanel campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "gradebook" && <LiveGradebookPanel />}

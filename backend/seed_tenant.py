@@ -374,7 +374,16 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
     "TEACHER": (
         "Teacher / Lecturer",
         "معلم / عضو هيئة تدريس",
-        ["academics.timetable.read", "academics.lessons.*", "academics.marks.write", "lms.*", "attendance.mark", "behavior.log.create"],
+        [
+            "academics.timetable.read",
+            "academics.curricula.read",
+            "academics.structure.read",
+            "academics.lessons.*",
+            "academics.marks.write",
+            "lms.*",
+            "attendance.mark",
+            "behavior.log.create",
+        ],
     ),
     "TRANSPORT_MANAGER": (
         "Transport & Fleet Officer",
@@ -898,6 +907,33 @@ async def seed_tenant_database(
                         "mand": is_mandatory,
                     },
                 )
+
+        # Seed default National Curriculum Framework idempotently (Education Upgrade Phase 1: Migration 0023)
+        has_fw_tbl = (
+            await conn.execute(
+                text("SELECT to_regclass('public.curriculum_frameworks')")
+            )
+        ).scalar_one_or_none()
+        if has_fw_tbl:
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO curriculum_frameworks (
+                        code, framework_type, name_en, name_ar,
+                        authority_name, description_en, description_ar, is_default, is_active
+                    )
+                    SELECT 'NAT-STD', 'NATIONAL',
+                           'National Accredited Curriculum', 'المنهج الوطني المعتمد',
+                           'Ministry of Education',
+                           'Canonical bilingual national education standards framework.',
+                           'الإطار المرجعي المعتمد للمناهج الوطنية ثنائية اللغة.',
+                           TRUE, TRUE
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM curriculum_frameworks WHERE code = 'NAT-STD'
+                    )
+                    """
+                )
+            )
 
         # Seed default bilingual Panoramic Motion & PowerPoint Slide Deck (Phase E9.1)
         if tenant_slug:
