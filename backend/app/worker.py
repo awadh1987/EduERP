@@ -870,7 +870,7 @@ async def _generate_batch_report_cards_async(
                     JOIN students s ON s.id = se.student_id
                     WHERE se.section_id = :sid
                       AND se.academic_year_id = :yid
-                      AND se.status = 'ACTIVE'
+                      AND se.enrollment_status IN ('ENROLLED', 'PROMOTED')
                     ORDER BY se.roll_number ASC NULLS LAST, s.admission_no ASC
                     """
                 ),
@@ -1165,7 +1165,9 @@ async def _scan_tenant_lms_reminders_async(
                            ls.scheduled_start, u.email AS recipient_email
                     FROM lms_live_sessions ls
                     JOIN lms_courses c ON c.id = ls.course_id
-                    JOIN student_enrollments se ON se.section_id = c.section_id AND se.status = 'ACTIVE'
+                    JOIN student_enrollments se
+                      ON se.section_id = c.section_id
+                     AND se.enrollment_status IN ('ENROLLED', 'PROMOTED')
                     JOIN students s ON s.id = se.student_id
                     JOIN users u ON u.id = s.user_id
                     WHERE ls.status = 'SCHEDULED'
@@ -1202,7 +1204,9 @@ async def _scan_tenant_lms_reminders_async(
                            u.email AS recipient_email
                     FROM lms_assignments a
                     JOIN lms_courses c ON c.id = a.course_id
-                    JOIN student_enrollments se ON se.section_id = c.section_id AND se.status = 'ACTIVE'
+                    JOIN student_enrollments se
+                      ON se.section_id = c.section_id
+                     AND se.enrollment_status IN ('ENROLLED', 'PROMOTED')
                     JOIN students s ON s.id = se.student_id
                     JOIN users u ON u.id = s.user_id
                     LEFT JOIN lms_assignment_submissions sub
