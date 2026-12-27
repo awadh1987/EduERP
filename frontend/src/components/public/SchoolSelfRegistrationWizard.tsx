@@ -6,9 +6,16 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
   INSTITUTION_TYPE_CATALOG,
+  POLICY_LABELS,
+  SECTOR_CATALOG,
+  WORKSPACE_MODULE_CATALOG,
   getInstitutionTerms,
+  getSectorInstitutionPolicyClient,
   type CanonicalInstitutionType,
+  type CanonicalSectorType,
   type InstitutionTypeCatalogItem,
+  type SectorCatalogItem,
+  type SectorInstitutionPolicy,
 } from "@/lib/institutionTerms";
 import {
   NextActionButton,
@@ -103,6 +110,10 @@ export default function SchoolSelfRegistrationWizard() {
   const [institutionCatalog, setInstitutionCatalog] = useState<InstitutionTypeCatalogItem[]>(
     INSTITUTION_TYPE_CATALOG,
   );
+  const [sectorCatalog, setSectorCatalog] = useState<SectorCatalogItem[]>(SECTOR_CATALOG);
+  const [policyMatrix, setPolicyMatrix] = useState<
+    Record<string, Record<string, SectorInstitutionPolicy>> | null
+  >(null);
   const [pollTick, setPollTick] = useState(0);
   const [serverDnsInstructions, setServerDnsInstructions] = useState<Record<string, unknown> | null>(null);
   const [probeErr, setProbeErr] = useState<string | null>(null);
@@ -124,7 +135,7 @@ export default function SchoolSelfRegistrationWizard() {
   });
 
   // Step 2
-  const [sector, setSector] = useState<"PRIVATE" | "PUBLIC">("PRIVATE");
+  const [sector, setSector] = useState<CanonicalSectorType>("PRIVATE");
   const [planCode, setPlanCode] = useState("GROWTH");
   const [couponCode, setCouponCode] = useState("");
 
@@ -165,9 +176,15 @@ export default function SchoolSelfRegistrationWizard() {
   );
 
   const localSlug = validateNextSlugLocal(slug);
-  const filteredPlans = plans.filter((p) => p.sector_scope === "BOTH" || p.sector_scope === sector);
+  const filteredPlans = plans.filter(
+    (p) => p.sector_scope === "BOTH" || p.sector_scope === "ALL" || p.sector_scope === sector,
+  );
   const selectedPlan = filteredPlans.find((p) => p.code === planCode) ?? filteredPlans[0] ?? plans[0] ?? null;
   const domainCheck = customDomain.trim() ? validateNextCustomDomain(customDomain) : null;
+  const livePolicyPreview = useMemo<SectorInstitutionPolicy>(() => {
+    const serverPolicy = policyMatrix?.[institutionType]?.[sector];
+    return serverPolicy || getSectorInstitutionPolicyClient(institutionType, sector);
+  }, [policyMatrix, institutionType, sector]);
 
   const wizardSteps = useMemo(
     () => [
@@ -219,6 +236,12 @@ export default function SchoolSelfRegistrationWizard() {
         setRequireOtp(Boolean(catalog.require_otp));
         if (catalog.institution_types.length > 0) {
           setInstitutionCatalog(catalog.institution_types);
+        }
+        if (catalog.sectors && catalog.sectors.length > 0) {
+          setSectorCatalog(catalog.sectors);
+        }
+        if (catalog.policy_matrix) {
+          setPolicyMatrix(catalog.policy_matrix);
         }
       })
       .catch((err: unknown) => {
@@ -683,7 +706,7 @@ export default function SchoolSelfRegistrationWizard() {
                 <label className="space-y-1.5">
                   <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
                     {isAr
-                      ? `اسم ${selectedTerms.entityName} بالعربية`
+                      ? `اسم ${selectedTerms.entityDefiniteAr} بالعربية`
                       : `${selectedTerms.entityName} Name (Arabic)`}
                   </span>
                   <input
@@ -703,7 +726,7 @@ export default function SchoolSelfRegistrationWizard() {
                 <label className="space-y-1.5">
                   <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
                     {isAr
-                      ? `اسم ${selectedTerms.entityName} بالإنجليزية`
+                      ? `اسم ${selectedTerms.entityDefiniteAr} بالإنجليزية`
                       : `${selectedTerms.entityName} Name (English)`}
                   </span>
                   <input
@@ -782,7 +805,7 @@ export default function SchoolSelfRegistrationWizard() {
                     <span className="truncate font-medium text-slate-600 dark:text-slate-300">
                       {!slug.trim()
                         ? isAr
-                          ? `أدخل معرفاً فريداً لـ ${selectedTerms.entityName}`
+                          ? `أدخل معرفاً فريداً ${selectedTerms.entityForAr}`
                           : `Enter a unique slug for your ${selectedTerms.entityName.toLowerCase()}`
                         : slugStatus.checking
                           ? isAr
@@ -807,31 +830,164 @@ export default function SchoolSelfRegistrationWizard() {
           )}
 
           {step === 2 && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-6">
+              <div>
                 <h2 className="text-lg font-bold">
-                  {isAr ? "الخطوة 2: القطاع ومقارنة الباقات" : "Step 2: Sector & SaaS Plans"}
+                  {isAr ? "الخطوة 2: القطاع والباقة" : "Step 2: Sector Governance & SaaS Plans"}
                 </h2>
-                <div className="flex gap-2">
-                  {(
-                    [
-                      ["PRIVATE", "خاص / أهلي", "PRIVATE"],
-                      ["PUBLIC", "حكومي / عام", "PUBLIC"],
-                    ] as const
-                  ).map(([code, arLbl, enLbl]) => (
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {isAr
+                    ? "اختر قطاع المنشأة التعليمية ليتم تكييف المعايير المحاسبية، نموذج التمويل، وضوابط الميزانية تلقائياً."
+                    : "Choose your institutional sector to auto-configure accounting standards, funding model, and budget controls."}
+                </p>
+              </div>
+
+              {/* 3 Visual Sector Cards */}
+              <div
+                role="radiogroup"
+                aria-label={isAr ? "قطاع المنشأة" : "Institutional Sector"}
+                className="grid gap-3 md:grid-cols-3"
+              >
+                {sectorCatalog.map((sec) => {
+                  const active = sector === sec.code;
+                  const tone =
+                    sec.code === "PUBLIC"
+                      ? active
+                        ? "border-teal-500 bg-teal-50/80 ring-2 ring-teal-500/25 dark:border-teal-400 dark:bg-teal-500/15"
+                        : "border-slate-200 hover:border-teal-300 dark:border-white/10"
+                      : sec.code === "NON_PROFIT"
+                        ? active
+                          ? "border-amber-500 bg-amber-50/80 ring-2 ring-amber-500/25 dark:border-amber-400 dark:bg-amber-500/15"
+                          : "border-slate-200 hover:border-amber-300 dark:border-white/10"
+                        : active
+                          ? "border-indigo-500 bg-indigo-50/80 ring-2 ring-indigo-500/25 dark:border-indigo-400 dark:bg-indigo-500/15"
+                          : "border-slate-200 hover:border-indigo-300 dark:border-white/10";
+                  const badgeTone =
+                    sec.code === "PUBLIC"
+                      ? "bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-200"
+                      : sec.code === "NON_PROFIT"
+                        ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
+                        : "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200";
+                  return (
                     <button
-                      key={code}
+                      key={sec.code}
                       type="button"
-                      onClick={() => setSector(code)}
-                      className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
-                        sector === code
-                          ? "bg-indigo-600 text-white"
-                          : "border border-slate-300 hover:bg-slate-100 dark:border-white/15 dark:hover:bg-slate-800"
-                      }`}
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setSector(sec.code)}
+                      className={`flex flex-col justify-between rounded-xl border p-4 text-start transition ${tone}`}
                     >
-                      {isAr ? arLbl : enLbl}
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${badgeTone}`}>
+                            {sec.code}
+                          </span>
+                          {active && (
+                            <span className="text-xs font-extrabold text-indigo-600 dark:text-indigo-300">
+                              ✓
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-2.5 text-sm font-extrabold text-slate-900 dark:text-white">
+                          {isAr ? sec.label_ar : sec.label_en}
+                        </div>
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                          {isAr ? sec.description_ar : sec.description_en}
+                        </p>
+                      </div>
                     </button>
+                  );
+                })}
+              </div>
+
+              {/* Live Architecture Preview Box ("معاينة البنية التلقائية لنظامك") */}
+              <div className="rounded-2xl border border-indigo-200/80 bg-gradient-to-br from-indigo-50/80 via-white to-teal-50/60 p-4 dark:border-indigo-500/30 dark:from-indigo-950/40 dark:via-slate-900 dark:to-teal-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-indigo-600 text-xs font-bold text-white">
+                      ⚡
+                    </span>
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      {isAr
+                        ? "معاينة البنية التلقائية لنظامك"
+                        : "Live Architecture Preview"}
+                    </span>
+                  </div>
+                  <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-200 dark:bg-slate-900 dark:text-indigo-300 dark:ring-indigo-500/30">
+                    {isAr
+                      ? `${selectedCatalogItem.label_ar} × ${sectorCatalog.find((s) => s.code === sector)?.short_ar || sector}`
+                      : `${selectedCatalogItem.label_en} × ${sectorCatalog.find((s) => s.code === sector)?.short_en || sector}`}
+                  </span>
+                </div>
+
+                <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2.5 dark:border-white/10 dark:bg-slate-950/70">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      {isAr ? "المعيار المحاسبي" : "Accounting Standard"}
+                    </div>
+                    <div className="mt-1 text-xs font-extrabold text-slate-900 dark:text-white">
+                      {isAr
+                        ? POLICY_LABELS.accounting_mode[livePolicyPreview.accounting_mode].ar
+                        : POLICY_LABELS.accounting_mode[livePolicyPreview.accounting_mode].en}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2.5 dark:border-white/10 dark:bg-slate-950/70">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      {isAr ? "نموذج التمويل والملكية" : "Equity / Funding Model"}
+                    </div>
+                    <div className="mt-1 text-xs font-extrabold text-slate-900 dark:text-white">
+                      {isAr
+                        ? POLICY_LABELS.equity_module_mode[livePolicyPreview.equity_module_mode].ar
+                        : POLICY_LABELS.equity_module_mode[livePolicyPreview.equity_module_mode].en}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2.5 dark:border-white/10 dark:bg-slate-950/70">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      {isAr ? "نمط الرسوم والفوترة" : "Billing Mode"}
+                    </div>
+                    <div className="mt-1 text-xs font-extrabold text-slate-900 dark:text-white">
+                      {isAr
+                        ? POLICY_LABELS.tuition_billing_mode[livePolicyPreview.tuition_billing_mode].ar
+                        : POLICY_LABELS.tuition_billing_mode[livePolicyPreview.tuition_billing_mode].en}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2.5 dark:border-white/10 dark:bg-slate-950/70">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      {isAr ? "نمط البوابة الإلكترونية" : "Portal Mode"}
+                    </div>
+                    <div className="mt-1 text-xs font-extrabold text-slate-900 dark:text-white">
+                      {isAr
+                        ? POLICY_LABELS.portal_mode[livePolicyPreview.portal_mode].ar
+                        : POLICY_LABELS.portal_mode[livePolicyPreview.portal_mode].en}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold text-slate-500">
+                    {isAr ? "الوحدات المفعّلة تلقائياً:" : "Auto-enabled modules:"}
+                  </span>
+                  {WORKSPACE_MODULE_CATALOG.filter(
+                    (m) => livePolicyPreview.default_enabled_modules[m.key],
+                  ).map((m) => (
+                    <span
+                      key={m.key}
+                      className="rounded-full bg-emerald-100/90 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
+                    >
+                      ✓ {isAr ? m.label_ar : m.label_en}
+                    </span>
                   ))}
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      livePolicyPreview.budget_enforcement === "STRICT_ENCUMBRANCE_BLOCK"
+                        ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
+                        : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
+                  >
+                    {isAr
+                      ? POLICY_LABELS.budget_enforcement[livePolicyPreview.budget_enforcement].ar
+                      : POLICY_LABELS.budget_enforcement[livePolicyPreview.budget_enforcement].en}
+                  </span>
                 </div>
               </div>
 

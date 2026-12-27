@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import asyncpg
@@ -120,6 +120,7 @@ class TenantContext:
     enabled_modules: dict[str, Any]
     branding_config: dict[str, Any]
     hide_platform_branding: bool
+    workspace_policy_json: dict[str, Any] = field(default_factory=dict)
 
 
 # PgBouncer transaction pooling requires disabling asyncpg server-side prepared statements.
@@ -228,6 +229,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
                            status, db_host, db_port, db_name, db_user, db_password_encrypted,
                            COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
                            default_locale, currency_code, enabled_modules,
+                           COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
                            COALESCE(branding_config, '{}'::jsonb) AS branding_config,
                            COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
                     FROM tenants
@@ -243,6 +245,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
                            status, db_host, db_port, db_name, db_user, db_password_encrypted,
                            COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
                            default_locale, currency_code, enabled_modules,
+                           COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
                            COALESCE(branding_config, '{}'::jsonb) AS branding_config,
                            COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
                     FROM tenants
@@ -277,6 +280,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
             "enabled_modules": row["enabled_modules"],
             "branding_config": row["branding_config"],
             "hide_platform_branding": row["hide_platform_branding"],
+            "workspace_policy_json": row["workspace_policy_json"] or {},
         }
         serialized = json.dumps(data)
         await redis_client.setex(f"tenant:meta:slug:{row['slug']}", 300, serialized)
@@ -292,6 +296,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
             detail=f"Tenant account is {data['status']}.",
         )
 
+    data.setdefault("workspace_policy_json", {})
     tenant = TenantContext(**data)
     request.state.tenant = tenant
     return tenant

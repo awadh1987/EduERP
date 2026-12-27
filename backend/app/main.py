@@ -13,6 +13,10 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.billing_gate import billing_gate_http_middleware
+from app.core.sector_rules import (
+    get_sector_institution_policy,
+    merge_effective_enabled_modules,
+)
 from app.core.tenancy import (
     TenantContext,
     dispose_all_engines,
@@ -63,6 +67,8 @@ from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
 from app.modules.media.media_pipeline_router import media_pipeline_router
 from app.modules.onboarding.router import (
+    get_tenant_workspace_settings,
+    patch_tenant_workspace_settings,
     public_onboarding_router,
     tenant_infrastructure_router,
 )
@@ -159,21 +165,63 @@ async def health_check() -> dict[str, Any]:
 async def tenant_bootstrap(
     tenant: TenantContext = Depends(resolve_tenant),
 ) -> JSONResponse:
-    """Unauthenticated pre-login bootstrap returning branding, locale, and enabled modules."""
+    """Unauthenticated pre-login bootstrap returning branding, locale, full 2D policy, and enabled modules."""
+    canonical_policy = get_sector_institution_policy(
+        tenant.institution_type, tenant.institution_sector
+    )
+    overrides = tenant.workspace_policy_json if isinstance(tenant.workspace_policy_json, dict) else {}
+    effective_modules = merge_effective_enabled_modules(
+        tenant.institution_type,
+        tenant.institution_sector,
+        workspace_modules=tenant.enabled_modules if isinstance(tenant.enabled_modules, dict) else None,
+        super_admin_overrides=overrides,
+    )
+    effective_policy = canonical_policy.to_dict()
+    for field_key in (
+        "accounting_mode",
+        "equity_module_mode",
+        "budget_enforcement",
+        "tuition_billing_mode",
+        "portal_mode",
+        "allow_commercial_late_fees",
+        "default_grading_scale_code",
+    ):
+        if field_key in overrides and overrides[field_key] is not None:
+            effective_policy[field_key] = overrides[field_key]
+    if "allow_late_fees" in overrides and overrides["allow_late_fees"] is not None:
+        effective_policy["allow_commercial_late_fees"] = bool(overrides["allow_late_fees"])
+    effective_policy["enabled_modules"] = effective_modules
+
     return JSONResponse(
         content={
             "tenant_id": tenant.tenant_id,
             "slug": tenant.slug,
             "custom_domain": tenant.custom_domain,
-            "institution_type": tenant.institution_type,
-            "institution_sector": tenant.institution_sector,
+            "institution_type": canonical_policy.institution_type,
+            "institution_sector": canonical_policy.sector_type,
+            "sector_type": canonical_policy.sector_type,
             "default_locale": tenant.default_locale,
             "currency_code": tenant.currency_code,
-            "enabled_modules": tenant.enabled_modules,
+            "enabled_modules": effective_modules,
+            "policy": effective_policy,
             "branding_config": tenant.branding_config,
             "hide_platform_branding": tenant.hide_platform_branding,
         }
     )
+
+
+app.add_api_route(
+    "/api/v1/tenant/workspace-settings",
+    get_tenant_workspace_settings,
+    methods=["GET"],
+    tags=["Tenant Workspace Policy"],
+)
+app.add_api_route(
+    "/api/v1/tenant/workspace-settings",
+    patch_tenant_workspace_settings,
+    methods=["PATCH"],
+    tags=["Tenant Workspace Policy"],
+)
 
 
 # ------------------------------------------------------------------

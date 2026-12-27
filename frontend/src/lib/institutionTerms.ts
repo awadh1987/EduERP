@@ -11,6 +11,29 @@ export type LegacyInstitutionType = "K12" | "COLLEGE" | "MULTI_CAMPUS";
 
 export type InstitutionTypeCode = CanonicalInstitutionType | LegacyInstitutionType;
 
+export type CanonicalSectorType = "PRIVATE" | "PUBLIC" | "NON_PROFIT";
+
+export type AccountingMode = "IFRS_COMMERCIAL" | "IPSAS_PUBLIC_BUDGET" | "NON_PROFIT_FUND";
+export type EquityModuleMode =
+  | "SHAREHOLDERS_EQUITY"
+  | "GOVERNMENT_APPROPRIATIONS"
+  | "ENDOWMENTS_AND_DONORS";
+export type BudgetEnforcementMode =
+  | "ADVISORY"
+  | "STRICT_ENCUMBRANCE_BLOCK"
+  | "FUND_RESTRICTED";
+export type TuitionBillingMode =
+  | "COMMERCIAL_INSTALLMENTS"
+  | "STATUTORY_AND_SUBSIDY"
+  | "CREDIT_HOUR_AND_PROGRAM"
+  | "COHORT_PER_COURSE"
+  | "MONTHLY_SUBSCRIPTION";
+export type PortalMode =
+  | "PARENT_AND_STUDENT"
+  | "STUDENT_SELF_SERVICE"
+  | "TRAINEE_PORTAL"
+  | "PARENT_CARE_LOG";
+
 export interface InstitutionTypeCatalogItem {
   code: CanonicalInstitutionType;
   legacy_code?: LegacyInstitutionType | null;
@@ -24,9 +47,48 @@ export interface InstitutionTypeCatalogItem {
   icon: "school" | "university" | "campuses" | "institute" | "kindergarten";
 }
 
+export interface SectorCatalogItem {
+  code: CanonicalSectorType;
+  label_ar: string;
+  label_en: string;
+  short_ar: string;
+  short_en: string;
+  description_ar: string;
+  description_en: string;
+  accounting_mode: AccountingMode;
+  equity_module_mode: EquityModuleMode;
+  budget_enforcement: BudgetEnforcementMode;
+}
+
+export interface SectorInstitutionPolicy {
+  institution_type: CanonicalInstitutionType;
+  sector_type: CanonicalSectorType;
+  accounting_mode: AccountingMode;
+  equity_module_mode: EquityModuleMode;
+  budget_enforcement: BudgetEnforcementMode;
+  tuition_billing_mode: TuitionBillingMode;
+  allow_commercial_late_fees: boolean;
+  portal_mode: PortalMode;
+  default_grading_scale_code: string;
+  default_enabled_modules: Record<string, boolean>;
+}
+
+export interface WorkspaceModuleMeta {
+  key: string;
+  group: "academics" | "finance" | "operations" | "portal";
+  label_ar: string;
+  label_en: string;
+  description_ar: string;
+  description_en: string;
+}
+
 export interface InstitutionTerms {
   type: CanonicalInstitutionType;
   entityName: string;
+  /** Definite Arabic noun with ال (e.g. المدرسة، الجامعة، المعهد، الروضة، المجموعة) */
+  entityDefiniteAr: string;
+  /** Arabic noun with لـ preposition (e.g. للمدرسة، للجامعة، للمعهد، للروضة، للمجموعة) */
+  entityForAr: string;
   entityTypeLabel: string;
   academicUnits: string;
   sectionsLabel: string;
@@ -103,6 +165,189 @@ export const INSTITUTION_TYPE_CATALOG: InstitutionTypeCatalogItem[] = [
   },
 ];
 
+export const SECTOR_CATALOG: SectorCatalogItem[] = [
+  {
+    code: "PRIVATE",
+    label_ar: "خاص / استثماري (Private)",
+    label_en: "Private / Commercial",
+    short_ar: "خاص / استثماري",
+    short_en: "Private",
+    description_ar:
+      "محاسبة تجارية (IFRS)، حقوق الشركاء والمساهمين، أقساط مرنة وتنبيهات ميزانية استشارية.",
+    description_en:
+      "IFRS commercial accounting, shareholders equity, flexible tuition installments & advisory budgets.",
+    accounting_mode: "IFRS_COMMERCIAL",
+    equity_module_mode: "SHAREHOLDERS_EQUITY",
+    budget_enforcement: "ADVISORY",
+  },
+  {
+    code: "PUBLIC",
+    label_ar: "حكومي / عام (Public)",
+    label_en: "Public / Government",
+    short_ar: "حكومي / عام",
+    short_en: "Public",
+    description_ar:
+      "معايير القطاع العام (IPSAS)، مخصصات ومنح حكومية، منع صارم لتجاوز الميزانية وإعفاء من غرامات التأخير.",
+    description_en:
+      "IPSAS public-sector budget accounting, government appropriations, strict encumbrance blocking & subsidies.",
+    accounting_mode: "IPSAS_PUBLIC_BUDGET",
+    equity_module_mode: "GOVERNMENT_APPROPRIATIONS",
+    budget_enforcement: "STRICT_ENCUMBRANCE_BLOCK",
+  },
+  {
+    code: "NON_PROFIT",
+    label_ar: "أهلي / وقفي / خيري (Non-Profit)",
+    label_en: "Non-Profit / Endowment / Charity",
+    short_ar: "أهلي / وقفي / خيري",
+    short_en: "Non-Profit",
+    description_ar:
+      "محاسبة الصناديق والمنح، الأوقاف والمانحين، رقابة الصناديق المقيدة والرسوم المدعومة.",
+    description_en:
+      "Non-profit fund accounting, endowments & donor grants, fund-restricted budgets & sponsored tuition.",
+    accounting_mode: "NON_PROFIT_FUND",
+    equity_module_mode: "ENDOWMENTS_AND_DONORS",
+    budget_enforcement: "FUND_RESTRICTED",
+  },
+];
+
+export const WORKSPACE_MODULE_CATALOG: WorkspaceModuleMeta[] = [
+  {
+    key: "lms",
+    group: "academics",
+    label_ar: "نظام إدارة التعلم (LMS)",
+    label_en: "LMS Course Studio",
+    description_ar: "المقررات الإلكترونية والواجبات والفصول الافتراضية",
+    description_en: "Digital courses, assignments, and live classrooms",
+  },
+  {
+    key: "remote_exams",
+    group: "academics",
+    label_ar: "الاختبارات عن بُعد والمراقبة",
+    label_en: "Online Exams & Proctoring",
+    description_ar: "بنك الأسئلة، التوليد الذكي، والمراقبة الإلكترونية",
+    description_en: "Question bank, AI exam generator, and proctoring",
+  },
+  {
+    key: "library",
+    group: "academics",
+    label_ar: "المكتبة الذكية (OPAC)",
+    label_en: "Smart Library OPAC",
+    description_ar: "فهرسة الكتب والإعارة والمكتبة الرقمية",
+    description_en: "Cataloging, circulation desk, and digital eBooks",
+  },
+  {
+    key: "credit_hour_registration",
+    group: "academics",
+    label_ar: "تسجيل الساعات المعتمدة",
+    label_en: "Credit-Hour Registration",
+    description_ar: "الحذف والإضافة والمرشد الأكاديمي للجامعات والكليات",
+    description_en: "Add/drop credit-hour advising for colleges & universities",
+  },
+  {
+    key: "textbook_kits",
+    group: "academics",
+    label_ar: "حقائب الكتب الدراسية",
+    label_en: "Grade Textbook Kits",
+    description_ar: "توزيع وتسليم حزم الكتب المدرسية حسب الصف",
+    description_en: "Grade-level textbook bundle fulfillment & custody",
+  },
+  {
+    key: "shareholders_equity",
+    group: "finance",
+    label_ar: "الشركاء وحقوق الملكية",
+    label_en: "Shareholders & Equity",
+    description_ar: "رأس مال الشركاء وحصص الملكية والتوزيعات (3100)",
+    description_en: "Partner capital contributions, shares & equity ledger (3100)",
+  },
+  {
+    key: "government_appropriations",
+    group: "finance",
+    label_ar: "المخصصات والمنح الحكومية",
+    label_en: "Government Appropriations",
+    description_ar: "الاعتمادات الوزارية والمنح الحكومية والترحيل للمحاسبة (4115)",
+    description_en: "Ministry appropriations & treasury disbursements (4115)",
+  },
+  {
+    key: "donor_funds",
+    group: "finance",
+    label_ar: "الأوقاف وصناديق المانحين",
+    label_en: "Endowments & Donor Funds",
+    description_ar: "الصناديق المقيدة والمنح الخيرية والرسوم المكفولة (3115/4125)",
+    description_en: "Restricted endowments, donor grants & sponsored tuition (3115/4125)",
+  },
+  {
+    key: "group_consolidation",
+    group: "finance",
+    label_ar: "توحيد الميزانيات للفروع",
+    label_en: "Multi-Campus Consolidation",
+    description_ar: "التقارير المالية الموحدة على مستوى المجموعة التعليمية",
+    description_en: "Consolidated multi-branch executive financial reporting",
+  },
+  {
+    key: "transport",
+    group: "operations",
+    label_ar: "النقل والحافلات المدرسية",
+    label_en: "Transport & Fleet",
+    description_ar: "خطوط السير والحافلات وتتبع الصعود والنزول",
+    description_en: "Bus routes, fleet management, and boarding attendance",
+  },
+  {
+    key: "canteen_wallet",
+    group: "operations",
+    label_ar: "المحفظة والمقصف (POS)",
+    label_en: "Canteen & Student Wallet",
+    description_ar: "محافظ الطلاب الإلكترونية ونقاط البيع في المقصف",
+    description_en: "Cashless student wallets and canteen point-of-sale",
+  },
+  {
+    key: "hostel",
+    group: "operations",
+    label_ar: "السكن الطلابي والداخلي",
+    label_en: "Campus Hostel & Housing",
+    description_ar: "تسكين الطلاب وإدارة الغرف والمباني السكنية",
+    description_en: "Dormitories, room allocations, and residential life",
+  },
+  {
+    key: "nursery_care_log",
+    group: "portal",
+    label_ar: "سجل الرعاية اليومي للروضة",
+    label_en: "Nursery Daily Care Log",
+    description_ar: "متابعة الوجبات والقيلولة والأنشطة اليومية لولي الأمر",
+    description_en: "Daily meals, nap times, and early-childhood parent updates",
+  },
+];
+
+export const POLICY_LABELS = {
+  accounting_mode: {
+    IFRS_COMMERCIAL: { ar: "المعايير الدولية التجارية (IFRS)", en: "IFRS Commercial Accounting" },
+    IPSAS_PUBLIC_BUDGET: { ar: "معايير القطاع العام والموازنة (IPSAS)", en: "IPSAS Public Budget Accounting" },
+    NON_PROFIT_FUND: { ar: "محاسبة الصناديق غير الربحية", en: "Non-Profit Fund Accounting" },
+  },
+  equity_module_mode: {
+    SHAREHOLDERS_EQUITY: { ar: "حقوق الملكية والشركاء", en: "Shareholders Equity" },
+    GOVERNMENT_APPROPRIATIONS: { ar: "المخصصات والمنح الحكومية", en: "Government Appropriations" },
+    ENDOWMENTS_AND_DONORS: { ar: "الأوقاف وصناديق المانحين", en: "Endowments & Donors" },
+  },
+  budget_enforcement: {
+    ADVISORY: { ar: "تنبيه استشاري عند التجاوز (Advisory)", en: "Advisory Overrun Warnings" },
+    STRICT_ENCUMBRANCE_BLOCK: { ar: "منع صارم لتجاوز الميزانية (422 Block)", en: "Strict Encumbrance Block (422)" },
+    FUND_RESTRICTED: { ar: "رقابة الصناديق المقيدة (Fund-Restricted)", en: "Fund-Restricted Control" },
+  },
+  tuition_billing_mode: {
+    COMMERCIAL_INSTALLMENTS: { ar: "أقساط ورسوم دراسية تجارية", en: "Commercial Tuition Installments" },
+    STATUTORY_AND_SUBSIDY: { ar: "رسوم نظامية ودعم حكومي", en: "Statutory & Government Subsidy" },
+    CREDIT_HOUR_AND_PROGRAM: { ar: "فوترة بالساعات المعتمدة والبرامج", en: "Credit-Hour & Program Billing" },
+    COHORT_PER_COURSE: { ar: "فوترة لكل دورة / دفعة تدريبية", en: "Cohort Per-Course Billing" },
+    MONTHLY_SUBSCRIPTION: { ar: "اشتراك شهري للرعاية والروضة", en: "Monthly Care Subscription" },
+  },
+  portal_mode: {
+    PARENT_AND_STUDENT: { ar: "بوابة ولي الأمر والطالب", en: "Parent & Student Portal" },
+    STUDENT_SELF_SERVICE: { ar: "بوابة الخدمة الذاتية للطالب الجامعي", en: "University Student Self-Service" },
+    TRAINEE_PORTAL: { ar: "بوابة المتدرب والمدرب", en: "Trainee & Instructor Portal" },
+    PARENT_CARE_LOG: { ar: "بوابة ولي الأمر وسجل الرعاية اليومي", en: "Parent Daily Care Log Portal" },
+  },
+} as const;
+
 const LEGACY_MAP: Record<string, CanonicalInstitutionType> = {
   K12: "K12_SCHOOL",
   K12_SCHOOL: "K12_SCHOOL",
@@ -121,9 +366,97 @@ export function normalizeInstitutionType(
   return LEGACY_MAP[key] || "K12_SCHOOL";
 }
 
+export function normalizeSectorType(rawSector?: string | null): CanonicalSectorType {
+  const key = (rawSector || "").trim().toUpperCase();
+  if (key === "PUBLIC") return "PUBLIC";
+  if (key === "NON_PROFIT") return "NON_PROFIT";
+  return "PRIVATE";
+}
+
+export function getSectorInstitutionPolicyClient(
+  rawInstitutionType?: string | null,
+  rawSectorType?: string | null,
+): SectorInstitutionPolicy {
+  const institution_type = normalizeInstitutionType(rawInstitutionType);
+  const sector_type = normalizeSectorType(rawSectorType);
+
+  let accounting_mode: AccountingMode = "IFRS_COMMERCIAL";
+  let equity_module_mode: EquityModuleMode = "SHAREHOLDERS_EQUITY";
+  let budget_enforcement: BudgetEnforcementMode = "ADVISORY";
+  let allow_commercial_late_fees = true;
+
+  if (sector_type === "PUBLIC") {
+    accounting_mode = "IPSAS_PUBLIC_BUDGET";
+    equity_module_mode = "GOVERNMENT_APPROPRIATIONS";
+    budget_enforcement = "STRICT_ENCUMBRANCE_BLOCK";
+    allow_commercial_late_fees = false;
+  } else if (sector_type === "NON_PROFIT") {
+    accounting_mode = "NON_PROFIT_FUND";
+    equity_module_mode = "ENDOWMENTS_AND_DONORS";
+    budget_enforcement = "FUND_RESTRICTED";
+    allow_commercial_late_fees = false;
+  }
+
+  let portal_mode: PortalMode = "PARENT_AND_STUDENT";
+  let nonPublicBilling: TuitionBillingMode = "COMMERCIAL_INSTALLMENTS";
+  if (institution_type === "COLLEGE_UNIVERSITY") {
+    portal_mode = "STUDENT_SELF_SERVICE";
+    nonPublicBilling = "CREDIT_HOUR_AND_PROGRAM";
+  } else if (institution_type === "TRAINING_INSTITUTE") {
+    portal_mode = "TRAINEE_PORTAL";
+    nonPublicBilling = "COHORT_PER_COURSE";
+  } else if (institution_type === "KINDERGARTEN_NURSERY") {
+    portal_mode = "PARENT_CARE_LOG";
+    nonPublicBilling = "MONTHLY_SUBSCRIPTION";
+  }
+
+  const tuition_billing_mode: TuitionBillingMode =
+    sector_type === "PUBLIC" ? "STATUTORY_AND_SUBSIDY" : nonPublicBilling;
+
+  const isK12 = institution_type === "K12_SCHOOL";
+  const isCollege = institution_type === "COLLEGE_UNIVERSITY";
+  const isGroup = institution_type === "MULTI_CAMPUS_GROUP";
+  const isKg = institution_type === "KINDERGARTEN_NURSERY";
+
+  return {
+    institution_type,
+    sector_type,
+    accounting_mode,
+    equity_module_mode,
+    budget_enforcement,
+    tuition_billing_mode,
+    allow_commercial_late_fees,
+    portal_mode,
+    default_grading_scale_code: "STANDARD_4_0",
+    default_enabled_modules: {
+      shareholders_equity: sector_type === "PRIVATE",
+      government_appropriations: sector_type === "PUBLIC",
+      donor_funds: sector_type === "NON_PROFIT",
+      credit_hour_registration: isCollege,
+      nursery_care_log: isKg,
+      transport: isK12 || isGroup || isKg,
+      canteen_wallet: isK12 || isGroup || isCollege,
+      hostel: isCollege || isGroup,
+      textbook_kits: isK12 || isGroup || isKg,
+      library: !isKg,
+      lms: !isKg,
+      remote_exams: !isKg,
+      group_consolidation: isGroup,
+    },
+  };
+}
+
 interface TermDictionaryEntry {
-  ar: Omit<InstitutionTerms, "type" | "adminEmailPlaceholder" | "exampleNameEn" | "exampleNameAr" | "exampleSlug">;
-  en: Omit<InstitutionTerms, "type" | "adminEmailPlaceholder" | "exampleNameEn" | "exampleNameAr" | "exampleSlug">;
+  ar: Omit<
+    InstitutionTerms,
+    "type" | "entityDefiniteAr" | "entityForAr" | "adminEmailPlaceholder" | "exampleNameEn" | "exampleNameAr" | "exampleSlug"
+  >;
+  en: Omit<
+    InstitutionTerms,
+    "type" | "entityDefiniteAr" | "entityForAr" | "adminEmailPlaceholder" | "exampleNameEn" | "exampleNameAr" | "exampleSlug"
+  >;
+  entityDefiniteAr: string;
+  entityForAr: string;
   adminEmailPlaceholder: string;
   exampleNameEn: string;
   exampleNameAr: string;
@@ -133,7 +466,7 @@ interface TermDictionaryEntry {
 const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
   K12_SCHOOL: {
     ar: {
-      entityName: "مدرسة",
+      entityName: "المدرسة",
       entityTypeLabel: "مدرسة تعليم عام (K-12)",
       academicUnits: "المراحل والصفوف",
       sectionsLabel: "الشعب والفصول",
@@ -152,6 +485,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       dashboardSubtitle: "School Admin Dashboard",
       publicSiteLabel: "School Website",
     },
+    entityDefiniteAr: "المدرسة",
+    entityForAr: "للمدرسة",
     adminEmailPlaceholder: "principal@alamal.edu.ye",
     exampleNameEn: "Al-Amal International School",
     exampleNameAr: "مدارس الأمل الدولية",
@@ -159,7 +494,7 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
   },
   COLLEGE_UNIVERSITY: {
     ar: {
-      entityName: "كلية أو جامعة",
+      entityName: "الجامعة",
       entityTypeLabel: "كلية أو جامعة",
       academicUnits: "الكليات والتخصصات",
       sectionsLabel: "القاعات والمجموعات",
@@ -169,7 +504,7 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       publicSiteLabel: "موقع الجامعة",
     },
     en: {
-      entityName: "College / University",
+      entityName: "University",
       entityTypeLabel: "College / University",
       academicUnits: "Faculties & Majors",
       sectionsLabel: "Lecture Halls & Cohorts",
@@ -178,6 +513,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       dashboardSubtitle: "University & College Console",
       publicSiteLabel: "University Site",
     },
+    entityDefiniteAr: "الجامعة",
+    entityForAr: "للجامعة",
     adminEmailPlaceholder: "dean@mustaqbal.edu.ye",
     exampleNameEn: "Al-Mustaqbal University",
     exampleNameAr: "جامعة المستقبل الأهلية",
@@ -185,7 +522,7 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
   },
   MULTI_CAMPUS_GROUP: {
     ar: {
-      entityName: "مجموعة تعليمية",
+      entityName: "المجموعة",
       entityTypeLabel: "مجموعة تعليمية متعددة الفروع",
       academicUnits: "المراحل والفروع والبرامج",
       sectionsLabel: "الشعب والفصول",
@@ -204,6 +541,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       dashboardSubtitle: "Multi-Campus Group Console",
       publicSiteLabel: "Group Website",
     },
+    entityDefiniteAr: "المجموعة",
+    entityForAr: "للمجموعة",
     adminEmailPlaceholder: "director@alruwad.edu.ye",
     exampleNameEn: "Al-Ruwad Educational Group",
     exampleNameAr: "مجموعة الرواد التعليمية",
@@ -211,7 +550,7 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
   },
   TRAINING_INSTITUTE: {
     ar: {
-      entityName: "معهد تدريبي",
+      entityName: "المعهد",
       entityTypeLabel: "معهد تدريبي أو مهني",
       academicUnits: "البرامج والدورات",
       sectionsLabel: "القاعات والمجموعات",
@@ -230,6 +569,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       dashboardSubtitle: "Training Institute Console",
       publicSiteLabel: "Institute Website",
     },
+    entityDefiniteAr: "المعهد",
+    entityForAr: "للمعهد",
     adminEmailPlaceholder: "director@ibdaa-training.ye",
     exampleNameEn: "Ibdaa Technical Training Institute",
     exampleNameAr: "معهد الإبداع للتدريب التقني",
@@ -237,7 +578,7 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
   },
   KINDERGARTEN_NURSERY: {
     ar: {
-      entityName: "روضة",
+      entityName: "الروضة",
       entityTypeLabel: "روضة أطفال أو حضانة",
       academicUnits: "المستويات والتمهيدي",
       sectionsLabel: "الشعب والفصول",
@@ -256,6 +597,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       dashboardSubtitle: "Kindergarten Admin Console",
       publicSiteLabel: "Kindergarten Site",
     },
+    entityDefiniteAr: "الروضة",
+    entityForAr: "للروضة",
     adminEmailPlaceholder: "director@futurebuds.ye",
     exampleNameEn: "Future Buds Kindergarten",
     exampleNameAr: "روضة براعم المستقبل",
@@ -273,6 +616,8 @@ export function getInstitutionTerms(
   return {
     type: canonical,
     ...localized,
+    entityDefiniteAr: entry.entityDefiniteAr,
+    entityForAr: entry.entityForAr,
     adminEmailPlaceholder: entry.adminEmailPlaceholder,
     exampleNameEn: entry.exampleNameEn,
     exampleNameAr: entry.exampleNameAr,

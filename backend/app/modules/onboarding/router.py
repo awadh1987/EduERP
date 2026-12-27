@@ -30,8 +30,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import AliasChoices, BaseModel, Field, field_validator
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.billing_gate import (
+    check_module_entitlement,
     enforce_infrastructure_feature_for_tenant,
     invalidate_billing_entitlements_cache,
     load_tenant_entitlements,
@@ -44,11 +46,18 @@ from app.core.tenancy import (
     TenantContext,
     encrypt_secret,
     evict_tenant_engine,
+    get_tenant_db,
     invalidate_tenant_cache,
     resolve_tenant,
 )
 from app.modules.auth.password_policy import validate_strong_password
 from app.modules.billing.service import apply_coupon_discount
+from app.core.sector_rules import (
+    get_sector_catalog,
+    get_sector_institution_policy,
+    get_sector_institution_policy_matrix,
+    merge_effective_enabled_modules,
+)
 from app.modules.onboarding.service import (
     REGISTRATION_OTP_MAX_ATTEMPTS,
     REGISTRATION_OTP_TTL_MINUTES,
@@ -145,9 +154,9 @@ class PublicOnboardingRegisterRequest(BaseModel):
     school_name_en: str = Field(..., min_length=2, max_length=255)
     school_name_ar: str = Field(..., min_length=2, max_length=255)
     slug: str = Field(..., min_length=3, max_length=63)
-    sector: Literal["PRIVATE", "PUBLIC"] = Field(
+    sector: Literal["PRIVATE", "PUBLIC", "NON_PROFIT"] = Field(
         default="PRIVATE",
-        validation_alias=AliasChoices("sector", "institution_sector"),
+        validation_alias=AliasChoices("sector", "institution_sector", "sector_type"),
     )
     institution_type: Literal[
         "K12_SCHOOL",
@@ -202,13 +211,13 @@ class TenantCustomDomainUpsertRequest(BaseModel):
 # ------------------------------------------------------------------
 @public_onboarding_router.get("/plans")
 async def list_public_saas_plans(
-    sector: str | None = Query(default=None, pattern="^(PRIVATE|PUBLIC)$"),
+    sector: str | None = Query(default=None, pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$"),
 ) -> dict[str, Any]:
-    """Public unauthenticated active SaaS plans catalog, OTP flag, and institution types."""
+    """Public unauthenticated active SaaS plans catalog, OTP flag, institution types, and 2D sector policy matrix."""
     conds = ["is_active = TRUE"]
     params: dict[str, Any] = {}
     if sector:
-        conds.append("sector_scope IN (:sector, 'BOTH')")
+        conds.append("sector_scope IN (:sector, 'BOTH', 'ALL')")
         params["sector"] = sector
     async with ControlSessionLocal() as ctrl_db:
         rows = (
@@ -240,6 +249,8 @@ async def list_public_saas_plans(
         "plans": out,
         "require_otp": bool(settings.ONBOARDING_REQUIRE_OTP),
         "institution_types": get_institution_types_catalog(),
+        "sectors": get_sector_catalog(),
+        "policy_matrix": get_sector_institution_policy_matrix(),
     }
 
 
@@ -1888,3 +1899,342 @@ async def delete_tenant_custom_domain(
         "custom_domain_status": "NOT_CONFIGURED",
         "cache_invalidated": True,
     }
+
+
+# ------------------------------------------------------------------
+# C. Tenant Workspace Policy & Module Settings (/api/v1/tenant/workspace-settings)
+# ------------------------------------------------------------------
+class TenantWorkspaceSettingsPatchRequest(BaseModel):
+    accounting_mode: Literal[
+        "IFRS_COMMERCIAL", "IPSAS_PUBLIC_BUDGET", "NON_PROFIT_FUND"
+    ] | None = None
+    equity_module_mode: Literal[
+        "SHAREHOLDERS_EQUITY", "GOVERNMENT_APPROPRIATIONS", "ENDOWMENTS_AND_DONORS"
+    ] | None = None
+    budget_enforcement: Literal[
+        "ADVISORY", "STRICT_ENCUMBRANCE_BLOCK", "FUND_RESTRICTED"
+    ] | None = None
+    tuition_billing_mode: Literal[
+        "COMMERCIAL_INSTALLMENTS",
+        "STATUTORY_AND_SUBSIDY",
+        "CREDIT_HOUR_AND_PROGRAM",
+        "COHORT_PER_COURSE",
+        "MONTHLY_SUBSCRIPTION",
+    ] | None = None
+    portal_mode: Literal[
+        "PARENT_AND_STUDENT",
+        "STUDENT_SELF_SERVICE",
+        "TRAINEE_PORTAL",
+        "PARENT_CARE_LOG",
+    ] | None = None
+    enabled_modules_json: dict[str, bool] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("enabled_modules_json", "enabled_modules"),
+    )
+    ministry_license_no: str | None = Field(default=None, max_length=120)
+    tax_or_treasury_id: str | None = Field(default=None, max_length=120)
+    accreditation_body: str | None = Field(default=None, max_length=200)
+    allow_late_fees: bool | None = None
+    default_grading_scale_code: str | None = Field(default=None, max_length=60)
+
+
+async def _ensure_workspace_settings_row(
+    db: AsyncSession,
+    tenant: TenantContext,
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, institution_type, sector_type, accounting_mode,
+                       equity_module_mode, budget_enforcement, tuition_billing_mode,
+                       portal_mode, enabled_modules_json, ministry_license_no,
+                       tax_or_treasury_id, accreditation_body, allow_late_fees,
+                       default_grading_scale_code, updated_by::text AS updated_by,
+                       updated_at
+                FROM institution_workspace_settings
+                ORDER BY created_at ASC
+                LIMIT 1
+                """
+            )
+        )
+    ).mappings().first()
+    if row:
+        return dict(row)
+
+    policy = get_sector_institution_policy(tenant.institution_type, tenant.institution_sector)
+    initial_modules = merge_effective_enabled_modules(
+        tenant.institution_type,
+        tenant.institution_sector,
+        workspace_modules=tenant.enabled_modules if isinstance(tenant.enabled_modules, dict) else None,
+        super_admin_overrides=tenant.workspace_policy_json
+        if isinstance(tenant.workspace_policy_json, dict)
+        else None,
+    )
+    inserted = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO institution_workspace_settings (
+                    institution_type, sector_type, accounting_mode,
+                    equity_module_mode, budget_enforcement, tuition_billing_mode,
+                    portal_mode, enabled_modules_json, allow_late_fees,
+                    default_grading_scale_code
+                )
+                VALUES (
+                    :inst_type, :sector_type, :acc_mode,
+                    :eq_mode, :budget_enf, :tuition_mode,
+                    :portal_mode, CAST(:mods AS jsonb), :allow_late,
+                    :grading_code
+                )
+                RETURNING id::text AS id, institution_type, sector_type, accounting_mode,
+                          equity_module_mode, budget_enforcement, tuition_billing_mode,
+                          portal_mode, enabled_modules_json, ministry_license_no,
+                          tax_or_treasury_id, accreditation_body, allow_late_fees,
+                          default_grading_scale_code, updated_by::text AS updated_by,
+                          updated_at
+                """
+            ),
+            {
+                "inst_type": policy.institution_type,
+                "sector_type": policy.sector_type,
+                "acc_mode": policy.accounting_mode,
+                "eq_mode": policy.equity_module_mode,
+                "budget_enf": policy.budget_enforcement,
+                "tuition_mode": policy.tuition_billing_mode,
+                "portal_mode": policy.portal_mode,
+                "mods": json.dumps(initial_modules),
+                "allow_late": policy.allow_commercial_late_fees,
+                "grading_code": policy.default_grading_scale_code,
+            },
+        )
+    ).mappings().one()
+    return dict(inserted)
+
+
+async def _load_plan_module_boundaries(tenant: TenantContext) -> tuple[Any | None, dict[str, bool], list[str]]:
+    entitlements = None
+    try:
+        entitlements = await load_tenant_entitlements(
+            tenant_id=tenant.tenant_id,
+            slug=tenant.slug,
+        )
+    except Exception:
+        entitlements = None
+
+    plan_included: dict[str, bool] = {}
+    locked_disabled: list[str] = []
+    sa_overrides = (
+        tenant.workspace_policy_json.get("enabled_modules")
+        if isinstance(tenant.workspace_policy_json, dict)
+        else None
+    )
+    sa_overrides = sa_overrides if isinstance(sa_overrides, dict) else {}
+
+    if entitlements is not None and entitlements.included_modules:
+        for k, v in entitlements.included_modules.items():
+            plan_included[str(k)] = bool(v)
+            if not bool(v) and not bool(sa_overrides.get(str(k), False)):
+                locked_disabled.append(str(k))
+    return entitlements, plan_included, sorted(locked_disabled)
+
+
+def _format_workspace_settings_response(
+    row: dict[str, Any],
+    tenant: TenantContext,
+    *,
+    entitlements: Any | None,
+    plan_included: dict[str, bool],
+    locked_disabled: list[str],
+) -> dict[str, Any]:
+    policy = get_sector_institution_policy(row["institution_type"], row["sector_type"])
+    raw_mods = row.get("enabled_modules_json") or {}
+    if isinstance(raw_mods, str):
+        raw_mods = json.loads(raw_mods)
+    effective_modules = merge_effective_enabled_modules(
+        row["institution_type"],
+        row["sector_type"],
+        plan_modules=plan_included or None,
+        workspace_modules=raw_mods,
+        super_admin_overrides=tenant.workspace_policy_json
+        if isinstance(tenant.workspace_policy_json, dict)
+        else None,
+    )
+    updated_at = row.get("updated_at")
+    if hasattr(updated_at, "isoformat"):
+        updated_at = updated_at.isoformat()
+
+    return {
+        "id": row["id"],
+        "tenant_id": tenant.tenant_id,
+        "slug": tenant.slug,
+        "institution_type": policy.institution_type,
+        "sector_type": policy.sector_type,
+        "accounting_mode": row["accounting_mode"],
+        "equity_module_mode": row["equity_module_mode"],
+        "budget_enforcement": row["budget_enforcement"],
+        "tuition_billing_mode": row["tuition_billing_mode"],
+        "portal_mode": row["portal_mode"],
+        "enabled_modules_json": effective_modules,
+        "enabled_modules": effective_modules,
+        "ministry_license_no": row.get("ministry_license_no"),
+        "tax_or_treasury_id": row.get("tax_or_treasury_id"),
+        "accreditation_body": row.get("accreditation_body"),
+        "allow_late_fees": bool(row.get("allow_late_fees", policy.allow_commercial_late_fees)),
+        "default_grading_scale_code": row.get("default_grading_scale_code") or "STANDARD_4_0",
+        "updated_by": row.get("updated_by"),
+        "updated_at": updated_at,
+        "canonical_policy": policy.to_dict(),
+        "plan_entitlements": {
+            "plan_code": entitlements.plan_code if entitlements else None,
+            "included_modules": plan_included,
+            "locked_disabled_modules": locked_disabled,
+        },
+    }
+
+
+async def get_tenant_workspace_settings(
+    tenant: TenantContext = Depends(resolve_tenant),
+    _current_user: AuthenticatedUser = Depends(require_permission("tenant.settings.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns active institution & sector workspace settings, module switches, and SaaS plan boundaries."""
+    row = await _ensure_workspace_settings_row(db, tenant)
+    entitlements, plan_included, locked_disabled = await _load_plan_module_boundaries(tenant)
+    return _format_workspace_settings_response(
+        row,
+        tenant,
+        entitlements=entitlements,
+        plan_included=plan_included,
+        locked_disabled=locked_disabled,
+    )
+
+
+async def patch_tenant_workspace_settings(
+    payload: TenantWorkspaceSettingsPatchRequest,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("tenant.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Updates institution workspace settings & module toggles while enforcing SaaS plan boundaries."""
+    row = await _ensure_workspace_settings_row(db, tenant)
+    entitlements, plan_included, locked_disabled = await _load_plan_module_boundaries(tenant)
+
+    sa_overrides = (
+        tenant.workspace_policy_json.get("enabled_modules")
+        if isinstance(tenant.workspace_policy_json, dict)
+        else None
+    )
+    sa_overrides = sa_overrides if isinstance(sa_overrides, dict) else {}
+
+    existing_mods = dict(row.get("enabled_modules_json") or {})
+    if payload.enabled_modules_json is not None:
+        for mod_key, desired_val in payload.enabled_modules_json.items():
+            key = str(mod_key).strip()
+            if not key:
+                continue
+            if bool(desired_val) and entitlements is not None:
+                if not bool(sa_overrides.get(key, False)):
+                    check_module_entitlement(entitlements, key)
+            existing_mods[key] = bool(desired_val)
+
+    sets: list[str] = ["updated_by = CAST(:uid AS uuid)", "updated_at = NOW()"]
+    params: dict[str, Any] = {"id": row["id"], "uid": current_user.user_id}
+
+    scalar_fields = (
+        "accounting_mode",
+        "equity_module_mode",
+        "budget_enforcement",
+        "tuition_billing_mode",
+        "portal_mode",
+        "ministry_license_no",
+        "tax_or_treasury_id",
+        "accreditation_body",
+        "allow_late_fees",
+        "default_grading_scale_code",
+    )
+    data = payload.model_dump(exclude_unset=True)
+    for field_name in scalar_fields:
+        if field_name in data:
+            val = data[field_name]
+            if isinstance(val, str):
+                val = val.strip() or None
+            sets.append(f"{field_name} = :{field_name}")
+            params[field_name] = val
+
+    if payload.enabled_modules_json is not None:
+        sets.append("enabled_modules_json = CAST(:mods AS jsonb)")
+        params["mods"] = json.dumps(existing_mods)
+
+    updated = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE institution_workspace_settings
+                SET {', '.join(sets)}
+                WHERE id = CAST(:id AS uuid)
+                RETURNING id::text AS id, institution_type, sector_type, accounting_mode,
+                          equity_module_mode, budget_enforcement, tuition_billing_mode,
+                          portal_mode, enabled_modules_json, ministry_license_no,
+                          tax_or_treasury_id, accreditation_body, allow_late_fees,
+                          default_grading_scale_code, updated_by::text AS updated_by,
+                          updated_at
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    updated_dict = dict(updated)
+    await db.commit()
+
+    # Best-effort sync back to Control Plane `tenants` + Redis cache invalidation
+    try:
+        effective_modules = merge_effective_enabled_modules(
+            updated_dict["institution_type"],
+            updated_dict["sector_type"],
+            plan_modules=plan_included or None,
+            workspace_modules=updated_dict.get("enabled_modules_json") or {},
+            super_admin_overrides=tenant.workspace_policy_json
+            if isinstance(tenant.workspace_policy_json, dict)
+            else None,
+        )
+        policy_sync = {
+            **(tenant.workspace_policy_json if isinstance(tenant.workspace_policy_json, dict) else {}),
+            "accounting_mode": updated_dict["accounting_mode"],
+            "equity_module_mode": updated_dict["equity_module_mode"],
+            "budget_enforcement": updated_dict["budget_enforcement"],
+            "tuition_billing_mode": updated_dict["tuition_billing_mode"],
+            "portal_mode": updated_dict["portal_mode"],
+            "allow_commercial_late_fees": bool(updated_dict["allow_late_fees"]),
+            "default_grading_scale_code": updated_dict["default_grading_scale_code"],
+            "enabled_modules": effective_modules,
+        }
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE tenants
+                    SET enabled_modules = CAST(:mods AS jsonb),
+                        workspace_policy_json = CAST(:pol AS jsonb),
+                        updated_at = NOW()
+                    WHERE id = CAST(:tid AS uuid)
+                    """
+                ),
+                {
+                    "tid": tenant.tenant_id,
+                    "mods": json.dumps(effective_modules),
+                    "pol": json.dumps(policy_sync),
+                },
+            )
+            await ctrl_db.commit()
+        await invalidate_tenant_cache(tenant.slug, tenant.custom_domain)
+    except Exception:
+        pass
+
+    return _format_workspace_settings_response(
+        updated_dict,
+        tenant,
+        entitlements=entitlements,
+        plan_included=plan_included,
+        locked_disabled=locked_disabled,
+    )

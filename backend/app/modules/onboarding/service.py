@@ -40,6 +40,10 @@ from app.core.billing_gate import (
     check_infrastructure_feature_gate,
     resolve_effective_entitlements,
 )
+from app.core.sector_rules import (
+    get_sector_institution_policy,
+    merge_effective_enabled_modules,
+)
 from app.core.tenancy import PGBOUNCER_ASYNC_CONNECT_ARGS, decrypt_secret, encrypt_secret
 from app.modules.admin_cms.external_db_and_domains_router import (
     ALLOWED_EXTERNAL_SSL_MODES,
@@ -60,7 +64,7 @@ from app.modules.billing.service import (
 # Constants & Canonical Lists
 # ------------------------------------------------------------------
 DEFAULT_PLATFORM_BASE_DOMAIN: Final[str] = "edu-ye.online"
-LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0026_edu_phase4_library_and_textbooks_inventory"
+LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0027_sector_institution_workspace_settings"
 
 REGISTRATION_OTP_TTL_MINUTES: Final[int] = 15
 REGISTRATION_OTP_MAX_ATTEMPTS: Final[int] = 5
@@ -72,7 +76,7 @@ VERIFY_RATE_WINDOW_SECONDS: Final[int] = 15 * 60
 MIN_POSTGRES_MAJOR_VERSION: Final[int] = 16
 MIN_POSTGRES_VERSION_NUM: Final[int] = 160000
 
-ALLOWED_SECTORS: Final[frozenset[str]] = frozenset({"PRIVATE", "PUBLIC"})
+ALLOWED_SECTORS: Final[frozenset[str]] = frozenset({"PRIVATE", "PUBLIC", "NON_PROFIT"})
 CANONICAL_INSTITUTION_TYPES: Final[tuple[str, ...]] = (
     "K12_SCHOOL",
     "COLLEGE_UNIVERSITY",
@@ -525,11 +529,14 @@ def validate_onboarding_plan_gates(
     if sector not in ALLOWED_SECTORS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported institution sector '{institution_sector}'. Expected PRIVATE or PUBLIC.",
+            detail=(
+                f"Unsupported institution sector '{institution_sector}'. "
+                "Expected PRIVATE, PUBLIC, or NON_PROFIT."
+            ),
         )
 
     plan_scope = str(plan.get("sector_scope") or "BOTH").strip().upper()
-    if plan_scope != "BOTH" and plan_scope != sector:
+    if plan_scope not in {"BOTH", "ALL"} and plan_scope != sector:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -1666,8 +1673,16 @@ async def provision_self_registered_tenant_async(
                     await admin_conn.close()
 
         db_password_encrypted = encrypt_secret(db_password)
-        plan_modules = dict(plan_row["included_modules_json"] or {})
-        plan_modules["public_school_mode"] = reg["institution_sector"] == "PUBLIC"
+        policy = get_sector_institution_policy(reg["institution_type"], reg["institution_sector"])
+        plan_modules = merge_effective_enabled_modules(
+            reg["institution_type"],
+            reg["institution_sector"],
+            plan_modules=dict(plan_row["included_modules_json"] or {}),
+        )
+        initial_workspace_policy = {
+            **policy.to_dict(),
+            "enabled_modules": plan_modules,
+        }
         initial_branding_cfg = build_default_tenant_branding_config(
             name_en=reg["school_name_en"],
             name_ar=reg["school_name_ar"],
@@ -1690,7 +1705,7 @@ async def provision_self_registered_tenant_async(
                             db_host, db_port, db_name, db_user, db_password_encrypted,
                             db_ssl_mode, db_ca_cert_encrypted, db_pool_size, db_max_overflow,
                             db_statement_cache_size, status, enabled_modules,
-                            branding_config,
+                            workspace_policy_json, branding_config,
                             default_locale, currency_code, hide_platform_branding,
                             storage_quota_mb
                         )
@@ -1703,7 +1718,7 @@ async def provision_self_registered_tenant_async(
                             :db_host, :db_port, :db_name, :db_user, :db_pwd_enc,
                             :db_ssl, :db_ca_enc, :pool_size, :max_overflow,
                             0, 'PROVISIONING', CAST(:enabled_modules AS jsonb),
-                            CAST(:branding_config AS jsonb),
+                            CAST(:workspace_policy_json AS jsonb), CAST(:branding_config AS jsonb),
                             :locale, :currency, :hide_branding, :storage_quota
                         )
                         RETURNING id::text
@@ -1731,6 +1746,7 @@ async def provision_self_registered_tenant_async(
                         "pool_size": pool_size,
                         "max_overflow": max_overflow,
                         "enabled_modules": json.dumps(plan_modules),
+                        "workspace_policy_json": json.dumps(initial_workspace_policy),
                         "branding_config": json.dumps(initial_branding_cfg, ensure_ascii=False),
                         "locale": reg["default_locale"],
                         "currency": reg["currency_code"],

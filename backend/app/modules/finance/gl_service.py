@@ -91,9 +91,12 @@ ACCOUNT_WALLET_DEPOSITS = "2310"
 ACCOUNT_UNALLOCATED_RECEIPTS = "2320"
 ACCOUNT_PARTNER_CAPITAL = "3100"
 ACCOUNT_SHAREHOLDER_CONTRIBUTIONS = "3110"
+ACCOUNT_ENDOWMENT_RESTRICTED_FUNDS = "3115"
 ACCOUNT_RETAINED_SURPLUS = "3110"
 ACCOUNT_RETAINED_EARNINGS = "3200"
 ACCOUNT_TUITION_REVENUE = "4100"
+ACCOUNT_GOVT_APPROPRIATIONS = "4115"
+ACCOUNT_DONOR_SPONSORED_TUITION = "4125"
 ACCOUNT_LIBRARY_FINES_REVENUE = "4150"
 ACCOUNT_CANTEEN_SALES_REVENUE = "4160"
 ACCOUNT_SCHOLARSHIP_CONTRA_REVENUE = "4190"
@@ -3175,3 +3178,198 @@ async def compute_equity_changes_statement(
         "total_closing_equity": float(total_closing_equity),
         "is_reconciled": expected_closing == total_closing_equity,
     }
+
+
+async def enforce_budget_encumbrance(
+    db: AsyncSession,
+    *,
+    institution_type: str | None,
+    institution_sector: str | None,
+    campus_id: UUID | None,
+    gl_code: str,
+    amount_base: Decimal,
+    entry_date: date | None = None,
+    reference_label: str = "EXPENSE",
+) -> dict[str, Any] | None:
+    """Enforces sector budget policy (`STRICT_ENCUMBRANCE_BLOCK` vs `ADVISORY` vs `FUND_RESTRICTED`).
+
+    - For `PUBLIC` tenants (or any tenant whose `institution_workspace_settings.budget_enforcement` is
+      `STRICT_ENCUMBRANCE_BLOCK`), raises HTTP 422 `BUDGET_EXCEEDED` whenever posting `amount_base`
+      to `gl_code` causes YTD posted spend to exceed the approved `budget_lines` total.
+    - For `PRIVATE` / `ADVISORY` tenants, logs an advisory warning and returns a non-blocking
+      warning dict that callers can attach to the response.
+    """
+    from app.core.sector_rules import get_sector_institution_policy
+
+    norm_gl = (gl_code or "").strip()
+    req_amt = quantize_money(amount_base)
+    if not norm_gl or req_amt <= Decimal("0.00"):
+        return None
+
+    # Resolve active budget_enforcement from institution_workspace_settings (fallback to canonical 2D policy)
+    enforcement_mode: str | None = None
+    try:
+        has_ws = (
+            await db.execute(
+                text("SELECT to_regclass('public.institution_workspace_settings') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_ws:
+            enforcement_mode = (
+                await db.execute(
+                    text(
+                        "SELECT budget_enforcement FROM institution_workspace_settings ORDER BY created_at ASC LIMIT 1"
+                    )
+                )
+            ).scalar_one_or_none()
+    except Exception:
+        enforcement_mode = None
+
+    if not enforcement_mode:
+        policy = get_sector_institution_policy(institution_type or "K12_SCHOOL", institution_sector or "PRIVATE")
+        enforcement_mode = policy.budget_enforcement
+
+    # Resolve academic year covering entry_date (or current academic year)
+    eff_date = entry_date or date.today()
+    ay_row = (
+        await db.execute(
+            text(
+                """
+                SELECT id, start_date, end_date
+                FROM academic_years
+                WHERE (:dt BETWEEN start_date AND end_date) OR is_current = TRUE
+                ORDER BY (CASE WHEN :dt BETWEEN start_date AND end_date THEN 0 ELSE 1 END) ASC,
+                         is_current DESC, start_date DESC
+                LIMIT 1
+                """
+            ),
+            {"dt": eff_date},
+        )
+    ).mappings().first()
+
+    budget_conds = ["gl_code = :gl"]
+    budget_params: dict[str, Any] = {"gl": norm_gl}
+    if ay_row:
+        budget_conds.append("academic_year_id = :ay_id")
+        budget_params["ay_id"] = ay_row["id"]
+    if campus_id is not None:
+        budget_conds.append("campus_id = :cid")
+        budget_params["cid"] = campus_id
+
+    budget_agg = (
+        await db.execute(
+            text(
+                f"""
+                SELECT COUNT(*)::int AS line_cnt,
+                       COALESCE(SUM(base_currency_amount), 0.00) AS total_budget
+                FROM budget_lines
+                WHERE {' AND '.join(budget_conds)}
+                """
+            ),
+            budget_params,
+        )
+    ).mappings().one()
+
+    # Fallback: if no campus-specific budget line, check tenant-wide budget line for that GL code
+    scoped_campus_id = campus_id
+    if int(budget_agg["line_cnt"]) == 0 and campus_id is not None:
+        fallback_conds = ["gl_code = :gl"]
+        fallback_params: dict[str, Any] = {"gl": norm_gl}
+        if ay_row:
+            fallback_conds.append("academic_year_id = :ay_id")
+            fallback_params["ay_id"] = ay_row["id"]
+        budget_agg = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT COUNT(*)::int AS line_cnt,
+                           COALESCE(SUM(base_currency_amount), 0.00) AS total_budget
+                    FROM budget_lines
+                    WHERE {' AND '.join(fallback_conds)}
+                    """
+                ),
+                fallback_params,
+            )
+        ).mappings().one()
+        scoped_campus_id = None
+
+    if int(budget_agg["line_cnt"]) == 0:
+        return None
+
+    approved_budget = quantize_money(budget_agg["total_budget"])
+
+    actual_conds = [
+        "ga.code = :gl",
+        f"je.status IN {LEDGER_STATUS_SQL}",
+    ]
+    actual_params: dict[str, Any] = {"gl": norm_gl}
+    if ay_row:
+        actual_conds.append("je.entry_date BETWEEN :start_dt AND :end_dt")
+        actual_params["start_dt"] = ay_row["start_date"]
+        actual_params["end_dt"] = ay_row["end_date"]
+    if scoped_campus_id is not None:
+        actual_conds.append("je.campus_id = :cid")
+        actual_params["cid"] = scoped_campus_id
+
+    actual_spent_raw = (
+        await db.execute(
+            text(
+                f"""
+                SELECT COALESCE(
+                    SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END)
+                    - SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END),
+                    0.00
+                ) AS net_spent
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.journal_entry_id
+                JOIN gl_accounts ga ON ga.id = jl.account_id
+                WHERE {' AND '.join(actual_conds)}
+                """
+            ),
+            actual_params,
+        )
+    ).scalar_one()
+    already_spent = quantize_money(actual_spent_raw)
+    projected_total = quantize_money(already_spent + req_amt)
+
+    if projected_total <= approved_budget:
+        return None
+
+    overrun = quantize_money(projected_total - approved_budget)
+    payload = {
+        "error_code": "BUDGET_EXCEEDED",
+        "enforcement_mode": enforcement_mode,
+        "reference": reference_label,
+        "gl_code": norm_gl,
+        "approved_budget": float(approved_budget),
+        "already_spent": float(already_spent),
+        "requested_amount": float(req_amt),
+        "projected_total": float(projected_total),
+        "overrun_amount": float(overrun),
+        "message_en": (
+            f"[BUDGET_EXCEEDED] Posting {req_amt} to GL {norm_gl} ({reference_label}) exceeds approved "
+            f"budget {approved_budget} (already spent: {already_spent}, projected: {projected_total})."
+        ),
+        "message_ar": (
+            f"[BUDGET_EXCEEDED] ترحيل مبلغ {req_amt} على الحساب {norm_gl} يتجاوز الميزانية المعتمدة "
+            f"{approved_budget} (المنصرف: {already_spent}، المتوقع: {projected_total})."
+        ),
+    }
+
+    if enforcement_mode == "STRICT_ENCUMBRANCE_BLOCK":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=payload,
+        )
+
+    logger.warning(
+        "BUDGET_ADVISORY_WARNING mode=%s gl=%s ref=%s approved=%s spent=%s req=%s projected=%s",
+        enforcement_mode,
+        norm_gl,
+        reference_label,
+        approved_budget,
+        already_spent,
+        req_amt,
+        projected_total,
+    )
+    return payload

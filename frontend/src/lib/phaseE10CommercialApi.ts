@@ -1,8 +1,12 @@
 import { clientApiFetch } from "./api";
-import type { InstitutionTypeCatalogItem } from "./institutionTerms";
+import type {
+  InstitutionTypeCatalogItem,
+  SectorCatalogItem,
+  SectorInstitutionPolicy,
+} from "./institutionTerms";
 
 export type NextSaasBillingCycle = "MONTHLY" | "ANNUAL" | "TERM";
-export type NextSaasSectorScope = "PRIVATE" | "PUBLIC" | "BOTH";
+export type NextSaasSectorScope = "PRIVATE" | "PUBLIC" | "NON_PROFIT" | "BOTH" | "ALL";
 export type NextSubscriptionStatus =
   | "TRIALING"
   | "ACTIVE"
@@ -84,7 +88,7 @@ export interface NextTenantSubscription {
   tenant_slug: string;
   tenant_name_en: string;
   tenant_name_ar: string;
-  sector: "PRIVATE" | "PUBLIC";
+  sector: "PRIVATE" | "PUBLIC" | "NON_PROFIT";
   plan_code: string;
   status: NextSubscriptionStatus;
   auto_renew: boolean;
@@ -368,6 +372,8 @@ export interface NextPublicOnboardingCatalogResponse {
   plans: NextSaasPlan[];
   require_otp: boolean;
   institution_types: InstitutionTypeCatalogItem[];
+  sectors?: SectorCatalogItem[];
+  policy_matrix?: Record<string, Record<string, SectorInstitutionPolicy>>;
 }
 
 export async function fetchPublicOnboardingCatalogApi(
@@ -390,6 +396,8 @@ export async function fetchPublicOnboardingCatalogApi(
     plans: Array.isArray(res?.plans) ? res.plans : [],
     require_otp: Boolean(res?.require_otp),
     institution_types: Array.isArray(res?.institution_types) ? res.institution_types : [],
+    sectors: Array.isArray(res?.sectors) ? res.sectors : undefined,
+    policy_matrix: res?.policy_matrix,
   };
 }
 

@@ -12,6 +12,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.grade_matrix import CANONICAL_23_GRADES, SEPARATED_35_GRADE_MATRIX
+from app.core.sector_rules import (
+    get_sector_coa_accounts,
+    get_sector_institution_policy,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _TENANT_SLUG_SAFE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
@@ -306,6 +310,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "sis.students.read",
             "attendance.summary.read",
             "finance.grants.read",
+            "tenant.settings.read",
             "approvals.read",
             "approvals.decide",
         ],
@@ -331,6 +336,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "operations.library.*",
             "operations.inventory.*",
             "library.read",
+            "tenant.settings.read",
+            "finance.grants.read",
         ],
     ),
     "REGISTRAR": (
@@ -351,6 +358,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "المدير المالي",
         [
             "finance.*",
+            "finance.grants.read",
+            "finance.grants.write",
+            "tenant.settings.read",
             "approvals.read",
             "approvals.decide",
             "hr.payroll.read",
@@ -369,6 +379,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "finance.assets.*",
             "finance.periods.*",
             "finance.approvals.*",
+            "finance.grants.read",
+            "finance.grants.write",
             "approvals.read",
             "approvals.decide",
             "hr.payroll.read",
@@ -613,7 +625,10 @@ async def seed_tenant_database(
                 )
 
         code_to_id: dict[str, str] = {}
-        for code, acc_en, acc_ar, acc_type, parent_code in BILINGUAL_CHART_OF_ACCOUNTS:
+        coa_entries = list(BILINGUAL_CHART_OF_ACCOUNTS) + list(
+            get_sector_coa_accounts(institution_sector)
+        )
+        for code, acc_en, acc_ar, acc_type, parent_code in coa_entries:
             parent_id = code_to_id.get(parent_code) if parent_code else None
             acc_id = (
                 await conn.execute(
@@ -720,6 +735,51 @@ async def seed_tenant_database(
             ),
             {"cid": str(campus_id)},
         )
+
+        # Seed Sector × Institution Workspace Settings (Phase S1 — Migration 0027)
+        has_ws_settings_tbl = (
+            await conn.execute(
+                text("SELECT to_regclass('public.institution_workspace_settings') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_ws_settings_tbl:
+            existing_ws = (
+                await conn.execute(
+                    text("SELECT id::text FROM institution_workspace_settings LIMIT 1")
+                )
+            ).scalar_one_or_none()
+            if not existing_ws:
+                policy = get_sector_institution_policy(institution_type, institution_sector)
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO institution_workspace_settings (
+                            institution_type, sector_type, accounting_mode,
+                            equity_module_mode, budget_enforcement, tuition_billing_mode,
+                            portal_mode, enabled_modules_json, allow_late_fees,
+                            default_grading_scale_code
+                        )
+                        VALUES (
+                            :inst_type, :sector_type, :acc_mode,
+                            :eq_mode, :budget_enf, :tuition_mode,
+                            :portal_mode, CAST(:mods AS jsonb), :allow_late,
+                            :grading_code
+                        )
+                        """
+                    ),
+                    {
+                        "inst_type": policy.institution_type,
+                        "sector_type": policy.sector_type,
+                        "acc_mode": policy.accounting_mode,
+                        "eq_mode": policy.equity_module_mode,
+                        "budget_enf": policy.budget_enforcement,
+                        "tuition_mode": policy.tuition_billing_mode,
+                        "portal_mode": policy.portal_mode,
+                        "mods": json.dumps(policy.default_enabled_modules),
+                        "allow_late": policy.allow_commercial_late_fees,
+                        "grading_code": policy.default_grading_scale_code,
+                    },
+                )
 
         # Seed default Grading Scale (Education Upgrade Phase 3 — Migration 0025)
         has_grading_scales_tbl = (

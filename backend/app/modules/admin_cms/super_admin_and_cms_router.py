@@ -31,6 +31,13 @@ from app.core.security import (
     verify_cookie_csrf,
 )
 from app.modules.auth.password_policy import validate_strong_password
+from app.core.sector_rules import (
+    LEGACY_INSTITUTION_TYPE_ALIASES,
+    get_sector_institution_policy,
+    merge_effective_enabled_modules,
+    normalize_institution_type,
+    normalize_sector_type,
+)
 from app.core.state_machines import validate_tenant_transition
 from app.core.tenancy import (
     ControlSessionLocal,
@@ -154,7 +161,7 @@ class TenantProvisionRequest(BaseModel):
         default="K12_SCHOOL",
         pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
     )
-    institution_sector: str = Field(default="PRIVATE", pattern="^(PRIVATE|PUBLIC)$")
+    institution_sector: str = Field(default="PRIVATE", pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$")
     deployment_mode: str = Field(default="CLOUD", pattern="^(CLOUD|SELF_HOSTED|HYBRID_EDGE)$")
     default_locale: str = Field(default="ar", pattern="^(ar|en)$")
     currency_code: str = Field(default="USD", min_length=3, max_length=3)
@@ -207,28 +214,75 @@ async def verify_custom_domain_for_tls(
     return {"allowed": True, "slug": row["slug"]}
 
 
+def _expand_institution_type_filter(raw_type: str) -> list[str]:
+    norm = normalize_institution_type(raw_type)
+    variants = [norm]
+    for legacy, canon in LEGACY_INSTITUTION_TYPE_ALIASES.items():
+        if canon == norm:
+            variants.append(legacy)
+    return variants
+
+
 @super_admin_router.get(
     "/super-admin/tenants",
     dependencies=[Depends(require_platform_super_admin)],
 )
-async def list_tenants() -> list[dict[str, Any]]:
+async def list_tenants(
+    institution_type: str | None = Query(default=None),
+    sector_type: str | None = Query(default=None),
+    institution_sector: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if institution_type and institution_type.strip():
+        conds.append("institution_type = ANY(:inst_types)")
+        params["inst_types"] = _expand_institution_type_filter(institution_type)
+    eff_sector = (sector_type or institution_sector or "").strip()
+    if eff_sector:
+        conds.append("institution_sector = :sector")
+        params["sector"] = normalize_sector_type(eff_sector)
+    if status_filter and status_filter.strip():
+        conds.append("status = :st")
+        params["st"] = status_filter.strip().upper()
+
     async with ControlSessionLocal() as ctrl_db:
         rows = (
             await ctrl_db.execute(
                 text(
-                    """
+                    f"""
                     SELECT id::text, slug, custom_domain, name_en, name_ar,
                            institution_type, institution_sector, deployment_mode,
                            db_provisioning_mode, db_host, db_port, db_name, db_ssl_mode,
-                           status, hide_platform_branding, storage_quota_mb,
+                           status, enabled_modules,
+                           COALESCE(workspace_policy_json, '{{}}'::jsonb) AS workspace_policy_json,
+                           hide_platform_branding, storage_quota_mb, currency_code,
                            schema_version, created_at
                     FROM tenants
+                    WHERE {' AND '.join(conds)}
                     ORDER BY created_at DESC
                     """
-                )
+                ),
+                params,
             )
         ).mappings().all()
-    return [dict(r) for r in rows]
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        policy = get_sector_institution_policy(item["institution_type"], item["institution_sector"])
+        item["sector_type"] = policy.sector_type
+        item["policy"] = policy.to_dict()
+        item["effective_enabled_modules"] = merge_effective_enabled_modules(
+            item["institution_type"],
+            item["institution_sector"],
+            workspace_modules=item.get("enabled_modules") if isinstance(item.get("enabled_modules"), dict) else None,
+            super_admin_overrides=item.get("workspace_policy_json")
+            if isinstance(item.get("workspace_policy_json"), dict)
+            else None,
+        )
+        out.append(item)
+    return out
 
 
 @super_admin_router.post(
@@ -272,13 +326,14 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
         db_password_encrypted = encrypt_secret(secrets.token_urlsafe(24))
         db_ssl_mode = "prefer"
 
-    enabled_modules = {
-        "lms": True,
-        "transport": True,
-        "library": True,
-        "inventory": True,
-        "hr": True,
-        "public_school_mode": payload.institution_sector == "PUBLIC",
+    policy = get_sector_institution_policy(payload.institution_type, payload.institution_sector)
+    enabled_modules = merge_effective_enabled_modules(
+        payload.institution_type,
+        payload.institution_sector,
+    )
+    workspace_policy_json = {
+        **policy.to_dict(),
+        "enabled_modules": enabled_modules,
     }
 
     async with ControlSessionLocal() as ctrl_db:
@@ -291,16 +346,16 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                         institution_type, institution_sector, deployment_mode,
                         db_provisioning_mode, db_host, db_port, db_name, db_user,
                         db_password_encrypted, db_ssl_mode, status, enabled_modules,
-                        default_locale, currency_code, hide_platform_branding,
-                        storage_quota_mb, schema_version
+                        workspace_policy_json, default_locale, currency_code,
+                        hide_platform_branding, storage_quota_mb, schema_version
                     )
                     VALUES (
                         :slug, :custom_domain, :name_en, :name_ar,
                         :institution_type, :institution_sector, :deployment_mode,
                         :db_provisioning_mode, :db_host, :db_port, :db_name, :db_user,
                         :db_password_encrypted, :db_ssl_mode, 'ACTIVE', CAST(:enabled_modules AS jsonb),
-                        :default_locale, :currency_code, :hide_platform_branding,
-                        :storage_quota_mb, '0013_student_teacher_dossiers'
+                        CAST(:workspace_policy_json AS jsonb), :default_locale, :currency_code,
+                        :hide_platform_branding, :storage_quota_mb, '0027_sector_institution_workspace_settings'
                     )
                     RETURNING id::text AS tenant_id, slug, custom_domain, db_host, db_name, status
                     """
@@ -321,6 +376,7 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                     "db_password_encrypted": db_password_encrypted,
                     "db_ssl_mode": db_ssl_mode,
                     "enabled_modules": json.dumps(enabled_modules),
+                    "workspace_policy_json": json.dumps(workspace_policy_json),
                     "default_locale": payload.default_locale,
                     "currency_code": payload.currency_code.upper(),
                     "hide_platform_branding": payload.hide_platform_branding,
@@ -904,8 +960,18 @@ async def bulk_export_tenants(payload: BulkTenantExportRequest) -> Response:
     "/tenants",
     dependencies=[Depends(require_platform_super_admin)],
 )
-async def list_tenants_v1() -> list[dict[str, Any]]:
-    return await list_tenants()
+async def list_tenants_v1(
+    institution_type: str | None = Query(default=None),
+    sector_type: str | None = Query(default=None),
+    institution_sector: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+) -> list[dict[str, Any]]:
+    return await list_tenants(
+        institution_type=institution_type,
+        sector_type=sector_type,
+        institution_sector=institution_sector,
+        status_filter=status_filter,
+    )
 
 
 @super_admin_ops_router.post(
@@ -936,10 +1002,338 @@ class TenantPatchRequest(BaseModel):
         default=None,
         pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
     )
-    institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC)$")
+    institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$")
     currency_code: str | None = Field(default=None, min_length=3, max_length=3)
     hide_platform_branding: bool | None = None
     storage_quota_mb: int | None = Field(default=None, ge=256, le=1048576)
+    workspace_policy_json: dict[str, Any] | None = None
+    enabled_modules: dict[str, bool] | None = None
+
+
+class SuperAdminTenantPolicyPatchRequest(BaseModel):
+    institution_type: str | None = Field(
+        default=None,
+        pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
+    )
+    institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$")
+    accounting_mode: Literal[
+        "IFRS_COMMERCIAL", "IPSAS_PUBLIC_BUDGET", "NON_PROFIT_FUND"
+    ] | None = None
+    equity_module_mode: Literal[
+        "SHAREHOLDERS_EQUITY", "GOVERNMENT_APPROPRIATIONS", "ENDOWMENTS_AND_DONORS"
+    ] | None = None
+    budget_enforcement: Literal[
+        "ADVISORY", "STRICT_ENCUMBRANCE_BLOCK", "FUND_RESTRICTED"
+    ] | None = None
+    tuition_billing_mode: Literal[
+        "COMMERCIAL_INSTALLMENTS",
+        "STATUTORY_AND_SUBSIDY",
+        "CREDIT_HOUR_AND_PROGRAM",
+        "COHORT_PER_COURSE",
+        "MONTHLY_SUBSCRIPTION",
+    ] | None = None
+    portal_mode: Literal[
+        "PARENT_AND_STUDENT",
+        "STUDENT_SELF_SERVICE",
+        "TRAINEE_PORTAL",
+        "PARENT_CARE_LOG",
+    ] | None = None
+    allow_late_fees: bool | None = None
+    enabled_modules: dict[str, bool] | None = None
+    workspace_policy_json: dict[str, Any] | None = None
+    reset_to_canonical: bool = False
+
+
+@super_admin_ops_router.get("/tenants/{slug}/policy")
+@super_admin_router.get("/super-admin/tenants/{slug}/policy")
+async def get_super_admin_tenant_policy(
+    slug: str,
+    _admin: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, slug, custom_domain, name_en, name_ar,
+                           institution_type, institution_sector, status,
+                           enabled_modules,
+                           COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json
+                    FROM tenants
+                    WHERE LOWER(slug) = :slug
+                    LIMIT 1
+                    """
+                ),
+                {"slug": slug.strip().lower()},
+            )
+        ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Tenant not found.")
+    policy = get_sector_institution_policy(row["institution_type"], row["institution_sector"])
+    effective_modules = merge_effective_enabled_modules(
+        row["institution_type"],
+        row["institution_sector"],
+        workspace_modules=row["enabled_modules"] if isinstance(row["enabled_modules"], dict) else None,
+        super_admin_overrides=row["workspace_policy_json"]
+        if isinstance(row["workspace_policy_json"], dict)
+        else None,
+    )
+    return {
+        "tenant_id": row["id"],
+        "slug": row["slug"],
+        "name_en": row["name_en"],
+        "name_ar": row["name_ar"],
+        "institution_type": policy.institution_type,
+        "institution_sector": policy.sector_type,
+        "sector_type": policy.sector_type,
+        "canonical_policy": policy.to_dict(),
+        "workspace_policy_json": row["workspace_policy_json"] or {},
+        "enabled_modules": effective_modules,
+    }
+
+
+@super_admin_ops_router.patch("/tenants/{slug}/policy")
+@super_admin_router.patch("/super-admin/tenants/{slug}/policy")
+async def patch_super_admin_tenant_policy(
+    slug: str,
+    payload: SuperAdminTenantPolicyPatchRequest,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        current = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, slug, custom_domain, institution_type, institution_sector,
+                           status, db_host, db_port, db_name, db_user, db_password_encrypted,
+                           COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           default_locale, currency_code, enabled_modules,
+                           COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
+                           COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                           COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                    FROM tenants
+                    WHERE LOWER(slug) = :slug
+                    FOR UPDATE
+                    """
+                ),
+                {"slug": slug.strip().lower()},
+            )
+        ).mappings().first()
+        if not current:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+
+        next_inst = payload.institution_type or current["institution_type"]
+        next_sector = payload.institution_sector or current["institution_sector"]
+        canonical = get_sector_institution_policy(next_inst, next_sector)
+
+        if payload.reset_to_canonical:
+            new_policy_json: dict[str, Any] = {
+                **canonical.to_dict(),
+                "enabled_modules": merge_effective_enabled_modules(next_inst, next_sector),
+            }
+            new_enabled_modules = dict(new_policy_json["enabled_modules"])
+        else:
+            new_policy_json = dict(current["workspace_policy_json"] or {})
+            if payload.workspace_policy_json:
+                new_policy_json.update(payload.workspace_policy_json)
+            for k in (
+                "accounting_mode",
+                "equity_module_mode",
+                "budget_enforcement",
+                "tuition_billing_mode",
+                "portal_mode",
+            ):
+                val = getattr(payload, k)
+                if val is not None:
+                    new_policy_json[k] = val
+            if payload.allow_late_fees is not None:
+                new_policy_json["allow_commercial_late_fees"] = payload.allow_late_fees
+                new_policy_json["allow_late_fees"] = payload.allow_late_fees
+
+            existing_mods = merge_effective_enabled_modules(
+                next_inst,
+                next_sector,
+                workspace_modules=current["enabled_modules"] if isinstance(current["enabled_modules"], dict) else None,
+                super_admin_overrides=new_policy_json,
+            )
+            if payload.enabled_modules is not None:
+                for mk, mv in payload.enabled_modules.items():
+                    existing_mods[str(mk)] = bool(mv)
+            new_enabled_modules = existing_mods
+            new_policy_json["enabled_modules"] = new_enabled_modules
+
+        await ctrl_db.execute(
+            text(
+                """
+                UPDATE tenants
+                SET institution_type = :inst,
+                    institution_sector = :sec,
+                    enabled_modules = CAST(:mods AS jsonb),
+                    workspace_policy_json = CAST(:pol AS jsonb),
+                    updated_at = NOW()
+                WHERE id = CAST(:tid AS uuid)
+                """
+            ),
+            {
+                "tid": current["id"],
+                "inst": canonical.institution_type,
+                "sec": canonical.sector_type,
+                "mods": json.dumps(new_enabled_modules),
+                "pol": json.dumps(new_policy_json),
+            },
+        )
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (
+                    actor_label, tenant_id, action, resource_type, resource_id, old_values, new_values
+                )
+                VALUES (
+                    :actor, CAST(:tid AS uuid), 'TENANT_POLICY_OVERRIDE', 'tenants', :tid,
+                    CAST(:oldv AS jsonb), CAST(:newv AS jsonb)
+                )
+                """
+            ),
+            {
+                "actor": admin_label,
+                "tid": current["id"],
+                "oldv": json.dumps(
+                    {
+                        "institution_type": current["institution_type"],
+                        "institution_sector": current["institution_sector"],
+                        "workspace_policy_json": current["workspace_policy_json"],
+                    }
+                ),
+                "newv": json.dumps(
+                    {
+                        "institution_type": canonical.institution_type,
+                        "institution_sector": canonical.sector_type,
+                        "workspace_policy_json": new_policy_json,
+                    }
+                ),
+            },
+        )
+        await ctrl_db.commit()
+
+    await invalidate_tenant_cache(current["slug"], current["custom_domain"])
+
+    # Best-effort sync to isolated tenant DB `institution_workspace_settings`
+    try:
+        plain_pwd = decrypt_secret(current["db_password_encrypted"])
+        tenant_db_uri = (
+            f"postgresql+asyncpg://{current['db_user']}:{plain_pwd}"
+            f"@{current['db_host']}:{current['db_port']}/{current['db_name']}"
+        )
+        tctx = TenantContext(
+            tenant_id=current["id"],
+            slug=current["slug"],
+            custom_domain=current["custom_domain"],
+            institution_type=canonical.institution_type,
+            institution_sector=canonical.sector_type,
+            status=current["status"],
+            db_uri=tenant_db_uri,
+            db_ssl_mode=current["db_ssl_mode"],
+            default_locale=current["default_locale"],
+            currency_code=current["currency_code"],
+            enabled_modules=new_enabled_modules,
+            branding_config=current["branding_config"] or {},
+            hide_platform_branding=bool(current["hide_platform_branding"]),
+            workspace_policy_json=new_policy_json,
+        )
+        maker = get_tenant_sessionmaker(tctx)
+        async with maker() as tdb:
+            has_tbl = (
+                await tdb.execute(
+                    text("SELECT to_regclass('public.institution_workspace_settings') IS NOT NULL")
+                )
+            ).scalar_one()
+            if has_tbl:
+                existing_id = (
+                    await tdb.execute(text("SELECT id::text FROM institution_workspace_settings LIMIT 1"))
+                ).scalar_one_or_none()
+                acc_mode = new_policy_json.get("accounting_mode") or canonical.accounting_mode
+                eq_mode = new_policy_json.get("equity_module_mode") or canonical.equity_module_mode
+                bud_mode = new_policy_json.get("budget_enforcement") or canonical.budget_enforcement
+                tui_mode = new_policy_json.get("tuition_billing_mode") or canonical.tuition_billing_mode
+                por_mode = new_policy_json.get("portal_mode") or canonical.portal_mode
+                allow_late = bool(
+                    new_policy_json.get(
+                        "allow_late_fees",
+                        new_policy_json.get("allow_commercial_late_fees", canonical.allow_commercial_late_fees),
+                    )
+                )
+                if existing_id:
+                    await tdb.execute(
+                        text(
+                            """
+                            UPDATE institution_workspace_settings
+                            SET institution_type = :inst,
+                                sector_type = :sec,
+                                accounting_mode = :acc,
+                                equity_module_mode = :eq,
+                                budget_enforcement = :bud,
+                                tuition_billing_mode = :tui,
+                                portal_mode = :por,
+                                enabled_modules_json = CAST(:mods AS jsonb),
+                                allow_late_fees = :late,
+                                updated_at = NOW()
+                            WHERE id = CAST(:id AS uuid)
+                            """
+                        ),
+                        {
+                            "id": existing_id,
+                            "inst": canonical.institution_type,
+                            "sec": canonical.sector_type,
+                            "acc": acc_mode,
+                            "eq": eq_mode,
+                            "bud": bud_mode,
+                            "tui": tui_mode,
+                            "por": por_mode,
+                            "mods": json.dumps(new_enabled_modules),
+                            "late": allow_late,
+                        },
+                    )
+                else:
+                    await tdb.execute(
+                        text(
+                            """
+                            INSERT INTO institution_workspace_settings (
+                                institution_type, sector_type, accounting_mode,
+                                equity_module_mode, budget_enforcement, tuition_billing_mode,
+                                portal_mode, enabled_modules_json, allow_late_fees
+                            )
+                            VALUES (
+                                :inst, :sec, :acc, :eq, :bud, :tui, :por,
+                                CAST(:mods AS jsonb), :late
+                            )
+                            """
+                        ),
+                        {
+                            "inst": canonical.institution_type,
+                            "sec": canonical.sector_type,
+                            "acc": acc_mode,
+                            "eq": eq_mode,
+                            "bud": bud_mode,
+                            "tui": tui_mode,
+                            "por": por_mode,
+                            "mods": json.dumps(new_enabled_modules),
+                            "late": allow_late,
+                        },
+                    )
+                await tdb.commit()
+    except Exception:
+        pass
+
+    return {
+        "tenant_id": current["id"],
+        "slug": current["slug"],
+        "institution_type": canonical.institution_type,
+        "institution_sector": canonical.sector_type,
+        "sector_type": canonical.sector_type,
+        "canonical_policy": canonical.to_dict(),
+        "workspace_policy_json": new_policy_json,
+        "enabled_modules": new_enabled_modules,
+    }
 
 
 @super_admin_ops_router.patch("/tenants/{slug}")
@@ -958,8 +1352,12 @@ async def update_tenant_metadata_v1(
             v = str(v).upper()
         elif k == "custom_domain":
             v = str(v).strip().lower() or None
-        sets.append(f"{k} = :{k}")
-        params[k] = v
+        if k in ("workspace_policy_json", "enabled_modules"):
+            sets.append(f"{k} = CAST(:{k} AS jsonb)")
+            params[k] = json.dumps(v)
+        else:
+            sets.append(f"{k} = :{k}")
+            params[k] = v
     sets.append("updated_at = NOW()")
     async with ControlSessionLocal() as ctrl_db:
         row = (

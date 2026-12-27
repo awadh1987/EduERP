@@ -97,7 +97,7 @@ class SaasPlanCreateRequest(BaseModel):
     allow_external_db: bool = False
     allow_custom_domain: bool = False
     hide_platform_branding: bool = False
-    sector_scope: Literal["PRIVATE", "PUBLIC", "BOTH"] = "BOTH"
+    sector_scope: Literal["PRIVATE", "PUBLIC", "NON_PROFIT", "BOTH", "ALL"] = "BOTH"
     sort_order: int = 0
 
 
@@ -119,7 +119,7 @@ class SaasPlanPatchRequest(BaseModel):
     allow_external_db: bool | None = None
     allow_custom_domain: bool | None = None
     hide_platform_branding: bool | None = None
-    sector_scope: Literal["PRIVATE", "PUBLIC", "BOTH"] | None = None
+    sector_scope: Literal["PRIVATE", "PUBLIC", "NON_PROFIT", "BOTH", "ALL"] | None = None
     is_active: bool | None = None
 
 
@@ -849,7 +849,7 @@ async def assign_or_update_tenant_subscription(
         if not plan:
             raise HTTPException(status_code=404, detail=f"Active SaaS plan '{plan_code}' not found.")
 
-        if plan["sector_scope"] != "BOTH" and plan["sector_scope"] != tenant["institution_sector"]:
+        if plan["sector_scope"] not in ("BOTH", "ALL") and plan["sector_scope"] != tenant["institution_sector"]:
             raise HTTPException(
                 status_code=400,
                 detail=(
@@ -1300,7 +1300,7 @@ async def list_available_plans_for_tenant(request: Request) -> list[dict[str, An
                            allow_external_db, allow_custom_domain, hide_platform_branding, sector_scope
                     FROM saas_plans
                     WHERE is_active = TRUE
-                      AND sector_scope IN (:sector, 'BOTH')
+                      AND sector_scope IN (:sector, 'BOTH', 'ALL')
                     ORDER BY sort_order ASC, base_price ASC
                     """
                 ),

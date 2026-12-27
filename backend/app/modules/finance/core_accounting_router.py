@@ -35,6 +35,7 @@ from app.modules.finance.gl_service import (
     compute_account_ledger,
     compute_balance_sheet,
     compute_base_currency_amount,
+    enforce_budget_encumbrance,
     compute_cash_flow_statement,
     compute_equity_changes_statement,
     compute_income_statement,
@@ -1241,6 +1242,23 @@ async def post_draft_ap_bill(
         )
     base_currency = (tenant.currency_code or "YER").upper()
     total = quantize_money(bill["total_amount"])
+    fx_used = quantize_fx(bill["fx_rate_used"])
+    base_total = compute_base_currency_amount(
+        total,
+        currency_code=str(bill["currency_code"]).upper(),
+        fx_rate_used=fx_used,
+        base_currency=base_currency,
+    )
+    budget_warning = await enforce_budget_encumbrance(
+        db,
+        institution_type=tenant.institution_type,
+        institution_sector=tenant.institution_sector,
+        campus_id=bill["campus_id"],
+        gl_code=str(bill["expense_gl_code"]),
+        amount_base=base_total,
+        entry_date=bill["bill_date"],
+        reference_label=f"AP Bill {bill['bill_no']}",
+    )
     je = await post_journal_entry(
         db,
         campus_id=bill["campus_id"],
@@ -1268,7 +1286,13 @@ async def post_draft_ap_bill(
         {"je_id": UUID(je["journal_entry_id"]), "id": bill["id"]},
     )
     await db.commit()
-    return {"id": str(bill["id"]), "bill_no": bill["bill_no"], "status": "POSTED", "journal_entry": je}
+    return {
+        "id": str(bill["id"]),
+        "bill_no": bill["bill_no"],
+        "status": "POSTED",
+        "journal_entry": je,
+        "budget_warning": budget_warning,
+    }
 
 
 @core_accounting_router.post("/ap/invoices/{bill_id}/void")

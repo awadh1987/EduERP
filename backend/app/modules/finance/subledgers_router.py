@@ -54,6 +54,7 @@ from app.modules.finance.gl_service import (
     compute_post_closing_trial_balance,
     compute_subledger_gl_reconciliation,
     compute_trial_balance,
+    enforce_budget_encumbrance,
     post_journal_entry,
     quantize_fx,
     quantize_money,
@@ -1424,6 +1425,19 @@ async def create_ap_vendor_bill(
     bill_no = f"AP-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
     bill_date = payload.bill_date or date.today()
     bill_status = payload.initial_status
+
+    budget_warning = None
+    if bill_status == "POSTED":
+        budget_warning = await enforce_budget_encumbrance(
+            db,
+            institution_type=tenant.institution_type,
+            institution_sector=tenant.institution_sector,
+            campus_id=payload.campus_id,
+            gl_code=payload.expense_gl_code.strip(),
+            amount_base=base_total,
+            entry_date=bill_date,
+            reference_label=f"AP Bill {bill_no}",
+        )
     bill = (
         await db.execute(
             text(
@@ -1502,6 +1516,7 @@ async def create_ap_vendor_bill(
         "match_status": bill["match_status"],
         "status": bill["status"],
         "journal_entry": je,
+        "budget_warning": budget_warning,
     }
 
 

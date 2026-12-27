@@ -219,7 +219,11 @@ def _sign_hmac(secret: str, raw_body: bytes, *, ts: int | None = None) -> tuple[
 class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
     def test_single_head_control_0007_and_tenant_0016(self) -> None:
         ctrl_heads, ctrl_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_control" / "versions")
-        self.assertEqual(ctrl_heads, ["0008_expanded_institution_types"])
+        self.assertEqual(ctrl_heads, ["0009_sector_policy_and_nonprofit"])
+        self.assertEqual(
+            ctrl_revs["0009_sector_policy_and_nonprofit"],
+            "0008_expanded_institution_types",
+        )
         self.assertEqual(
             ctrl_revs["0008_expanded_institution_types"],
             "0007_platform_payment_gateways",
@@ -230,7 +234,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0026_edu_phase4_library_and_textbooks_inventory"])
+        self.assertEqual(tenant_heads, ["0027_sector_institution_workspace_settings"])
+        self.assertEqual(
+            tenant_revs["0027_sector_institution_workspace_settings"],
+            "0026_edu_phase4_library_and_textbooks_inventory",
+        )
         self.assertEqual(
             tenant_revs["0026_edu_phase4_library_and_textbooks_inventory"],
             "0025_edu_phase3_exams_ai_proctoring_gradebook",

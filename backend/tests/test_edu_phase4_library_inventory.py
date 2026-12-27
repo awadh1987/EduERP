@@ -448,7 +448,13 @@ class TestEduPhase4LibraryAndInventory(unittest.IsolatedAsyncioTestCase):
         try:
             async with sess_factory() as db:
                 ver = (await db.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                self.assertEqual(ver, "0026_edu_phase4_library_and_textbooks_inventory")
+                self.assertIn(
+                    ver,
+                    {
+                        "0026_edu_phase4_library_and_textbooks_inventory",
+                        "0027_sector_institution_workspace_settings",
+                    },
+                )
 
                 for tbl in (
                     "library_collections",

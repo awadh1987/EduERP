@@ -52,6 +52,9 @@ from app.modules.communications.communications_service import (
     enqueue_templated_notification,
 )
 from app.modules.finance.gl_service import (
+    ACCOUNT_BANK_CURRENT,
+    ACCOUNT_ENDOWMENT_RESTRICTED_FUNDS,
+    ACCOUNT_GOVT_APPROPRIATIONS,
     ACCOUNT_ONLINE_CLEARING,
     ACCOUNT_UNALLOCATED_RECEIPTS,
     JournalLineInput,
@@ -3134,3 +3137,403 @@ async def delete_shareholder(
         raise HTTPException(status_code=404, detail="Shareholder entry not found.")
     await db.commit()
     return {"status": "deleted", "entry_id": str(entry_id)}
+
+
+# ------------------------------------------------------------------
+# Government Appropriations & Donor Grants Sub-Ledger (Phase S1)
+# ------------------------------------------------------------------
+class AppropriationGrantCreatePayload(BaseModel):
+    campus_id: UUID | None = None
+    grant_code: str = Field(..., min_length=2, max_length=60)
+    title_en: str = Field(..., min_length=2, max_length=220)
+    title_ar: str = Field(..., min_length=2, max_length=220)
+    source_entity_en: str = Field(..., min_length=2, max_length=220)
+    source_entity_ar: str = Field(..., min_length=2, max_length=220)
+    source_type: Literal["MINISTRY", "DONOR", "ENDOWMENT", "NGO", "MUNICIPALITY"] = "MINISTRY"
+    fiscal_year: str = Field(default="2026-2027", min_length=4, max_length=20)
+    restricted_fund_flag: bool = False
+    currency_code: str = Field(default="USD", min_length=3, max_length=3)
+    allocated_amount: Decimal = Field(..., gt=Decimal("0.00"))
+    gl_credit_account_code: str | None = Field(default=None, max_length=30)
+    notes: str | None = None
+
+
+class AppropriationGrantPatchPayload(BaseModel):
+    title_en: str | None = Field(default=None, min_length=2, max_length=220)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=220)
+    source_entity_en: str | None = Field(default=None, min_length=2, max_length=220)
+    source_entity_ar: str | None = Field(default=None, min_length=2, max_length=220)
+    source_type: Literal["MINISTRY", "DONOR", "ENDOWMENT", "NGO", "MUNICIPALITY"] | None = None
+    fiscal_year: str | None = Field(default=None, min_length=4, max_length=20)
+    restricted_fund_flag: bool | None = None
+    allocated_amount: Decimal | None = Field(default=None, gt=Decimal("0.00"))
+    status: Literal["DRAFT", "APPROVED", "CLOSED", "CANCELLED"] | None = None
+    notes: str | None = None
+
+
+class AppropriationGrantPostGlPayload(BaseModel):
+    disbursement_amount: Decimal | None = Field(default=None, gt=Decimal("0.00"))
+    debit_account_code: Literal["1101", "1102"] = "1102"
+    credit_account_code: Literal["4115", "3115", "4125"] | None = None
+    entry_date: date | None = None
+    notes: str | None = None
+
+
+async def _ensure_grant_gl_accounts(db: AsyncSession) -> None:
+    """Ensures 4115 (Government Appropriations), 3115 (Endowment/Restricted Funds), and 4125 exist."""
+    needed = (
+        (ACCOUNT_GOVT_APPROPRIATIONS, "Government Appropriations / Grants", "المخصصات والمنح الحكومية", "REVENUE", "4000"),
+        (ACCOUNT_ENDOWMENT_RESTRICTED_FUNDS, "Endowment & Restricted Fund Balances", "الأوقاف وأرصدة الصناديق المقيدة", "EQUITY", "3000"),
+        ("4125", "Donor Sponsored Tuition", "رسوم دراسية ممولة من المانحين", "REVENUE", "4000"),
+    )
+    for code, name_en, name_ar, acc_type, parent_code in needed:
+        parent_id = (
+            await db.execute(text("SELECT id FROM gl_accounts WHERE code = :pc LIMIT 1"), {"pc": parent_code})
+        ).scalar_one_or_none()
+        await db.execute(
+            text(
+                """
+                INSERT INTO gl_accounts (code, name_en, name_ar, account_type, parent_id, allow_posting, is_control_account)
+                VALUES (:code, :en, :ar, :atype, :pid, TRUE, FALSE)
+                ON CONFLICT (code) DO NOTHING
+                """
+            ),
+            {"code": code, "en": name_en, "ar": name_ar, "atype": acc_type, "pid": parent_id},
+        )
+
+
+def _serialize_grant_row(r: Any) -> dict[str, Any]:
+    item = dict(r)
+    for k in ("allocated_amount", "disbursed_amount", "remaining_balance", "fx_rate_used"):
+        if item.get(k) is not None:
+            item[k] = float(item[k])
+    for k in ("created_at", "updated_at"):
+        if item.get(k) is not None and hasattr(item[k], "isoformat"):
+            item[k] = item[k].isoformat()
+    return item
+
+
+@finance_router.get("/appropriations-grants")
+async def list_appropriations_and_grants(
+    fiscal_year: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    restricted_fund_flag: bool | None = Query(default=None),
+    campus_id: UUID | None = Query(default=None),
+    _user: AuthenticatedUser = Depends(require_permission("finance.grants.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if fiscal_year and fiscal_year.strip():
+        conds.append("fiscal_year = :fy")
+        params["fy"] = fiscal_year.strip()
+    if status_filter and status_filter.strip():
+        conds.append("status = :st")
+        params["st"] = status_filter.strip().upper()
+    if restricted_fund_flag is not None:
+        conds.append("restricted_fund_flag = :rf")
+        params["rf"] = restricted_fund_flag
+    if campus_id is not None:
+        conds.append("campus_id = :cid")
+        params["cid"] = campus_id
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT id::text AS id, campus_id::text AS campus_id, grant_code,
+                       title_en, title_ar, source_entity_en, source_entity_ar,
+                       source_type, fiscal_year, restricted_fund_flag,
+                       currency_code, fx_rate_used, allocated_amount,
+                       disbursed_amount, remaining_balance, status,
+                       gl_credit_account_code, journal_entry_id::text AS journal_entry_id,
+                       notes, created_by::text AS created_by, created_at, updated_at
+                FROM government_appropriations_and_grants
+                WHERE {' AND '.join(conds)}
+                ORDER BY created_at DESC
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [_serialize_grant_row(r) for r in rows]
+
+
+@finance_router.post("/appropriations-grants", status_code=status.HTTP_201_CREATED)
+async def create_appropriation_or_grant(
+    payload: AppropriationGrantCreatePayload,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.grants.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    alloc = quantize_money(payload.allocated_amount)
+    tx_cur = payload.currency_code.upper()
+    base_cur = (tenant.currency_code or "USD").upper()
+    fx = await resolve_locked_fx_rate(db, base_currency=base_cur, quote_currency=tx_cur, as_of_date=date.today())
+    campus_id = payload.campus_id or (
+        await db.execute(text("SELECT id FROM campuses ORDER BY created_at ASC LIMIT 1"))
+    ).scalar_one_or_none()
+    credit_code = (
+        payload.gl_credit_account_code.strip()
+        if payload.gl_credit_account_code
+        else (ACCOUNT_ENDOWMENT_RESTRICTED_FUNDS if payload.restricted_fund_flag else ACCOUNT_GOVT_APPROPRIATIONS)
+    )
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO government_appropriations_and_grants (
+                    campus_id, grant_code, title_en, title_ar,
+                    source_entity_en, source_entity_ar, source_type,
+                    fiscal_year, restricted_fund_flag, currency_code, fx_rate_used,
+                    allocated_amount, disbursed_amount, remaining_balance,
+                    status, gl_credit_account_code, notes, created_by
+                )
+                VALUES (
+                    :cid, :code, :ten, :tar,
+                    :sen, :sar, :stype,
+                    :fy, :rf, :cur, :fx,
+                    :alloc, 0.00, :alloc,
+                    'APPROVED', :glc, :notes, CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, campus_id::text AS campus_id, grant_code,
+                          title_en, title_ar, source_entity_en, source_entity_ar,
+                          source_type, fiscal_year, restricted_fund_flag,
+                          currency_code, fx_rate_used, allocated_amount,
+                          disbursed_amount, remaining_balance, status,
+                          gl_credit_account_code, journal_entry_id::text AS journal_entry_id,
+                          notes, created_by::text AS created_by, created_at, updated_at
+                """
+            ),
+            {
+                "cid": campus_id,
+                "code": payload.grant_code.strip().upper(),
+                "ten": payload.title_en.strip(),
+                "tar": payload.title_ar.strip(),
+                "sen": payload.source_entity_en.strip(),
+                "sar": payload.source_entity_ar.strip(),
+                "stype": payload.source_type,
+                "fy": payload.fiscal_year.strip(),
+                "rf": payload.restricted_fund_flag,
+                "cur": tx_cur,
+                "fx": fx,
+                "alloc": alloc,
+                "glc": credit_code,
+                "notes": payload.notes,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return _serialize_grant_row(row)
+
+
+@finance_router.patch("/appropriations-grants/{grant_id}")
+async def update_appropriation_or_grant(
+    grant_id: UUID,
+    payload: AppropriationGrantPatchPayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.grants.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text(
+                "SELECT id, allocated_amount, disbursed_amount, status FROM government_appropriations_and_grants WHERE id = :id FOR UPDATE"
+            ),
+            {"id": grant_id},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Appropriation / grant record not found.")
+
+    data = payload.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields supplied.")
+
+    sets: list[str] = ["updated_at = NOW()"]
+    params: dict[str, Any] = {"id": grant_id}
+
+    if "allocated_amount" in data and data["allocated_amount"] is not None:
+        new_alloc = quantize_money(data["allocated_amount"])
+        disb = quantize_money(existing["disbursed_amount"])
+        if new_alloc < disb:
+            raise HTTPException(
+                status_code=422,
+                detail=f"allocated_amount ({new_alloc}) cannot be less than already disbursed_amount ({disb}).",
+            )
+        sets.append("allocated_amount = :alloc")
+        sets.append("remaining_balance = :rem")
+        params["alloc"] = new_alloc
+        params["rem"] = quantize_money(new_alloc - disb)
+        del data["allocated_amount"]
+
+    for key, val in data.items():
+        if isinstance(val, str):
+            val = val.strip()
+        sets.append(f"{key} = :{key}")
+        params[key] = val
+
+    row = (
+        await db.execute(
+            text(
+                f"""
+                UPDATE government_appropriations_and_grants
+                SET {', '.join(sets)}
+                WHERE id = :id
+                RETURNING id::text AS id, campus_id::text AS campus_id, grant_code,
+                          title_en, title_ar, source_entity_en, source_entity_ar,
+                          source_type, fiscal_year, restricted_fund_flag,
+                          currency_code, fx_rate_used, allocated_amount,
+                          disbursed_amount, remaining_balance, status,
+                          gl_credit_account_code, journal_entry_id::text AS journal_entry_id,
+                          notes, created_by::text AS created_by, created_at, updated_at
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+    await db.commit()
+    return _serialize_grant_row(row)
+
+
+@finance_router.delete("/appropriations-grants/{grant_id}")
+async def delete_appropriation_or_grant(
+    grant_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("finance.grants.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    row = (
+        await db.execute(
+            text(
+                "SELECT id::text AS id, journal_entry_id::text AS je_id, disbursed_amount "
+                "FROM government_appropriations_and_grants WHERE id = :id FOR UPDATE"
+            ),
+            {"id": grant_id},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Appropriation / grant record not found.")
+    if row["je_id"] or quantize_money(row["disbursed_amount"]) > Decimal("0.00"):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete an appropriation/grant that has already been disbursed/posted to GL.",
+        )
+    await db.execute(text("DELETE FROM government_appropriations_and_grants WHERE id = :id"), {"id": grant_id})
+    await db.commit()
+    return {"status": "deleted", "grant_id": str(grant_id)}
+
+
+@finance_router.post("/appropriations-grants/{grant_id}/post-gl")
+async def post_appropriation_grant_to_gl(
+    grant_id: UUID,
+    payload: AppropriationGrantPostGlPayload = AppropriationGrantPostGlPayload(),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.grants.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Posts an appropriation/grant disbursement to GL: DR Cash/Bank (1102/1101) / CR 4115 or 3115."""
+    grant = (
+        await db.execute(
+            text(
+                """
+                SELECT id, campus_id, grant_code, title_en, restricted_fund_flag,
+                       currency_code, fx_rate_used, allocated_amount, disbursed_amount,
+                       remaining_balance, status, gl_credit_account_code, journal_entry_id
+                FROM government_appropriations_and_grants
+                WHERE id = :id
+                FOR UPDATE
+                """
+            ),
+            {"id": grant_id},
+        )
+    ).mappings().first()
+    if not grant:
+        raise HTTPException(status_code=404, detail="Appropriation / grant record not found.")
+    if grant["status"] in ("CLOSED", "CANCELLED"):
+        raise HTTPException(status_code=409, detail=f"Cannot post disbursement for {grant['status']} grant.")
+
+    remaining = quantize_money(grant["remaining_balance"])
+    disb_amt = quantize_money(payload.disbursement_amount) if payload.disbursement_amount is not None else remaining
+    if disb_amt <= Decimal("0.00"):
+        raise HTTPException(status_code=422, detail="No remaining balance left to disburse on this grant.")
+    if disb_amt > remaining:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Disbursement amount ({disb_amt}) exceeds remaining grant balance ({remaining}).",
+        )
+
+    await _ensure_grant_gl_accounts(db)
+    credit_acc = (
+        payload.credit_account_code
+        or str(grant["gl_credit_account_code"] or "").strip()
+        or (ACCOUNT_ENDOWMENT_RESTRICTED_FUNDS if grant["restricted_fund_flag"] else ACCOUNT_GOVT_APPROPRIATIONS)
+    )
+    debit_acc = payload.debit_account_code or ACCOUNT_BANK_CURRENT
+    campus_id = grant["campus_id"] or (
+        await db.execute(text("SELECT id FROM campuses ORDER BY created_at ASC LIMIT 1"))
+    ).scalar_one()
+
+    entry_dt = payload.entry_date or date.today()
+    tx_cur = str(grant["currency_code"] or tenant.currency_code or "USD").upper()
+    base_cur = (tenant.currency_code or "USD").upper()
+    fx_used = quantize_fx(grant["fx_rate_used"])
+
+    je = await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=entry_dt,
+        reference_type="GRANT",
+        reference_id=grant["id"],
+        description=f"Grant/Appropriation {grant['grant_code']} ({grant['title_en']})",
+        lines=[
+            JournalLineInput(account_code=debit_acc, debit=disb_amt),
+            JournalLineInput(account_code=credit_acc, credit=disb_amt),
+        ],
+        created_by=UUID(current_user.user_id),
+        entry_prefix="GRT-JE",
+        currency_code=tx_cur,
+        fx_rate_used=fx_used,
+        base_currency=base_cur,
+        idempotency_key=f"grant-post:{grant['id']}:{quantize_money(grant['disbursed_amount'])}:{disb_amt}",
+    )
+
+    new_disbursed = quantize_money(quantize_money(grant["disbursed_amount"]) + disb_amt)
+    new_remaining = quantize_money(quantize_money(grant["allocated_amount"]) - new_disbursed)
+    new_status = "DISBURSED" if new_remaining == Decimal("0.00") else "PARTIAL"
+
+    updated = (
+        await db.execute(
+            text(
+                """
+                UPDATE government_appropriations_and_grants
+                SET disbursed_amount = :disb,
+                    remaining_balance = :rem,
+                    status = :st,
+                    gl_credit_account_code = :glc,
+                    journal_entry_id = CAST(:je_id AS uuid),
+                    updated_at = NOW()
+                WHERE id = :id
+                RETURNING id::text AS id, campus_id::text AS campus_id, grant_code,
+                          title_en, title_ar, source_entity_en, source_entity_ar,
+                          source_type, fiscal_year, restricted_fund_flag,
+                          currency_code, fx_rate_used, allocated_amount,
+                          disbursed_amount, remaining_balance, status,
+                          gl_credit_account_code, journal_entry_id::text AS journal_entry_id,
+                          notes, created_by::text AS created_by, created_at, updated_at
+                """
+            ),
+            {
+                "disb": new_disbursed,
+                "rem": new_remaining,
+                "st": new_status,
+                "glc": credit_acc,
+                "je_id": je["journal_entry_id"],
+                "id": grant["id"],
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return {
+        **_serialize_grant_row(updated),
+        "journal_entry": je,
+    }

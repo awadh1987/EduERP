@@ -69,7 +69,7 @@ TASK_DECISIONS: tuple[str, ...] = (
     "EXPIRED",
 )
 
-SECTOR_SCOPES: tuple[str, ...] = ("ALL", "PRIVATE", "PUBLIC")
+SECTOR_SCOPES: tuple[str, ...] = ("ALL", "PRIVATE", "PUBLIC", "NON_PROFIT")
 
 MAX_APPROVAL_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
 
@@ -273,7 +273,7 @@ def validate_sector_scope(sector_scope: str) -> str:
         raise ApprovalEngineError(
             422,
             "INVALID_SECTOR_SCOPE",
-            f"Unsupported sector_scope '{cleaned}'. Allowed: ALL, PRIVATE, PUBLIC.",
+            f"Unsupported sector_scope '{cleaned}'. Allowed: ALL, PRIVATE, PUBLIC, NON_PROFIT.",
         )
     return cleaned
 

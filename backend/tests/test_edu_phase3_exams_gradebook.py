@@ -378,6 +378,7 @@ class TestEduPhase3ExamsAiProctoringGradebookIntegration(unittest.TestCase):
                 {
                     "0025_edu_phase3_exams_ai_proctoring_gradebook",
                     "0026_edu_phase4_library_and_textbooks_inventory",
+                    "0027_sector_institution_workspace_settings",
                 },
             )
             trig_count = int(

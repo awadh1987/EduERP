@@ -38,6 +38,7 @@ from app.modules.finance.gl_service import (
     JournalLineInput,
     LEDGER_STATUS_SQL,
     compute_base_currency_amount,
+    enforce_budget_encumbrance,
     post_journal_entry,
     quantize_fx,
     quantize_money,
@@ -1188,6 +1189,22 @@ async def create_petty_cash_voucher(
             JournalLineInput(account_code=src_gl, credit=amt),
         ]
 
+    budget_warning = None
+    if payload.voucher_type == "EXPENSE" and payload.expense_gl_code:
+        base_amt = compute_base_currency_amount(
+            amt, currency_code=tx_cur, fx_rate_used=fx, base_currency=base_currency
+        )
+        budget_warning = await enforce_budget_encumbrance(
+            db,
+            institution_type=tenant.institution_type,
+            institution_sector=tenant.institution_sector,
+            campus_id=fund["campus_id"],
+            gl_code=payload.expense_gl_code.strip(),
+            amount_base=base_amt,
+            entry_date=v_dt,
+            reference_label=f"Petty Cash Voucher {payload.description.strip()[:40]}",
+        )
+
     v_no = f"PCV-{v_dt.strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
     v_id = (
         await db.execute(
@@ -1255,6 +1272,7 @@ async def create_petty_cash_voucher(
         "amount": float(amt),
         "new_fund_balance": float(new_bal),
         "journal_entry": je,
+        "budget_warning": budget_warning,
     }
 
 

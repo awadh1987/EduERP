@@ -13,6 +13,7 @@ import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMoti
 import TenantBillingInfraHub, {
   NextTenantBillingStatusBanner,
 } from "@/components/dashboard/TenantBillingInfraHub";
+import InstitutionPolicySettingsPanel from "@/components/dashboard/InstitutionPolicySettingsPanel";
 import FinanceTuitionHub from "@/components/dashboard/FinanceTuitionHub";
 import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedgerHub";
 import FinanceTreasuryClosingHub from "@/components/dashboard/FinanceTreasuryClosingHub";
@@ -82,6 +83,7 @@ type ModuleId =
   | "health_counseling"
   | "canteen_wallet"
   | "campus_life_hub"
+  | "institution_policy"
   | "billing_infra"
   | "branding"
   | "cms"
@@ -124,6 +126,7 @@ const MODULE_NAV: Array<{
   { id: "health_counseling", group: "finance_ops", label_en: "Clinic & Counseling", label_ar: "العيادة والإرشاد" },
   { id: "canteen_wallet", group: "finance_ops", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف" },
   { id: "campus_life_hub", group: "finance_ops", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
+  { id: "institution_policy", group: "platform", label_en: "Institution, Sector & Modules", label_ar: "إعدادات المنشأة والقطاع والوحدات" },
   { id: "billing_infra", group: "platform", label_en: "Billing & Infrastructure", label_ar: "الفوترة والبنية التحتية" },
   { id: "branding", group: "platform", label_en: "Branding & Colors", label_ar: "الهوية والألوان" },
   { id: "cms", group: "platform", label_en: "Website CMS & Motion Studio", label_ar: "إدارة الموقع" },
@@ -1568,6 +1571,11 @@ export default function SchoolAdminDashboard({
               {/* Global Platform Template Packs — One-Click Apply inside Tenant Settings */}
               <TenantTemplatePacksCard />
             </div>
+          )}
+
+          {/* 24. Institution, Sector & Workspace Module Policy Control Panel (Phase S1) */}
+          {activeModule === "institution_policy" && (
+            <InstitutionPolicySettingsPanel />
           )}
 
           {/* 24. Website CMS & Landing Motion Studio */}

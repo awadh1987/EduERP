@@ -5,9 +5,20 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
   INSTITUTION_TYPE_CATALOG,
+  POLICY_LABELS,
+  SECTOR_CATALOG,
+  WORKSPACE_MODULE_CATALOG,
   getInstitutionTerms,
   normalizeInstitutionType,
+  normalizeSectorType,
+  type AccountingMode,
+  type BudgetEnforcementMode,
+  type CanonicalInstitutionType,
+  type CanonicalSectorType,
+  type EquityModuleMode,
   type InstitutionTypeCode,
+  type PortalMode,
+  type TuitionBillingMode,
 } from "@/lib/institutionTerms";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
 import {
@@ -40,7 +51,17 @@ export interface SchoolTenantSummary {
   name_en: string;
   name_ar: string;
   institution_type: InstitutionTypeCode | string;
-  institution_sector: "PRIVATE" | "PUBLIC";
+  institution_sector: CanonicalSectorType;
+  sector_type?: CanonicalSectorType;
+  enabled_modules?: Record<string, boolean>;
+  workspace_policy_json?: Record<string, unknown>;
+  policy?: {
+    accounting_mode?: AccountingMode;
+    equity_module_mode?: EquityModuleMode;
+    budget_enforcement?: BudgetEnforcementMode;
+    tuition_billing_mode?: TuitionBillingMode;
+    portal_mode?: PortalMode;
+  };
   db_host: string;
   db_name: string;
   status: "PROVISIONING" | "ACTIVE" | "SUSPENDED" | "ARCHIVED";
@@ -96,6 +117,23 @@ export default function SuperAdminDashboard({
   const [schools, setSchools] = useState<SchoolTenantSummary[]>(initialSchools);
   const [tenantSearch, setTenantSearch] = useState("");
   const [tenantStatusFilter, setTenantStatusFilter] = useState("");
+  const [tenantTypeFilter, setTenantTypeFilter] = useState<"" | CanonicalInstitutionType>("");
+  const [tenantSectorFilter, setTenantSectorFilter] = useState<"" | CanonicalSectorType>("");
+  const [policyDrawerTenant, setPolicyDrawerTenant] = useState<SchoolTenantSummary | null>(null);
+  const [policyDrawerLoading, setPolicyDrawerLoading] = useState(false);
+  const [policyDrawerBusy, setPolicyDrawerBusy] = useState(false);
+  const [policyDrawerErr, setPolicyDrawerErr] = useState<string | null>(null);
+  const [policyDrawerForm, setPolicyDrawerForm] = useState<{
+    institution_type: CanonicalInstitutionType;
+    institution_sector: CanonicalSectorType;
+    accounting_mode: AccountingMode;
+    equity_module_mode: EquityModuleMode;
+    budget_enforcement: BudgetEnforcementMode;
+    tuition_billing_mode: TuitionBillingMode;
+    portal_mode: PortalMode;
+    allow_late_fees: boolean;
+    enabled_modules: Record<string, boolean>;
+  } | null>(null);
   const [showProvisionModal, setShowProvisionModal] = useState(false);
   const [useExternalDb, setUseExternalDb] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -225,6 +263,8 @@ export default function SuperAdminDashboard({
     const q = tenantSearch.trim().toLowerCase();
     return schools.filter((s) => {
       if (tenantStatusFilter && s.status !== tenantStatusFilter) return false;
+      if (tenantTypeFilter && normalizeInstitutionType(s.institution_type) !== tenantTypeFilter) return false;
+      if (tenantSectorFilter && normalizeSectorType(s.institution_sector) !== tenantSectorFilter) return false;
       if (!q) return true;
       return (
         s.slug.toLowerCase().includes(q) ||
@@ -234,7 +274,94 @@ export default function SuperAdminDashboard({
         s.db_name.toLowerCase().includes(q)
       );
     });
-  }, [schools, tenantSearch, tenantStatusFilter]);
+  }, [schools, tenantSearch, tenantStatusFilter, tenantTypeFilter, tenantSectorFilter]);
+
+  async function openPolicyDrawer(school: SchoolTenantSummary) {
+    setPolicyDrawerTenant(school);
+    setPolicyDrawerErr(null);
+    setPolicyDrawerLoading(true);
+    try {
+      const res = await clientApiFetch<{
+        institution_type: string;
+        institution_sector: string;
+        canonical_policy: {
+          accounting_mode: AccountingMode;
+          equity_module_mode: EquityModuleMode;
+          budget_enforcement: BudgetEnforcementMode;
+          tuition_billing_mode: TuitionBillingMode;
+          portal_mode: PortalMode;
+          allow_commercial_late_fees: boolean;
+        };
+        workspace_policy_json: Record<string, unknown>;
+        enabled_modules: Record<string, boolean>;
+      }>(`/api/v1/super-admin/tenants/${encodeURIComponent(school.slug)}/policy`, { locale });
+      const wp = res.workspace_policy_json || {};
+      const cp = res.canonical_policy;
+      setPolicyDrawerForm({
+        institution_type: normalizeInstitutionType(res.institution_type),
+        institution_sector: normalizeSectorType(res.institution_sector),
+        accounting_mode: (wp.accounting_mode as AccountingMode) || cp.accounting_mode,
+        equity_module_mode: (wp.equity_module_mode as EquityModuleMode) || cp.equity_module_mode,
+        budget_enforcement: (wp.budget_enforcement as BudgetEnforcementMode) || cp.budget_enforcement,
+        tuition_billing_mode: (wp.tuition_billing_mode as TuitionBillingMode) || cp.tuition_billing_mode,
+        portal_mode: (wp.portal_mode as PortalMode) || cp.portal_mode,
+        allow_late_fees:
+          wp.allow_late_fees !== undefined
+            ? Boolean(wp.allow_late_fees)
+            : Boolean(cp.allow_commercial_late_fees),
+        enabled_modules: { ...(res.enabled_modules || {}) },
+      });
+    } catch (err: unknown) {
+      setPolicyDrawerErr(err instanceof Error ? err.message : "Failed to load tenant policy.");
+    } finally {
+      setPolicyDrawerLoading(false);
+    }
+  }
+
+  async function handleSavePolicyOverride(resetToCanonical = false) {
+    if (!policyDrawerTenant || !policyDrawerForm) return;
+    setPolicyDrawerBusy(true);
+    setPolicyDrawerErr(null);
+    try {
+      await clientApiFetch(
+        `/api/v1/super-admin/tenants/${encodeURIComponent(policyDrawerTenant.slug)}/policy`,
+        {
+          method: "PATCH",
+          locale,
+          body: JSON.stringify(
+            resetToCanonical
+              ? {
+                  institution_type: policyDrawerForm.institution_type,
+                  institution_sector: policyDrawerForm.institution_sector,
+                  reset_to_canonical: true,
+                }
+              : {
+                  institution_type: policyDrawerForm.institution_type,
+                  institution_sector: policyDrawerForm.institution_sector,
+                  accounting_mode: policyDrawerForm.accounting_mode,
+                  equity_module_mode: policyDrawerForm.equity_module_mode,
+                  budget_enforcement: policyDrawerForm.budget_enforcement,
+                  tuition_billing_mode: policyDrawerForm.tuition_billing_mode,
+                  portal_mode: policyDrawerForm.portal_mode,
+                  allow_late_fees: policyDrawerForm.allow_late_fees,
+                  enabled_modules: policyDrawerForm.enabled_modules,
+                },
+          ),
+        },
+      );
+      await refreshTenants();
+      setOpsBanner(
+        isAr
+          ? `تم تحديث سياسة ووحدات المنشأة (${policyDrawerTenant.slug}) ومزامنة الكاش بنجاح.`
+          : `Updated workspace policy & modules for "${policyDrawerTenant.slug}".`,
+      );
+      setPolicyDrawerTenant(null);
+    } catch (err: unknown) {
+      setPolicyDrawerErr(err instanceof Error ? err.message : "Failed to save policy override.");
+    } finally {
+      setPolicyDrawerBusy(false);
+    }
+  }
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -919,7 +1046,7 @@ export default function SuperAdminDashboard({
 
         {activeSection === "fleet" && (
           <>
-            <div className="grid gap-4 sm:grid-cols-4">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900">
                 <div className="text-xs font-medium text-slate-500">{isAr ? "إجمالي المؤسسات" : "Total Institutions"}</div>
                 <div className="mt-1 text-3xl font-bold tabular-nums">{schools.length}</div>
@@ -931,16 +1058,86 @@ export default function SuperAdminDashboard({
                 </div>
               </div>
               <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                <div className="text-xs font-medium text-slate-500">{isAr ? "المدارس الحكومية" : "Public / Gov Schools"}</div>
+                <div className="text-xs font-medium text-slate-500">{isAr ? "القطاع الحكومي" : "Public / Gov"}</div>
                 <div className="mt-1 text-3xl font-bold text-teal-700 tabular-nums">
                   {schools.filter((s) => s.institution_sector === "PUBLIC").length}
                 </div>
               </div>
               <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                <div className="text-xs font-medium text-slate-500">{isAr ? "قواعد بيانات خارجية" : "External DB Hosts"}</div>
+                <div className="text-xs font-medium text-slate-500">{isAr ? "أهلي / وقفي / خيري" : "Non-Profit"}</div>
                 <div className="mt-1 text-3xl font-bold text-amber-700 tabular-nums">
+                  {schools.filter((s) => s.institution_sector === "NON_PROFIT").length}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                <div className="text-xs font-medium text-slate-500">{isAr ? "قواعد بيانات خارجية" : "External DB Hosts"}</div>
+                <div className="mt-1 text-3xl font-bold text-indigo-700 tabular-nums">
                   {schools.filter((s) => s.db_host !== "pgbouncer" && s.db_host !== "postgres" && s.db_host !== "127.0.0.1").length}
                 </div>
+              </div>
+            </div>
+
+            {/* Institution Type & Sector Type Filter Chips */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-xs dark:border-white/10 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-500">{isAr ? "القطاع:" : "Sector:"}</span>
+                <button
+                  type="button"
+                  onClick={() => setTenantSectorFilter("")}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                    tenantSectorFilter === ""
+                      ? "bg-slate-900 text-white dark:bg-indigo-600"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                  }`}
+                >
+                  {isAr ? "الكل" : "All"}
+                </button>
+                {SECTOR_CATALOG.map((sec) => (
+                  <button
+                    key={sec.code}
+                    type="button"
+                    onClick={() => setTenantSectorFilter(tenantSectorFilter === sec.code ? "" : sec.code)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                      tenantSectorFilter === sec.code
+                        ? sec.code === "PUBLIC"
+                          ? "bg-teal-600 text-white"
+                          : sec.code === "NON_PROFIT"
+                            ? "bg-amber-600 text-white"
+                            : "bg-indigo-600 text-white"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
+                  >
+                    {isAr ? sec.short_ar : sec.short_en}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-500">{isAr ? "نوع المنشأة:" : "Institution:"}</span>
+                <button
+                  type="button"
+                  onClick={() => setTenantTypeFilter("")}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                    tenantTypeFilter === ""
+                      ? "bg-slate-900 text-white dark:bg-indigo-600"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                  }`}
+                >
+                  {isAr ? "الكل" : "All"}
+                </button>
+                {INSTITUTION_TYPE_CATALOG.map((it) => (
+                  <button
+                    key={it.code}
+                    type="button"
+                    onClick={() => setTenantTypeFilter(tenantTypeFilter === it.code ? "" : it.code)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                      tenantTypeFilter === it.code
+                        ? "bg-indigo-600 text-white"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
+                  >
+                    {isAr ? it.label_ar : it.label_en}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -1081,12 +1278,23 @@ export default function SuperAdminDashboard({
                           </div>
                         </td>
                         <td className="px-5 py-3.5 text-xs">
-                          <span className="font-semibold">{school.institution_sector}</span>
-                          <span className="mx-1.5 text-slate-400">·</span>
-                          <span className="text-slate-600 dark:text-slate-300">
-                            {getInstitutionTerms(school.institution_type, locale).entityTypeLabel}
-                          </span>
-                          <div className="mt-0.5 text-[11px] text-slate-400">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                school.institution_sector === "PUBLIC"
+                                  ? "bg-teal-100 text-teal-800"
+                                  : school.institution_sector === "NON_PROFIT"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-indigo-100 text-indigo-800"
+                              }`}
+                            >
+                              {school.institution_sector}
+                            </span>
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                              {getInstitutionTerms(school.institution_type, locale).entityTypeLabel}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-[11px] text-slate-400">
                             {school.storage_quota_mb} MB · {school.currency_code || "USD"}
                           </div>
                         </td>
@@ -1112,6 +1320,13 @@ export default function SuperAdminDashboard({
                         </td>
                         <td className="px-5 py-3.5">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void openPolicyDrawer(school)}
+                              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                            >
+                              {isAr ? "السياسة والوحدات" : "Policy & Modules"}
+                            </button>
                             <button
                               type="button"
                               onClick={() => openEditTenant(school)}
@@ -1181,6 +1396,7 @@ export default function SuperAdminDashboard({
           <select value={form.institution_sector} onChange={(e) => setForm({ ...form, institution_sector: e.target.value })} className="rounded-lg border px-3 py-2">
             <option value="PRIVATE">PRIVATE</option>
             <option value="PUBLIC">PUBLIC</option>
+            <option value="NON_PROFIT">NON_PROFIT</option>
           </select>
           <select value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2">
             {INSTITUTION_TYPE_CATALOG.map((it) => (
@@ -1247,6 +1463,7 @@ export default function SuperAdminDashboard({
             <select value={editTenantForm.institution_sector} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_sector: e.target.value })} className="w-full rounded-lg border px-3 py-2">
               <option value="PRIVATE">PRIVATE</option>
               <option value="PUBLIC">PUBLIC</option>
+              <option value="NON_PROFIT">NON_PROFIT</option>
             </select>
           </label>
           <label className="space-y-1">
@@ -1271,6 +1488,203 @@ export default function SuperAdminDashboard({
       </CrudModal>
 
       {/* Archive Tenant Confirm Modal */}
+      {/* Tenant Policy Inspector & Module Override Drawer */}
+      {policyDrawerTenant && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs">
+          <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-white/10">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {isAr
+                    ? `فاحص سياسة المنشأة والوحدات (${policyDrawerTenant.slug})`
+                    : `Tenant Policy & Module Inspector (${policyDrawerTenant.slug})`}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {isAr ? policyDrawerTenant.name_ar : policyDrawerTenant.name_en}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPolicyDrawerTenant(null)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold hover:bg-slate-100 dark:border-white/10 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-6 text-xs">
+              {policyDrawerErr && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-800">
+                  {policyDrawerErr}
+                </div>
+              )}
+              {policyDrawerLoading || !policyDrawerForm ? (
+                <div className="py-10 text-center text-slate-500">
+                  {isAr ? "جاري تحميل السياسة والوحدات..." : "Loading tenant policy & modules..."}
+                </div>
+              ) : (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-600">{isAr ? "نوع المنشأة" : "Institution Type"}</span>
+                      <select
+                        value={policyDrawerForm.institution_type}
+                        onChange={(e) =>
+                          setPolicyDrawerForm({
+                            ...policyDrawerForm,
+                            institution_type: e.target.value as CanonicalInstitutionType,
+                          })
+                        }
+                        className="w-full rounded-lg border px-2.5 py-2 dark:border-white/15 dark:bg-slate-950"
+                      >
+                        {INSTITUTION_TYPE_CATALOG.map((it) => (
+                          <option key={it.code} value={it.code}>
+                            {isAr ? it.label_ar : it.label_en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-600">{isAr ? "القطاع" : "Sector Type"}</span>
+                      <select
+                        value={policyDrawerForm.institution_sector}
+                        onChange={(e) =>
+                          setPolicyDrawerForm({
+                            ...policyDrawerForm,
+                            institution_sector: e.target.value as CanonicalSectorType,
+                          })
+                        }
+                        className="w-full rounded-lg border px-2.5 py-2 dark:border-white/15 dark:bg-slate-950"
+                      >
+                        {SECTOR_CATALOG.map((sec) => (
+                          <option key={sec.code} value={sec.code}>
+                            {isAr ? sec.label_ar : sec.label_en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-600">{isAr ? "المعيار المحاسبي" : "Accounting Mode"}</span>
+                      <select
+                        value={policyDrawerForm.accounting_mode}
+                        onChange={(e) =>
+                          setPolicyDrawerForm({
+                            ...policyDrawerForm,
+                            accounting_mode: e.target.value as AccountingMode,
+                          })
+                        }
+                        className="w-full rounded-lg border px-2.5 py-2 dark:border-white/15 dark:bg-slate-950"
+                      >
+                        {(Object.keys(POLICY_LABELS.accounting_mode) as AccountingMode[]).map((k) => (
+                          <option key={k} value={k}>
+                            {isAr ? POLICY_LABELS.accounting_mode[k].ar : POLICY_LABELS.accounting_mode[k].en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-600">{isAr ? "إنفاذ الميزانية" : "Budget Enforcement"}</span>
+                      <select
+                        value={policyDrawerForm.budget_enforcement}
+                        onChange={(e) =>
+                          setPolicyDrawerForm({
+                            ...policyDrawerForm,
+                            budget_enforcement: e.target.value as BudgetEnforcementMode,
+                          })
+                        }
+                        className="w-full rounded-lg border px-2.5 py-2 dark:border-white/15 dark:bg-slate-950"
+                      >
+                        {(Object.keys(POLICY_LABELS.budget_enforcement) as BudgetEnforcementMode[]).map((k) => (
+                          <option key={k} value={k}>
+                            {isAr ? POLICY_LABELS.budget_enforcement[k].ar : POLICY_LABELS.budget_enforcement[k].en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="font-extrabold text-slate-800 dark:text-slate-100">
+                      {isAr ? "تخصيص الوحدات المفعّلة (Super Admin Override)" : "Enabled Modules Override"}
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {WORKSPACE_MODULE_CATALOG.map((mod) => {
+                        const isOn = Boolean(policyDrawerForm.enabled_modules[mod.key]);
+                        return (
+                          <button
+                            key={mod.key}
+                            type="button"
+                            onClick={() =>
+                              setPolicyDrawerForm({
+                                ...policyDrawerForm,
+                                enabled_modules: {
+                                  ...policyDrawerForm.enabled_modules,
+                                  [mod.key]: !isOn,
+                                },
+                              })
+                            }
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-start transition ${
+                              isOn
+                                ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-emerald-500/10"
+                                : "border-slate-200 bg-white dark:border-white/10 dark:bg-slate-950"
+                            }`}
+                          >
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              {isAr ? mod.label_ar : mod.label_en}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                isOn ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-600"
+                              }`}
+                            >
+                              {isOn ? "ON" : "OFF"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-6 py-4 dark:border-white/10">
+              <button
+                type="button"
+                disabled={policyDrawerBusy || policyDrawerLoading}
+                onClick={() => void handleSavePolicyOverride(true)}
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+              >
+                {isAr ? "استعادة الإعداد القياسي" : "Reset to Canonical Preset"}
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPolicyDrawerTenant(null)}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100"
+                >
+                  {isAr ? "إلغاء" : "Cancel"}
+                </button>
+                <button
+                  type="button"
+                  disabled={policyDrawerBusy || policyDrawerLoading}
+                  onClick={() => void handleSavePolicyOverride(false)}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {policyDrawerBusy
+                    ? isAr
+                      ? "جاري الحفظ..."
+                      : "Saving..."
+                    : isAr
+                      ? "حفظ وتطبيق السياسة"
+                      : "Save Policy Override"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ConfirmDeleteModal
         open={Boolean(archivingTenant)}
         isAr={isAr}
