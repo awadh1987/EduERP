@@ -214,6 +214,13 @@ export function PublicSchoolSite({
                 </a>
                 <button
                   type="button"
+                  onClick={() => onNavigate('/register-school')}
+                  className="text-sm font-medium text-indigo-600 transition-colors hover:text-indigo-800 whitespace-nowrap"
+                >
+                  {isAr ? 'سجّل مدرستك' : 'Register School'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => onNavigate('/super-admin')}
                   className="text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 whitespace-nowrap"
                 >
@@ -272,13 +279,13 @@ export function PublicSchoolSite({
             <ActionButton
               variant="primary"
               pill
-              onAction={() => onNavigate(isPlatform ? '/login' : '/apply')}
+              onAction={() => onNavigate(isPlatform ? '/register-school' : '/apply')}
               className="hidden sm:inline-flex px-4 py-2"
             >
               {isPlatform
                 ? isAr
-                  ? 'دخول المنصة'
-                  : 'Sign In'
+                  ? 'سجّل مدرستك الآن'
+                  : 'Register Your School'
                 : isAr
                   ? 'سجل الآن'
                   : 'Apply Now'}
@@ -361,7 +368,7 @@ export function PublicSchoolSite({
                   type="button"
                   onClick={() => {
                     setMobileNavOpen(false);
-                    onNavigate('/apply');
+                    onNavigate(isPlatform ? '/register-school' : '/apply');
                   }}
                   className="flex-1 rounded-lg px-4 py-2.5 text-xs font-semibold text-white"
                   style={{
@@ -372,8 +379,8 @@ export function PublicSchoolSite({
                 >
                   {isPlatform
                     ? isAr
-                      ? 'اطلب عرضاً'
-                      : 'Request Demo'
+                      ? 'سجّل مدرستك'
+                      : 'Register School'
                     : isAr
                       ? 'التقديم الإلكتروني'
                       : 'Apply Now'}
@@ -394,9 +401,9 @@ export function PublicSchoolSite({
         secondaryCta={
           isPlatform
             ? {
-                labelEn: 'Request Demo',
-                labelAr: 'اطلب عرضاً تجريبياً',
-                href: '/apply',
+                labelEn: 'Register Your School',
+                labelAr: 'سجّل مدرستك الآن',
+                href: '/register-school',
               }
             : {
                 labelEn: 'Staff, Parent & Student Portal',
@@ -841,6 +848,13 @@ export function PublicSchoolSite({
                   className="hover:text-slate-900 hover:underline"
                 >
                   {isAr ? 'لوحة إدارة المدرسة والكادر' : 'School Administration Workspace'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/register-school')}
+                  className="text-sm font-medium text-indigo-600 transition-colors hover:text-indigo-800 whitespace-nowrap"
+                >
+                  {isAr ? 'سجّل مدرستك' : 'Register School'}
                 </button>
                 <button
                   type="button"

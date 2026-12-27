@@ -1,5 +1,12 @@
 export type PortalLocale = 'ar' | 'en';
-export type PortalRoute = '/' | '/apply' | '/login' | '/dashboard' | '/portal' | '/super-admin';
+export type PortalRoute =
+  | '/'
+  | '/apply'
+  | '/register-school'
+  | '/login'
+  | '/dashboard'
+  | '/portal'
+  | '/super-admin';
 
 export type AdminDashboardModuleKey =
   | 'admissions'
@@ -24,6 +31,7 @@ export type AdminDashboardModuleKey =
   | 'canteen_wallet'
   | 'campus_life_hub'
   | 'ai_copilot'
+  | 'billing_infra'
   | 'branding'
   | 'cms'
   | 'media'
@@ -111,6 +119,7 @@ export const ADMIN_DASHBOARD_MODULES: Array<{
   { key: 'media', labelEn: 'Media Manager', labelAr: 'مدير الوسائط', endpoint: '/api/v1/cms/media' },
   { key: 'templates', labelEn: 'Message Templates', labelAr: 'قوالب الإشعارات', endpoint: '/api/v1/communications/templates' },
   { key: 'ai_copilot', labelEn: 'AI Copilot & Assistants', labelAr: 'المساعد الذكي والذكاء الاصطناعي', endpoint: '/api/v1/ai/copilot/query' },
+  { key: 'billing_infra', labelEn: 'Billing & Infrastructure', labelAr: 'الفوترة والبنية التحتية', endpoint: '/api/v1/billing/subscription' },
   { key: 'backups', labelEn: 'School Backups', labelAr: 'النسخ الاحتياطي', endpoint: '/api/v1/system/backups' },
 ];
 

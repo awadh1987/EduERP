@@ -21,6 +21,10 @@ import { ActionButton } from './ActionButton';
 import { ParentLmsOversight } from './ParentLmsOversight';
 import { PersistentTopbar } from './PersistentTopbar';
 import { PortalMessagingPanel } from './PortalMessagingPanel';
+import {
+  ParentOnlineCheckoutPanel,
+  TeacherPayslipsAndPayoutPanel,
+} from './PortalPaymentsAndPayoutsPanel';
 import { Staff360ProfilePanel } from './Staff360ProfilePanel';
 import { Student360ProfilePanel } from './Student360ProfilePanel';
 import { StudentExamRunnerAndSyllabus } from './StudentExamRunnerAndSyllabus';
@@ -229,7 +233,7 @@ export function ParentStudentWorkspace({
       amount: numericAmount,
       proofFileName: `${bankRef.trim().toLowerCase()}.jpg`,
     });
-    if (!updated.ok) {
+    if ('error' in updated) {
       setSlipNotice(updated.error);
       return;
     }
@@ -528,12 +532,15 @@ export function ParentStudentWorkspace({
             readOnly={true}
           />
         ) : activeTab === 'teacher_self_360' ? (
-          <Staff360ProfilePanel
-            locale={locale}
-            brand={brand}
-            staff={teacherSelfProfile}
-            readOnly={true}
-          />
+          <div className="space-y-6">
+            <TeacherPayslipsAndPayoutPanel locale={locale} />
+            <Staff360ProfilePanel
+              locale={locale}
+              brand={brand}
+              staff={teacherSelfProfile}
+              readOnly={true}
+            />
+          </div>
         ) : activeTab === 'my_courses' ? (
           <StudentLearningPlayer
             locale={locale}
@@ -799,6 +806,14 @@ export function ParentStudentWorkspace({
             </div>
           </div>
         ) : (
+          <div className="space-y-6">
+          <ParentOnlineCheckoutPanel
+            locale={locale}
+            studentId={child.id}
+            studentNameEn={child.nameEn}
+            studentNameAr={child.nameAr}
+            defaultAmountYer={child.balanceDueYer}
+          />
           <div className="grid gap-6 lg:grid-cols-12">
             {/* Upload Transfer Slip Form */}
             <form
@@ -937,6 +952,7 @@ export function ParentStudentWorkspace({
                 </table>
               </div>
             </div>
+          </div>
           </div>
         )}
 

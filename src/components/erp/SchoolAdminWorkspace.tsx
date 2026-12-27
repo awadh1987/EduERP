@@ -54,6 +54,11 @@ import { RemoteExamsProctorConsole } from './RemoteExamsProctorConsole';
 import { Staff360ProfilePanel } from './Staff360ProfilePanel';
 import { Student360ProfilePanel } from './Student360ProfilePanel';
 import { TeacherCourseStudio } from './TeacherCourseStudio';
+import {
+  TenantBillingInfraHub,
+  TenantBillingStatusBanner,
+} from './TenantBillingInfraHub';
+import type { SubscriptionStatus } from '../../utils/phaseE10CommercialSaasLogic';
 import type { LandingMotionConfig } from '../../utils/phaseE91LandingMotionLogic';
 import { UniversalUploader } from './UniversalUploader';
 import { WorkflowThresholdStudioPanel } from './WorkflowThresholdStudioPanel';
@@ -228,9 +233,10 @@ const SIDEBAR_GROUPS: Array<{
     ],
   },
   {
-    titleAr: 'الهوية والموقع والنسخ',
-    titleEn: 'Branding, CMS & Backups',
+    titleAr: 'الهوية والموقع والفوترة',
+    titleEn: 'Billing, Infra & Branding',
     items: [
+      { key: 'billing_infra', labelAr: 'الفوترة والبنية التحتية', labelEn: 'Billing & Infrastructure', icon: Landmark },
       { key: 'branding', labelAr: 'الهوية البصرية', labelEn: 'White-Label Theme', icon: Palette },
       { key: 'cms', labelAr: 'محرر الموقع العام', labelEn: 'Landing Page CMS', icon: LayoutTemplate },
       { key: 'media', labelAr: 'مكتبة الوسائط', labelEn: 'Media Gallery', icon: Image },
@@ -335,6 +341,9 @@ export function SchoolAdminWorkspace({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [bulkModalEntity, setBulkModalEntity] = useState<BulkEntityType | null>(null);
   const [bulkCommitNotice, setBulkCommitNotice] = useState<string | null>(null);
+  const [billingStatus, setBillingStatus] = useState<SubscriptionStatus>(
+    brand.slug === 'alnoor-academy' ? 'PAST_DUE' : 'ACTIVE',
+  );
   const [enabledModules, setEnabledModules] = useState<EnabledModulesMap>(DEFAULT_ENABLED_MODULES);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [admissionsActionNotice, setAdmissionsActionNotice] = useState<string | null>(null);
@@ -737,6 +746,12 @@ export function SchoolAdminWorkspace({
         />
 
         <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-4 sm:p-8">
+          <TenantBillingStatusBanner
+            locale={locale}
+            status={billingStatus}
+            graceEndsAt="2027-01-03"
+            onOpenBilling={() => onSelectModule('billing_infra')}
+          />
           {bulkCommitNotice && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900">
               <div className="flex items-center gap-2">
@@ -1965,6 +1980,15 @@ export function SchoolAdminWorkspace({
           )}
 
           {/* WHITE-LABEL BRANDING */}
+          {activeModule === 'billing_infra' && (
+            <TenantBillingInfraHub
+              locale={locale}
+              tenantSlug={brand.slug}
+              subscriptionStatus={billingStatus}
+              onSubscriptionStatusChange={setBillingStatus}
+            />
+          )}
+
           {activeModule === 'branding' && (
             <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">

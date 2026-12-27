@@ -6,6 +6,10 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import PortalChatAndMediaPanel from "./PortalChatAndMediaPanel";
 import PortalOnlineLearningPanel from "./PortalOnlineLearningPanel";
+import {
+  NextParentOnlineCheckoutPanel,
+  NextTeacherPayslipsAndPayoutPanel,
+} from "./PortalPaymentsAndPayoutsPanel";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
 import { NextStudentExamRunnerAndSyllabus } from "@/components/shared/PhaseE3CurriculaAndExams";
 import {
@@ -366,7 +370,10 @@ export default function ParentStudentPortal() {
         {portalView === "student_360" ? (
           <NextStudent360Panel readOnly={true} forcedStudentId={activeChild.id} />
         ) : portalView === "teacher_self_360" ? (
-          <NextStaff360Panel readOnly={true} />
+          <div className="space-y-6">
+            <NextTeacherPayslipsAndPayoutPanel />
+            <NextStaff360Panel readOnly={true} />
+          </div>
         ) : portalView === "my_courses" ? (
           <PortalOnlineLearningPanel
             mode="student"
@@ -485,6 +492,16 @@ export default function ParentStudentPortal() {
                 ))}
               </ul>
             </div>
+
+            {unpaidInstallment && (
+              <div className="border-t border-slate-200 pt-4">
+                <NextParentOnlineCheckoutPanel
+                  studentId={activeChild.id}
+                  studentNameEn={activeChild.nameEn}
+                  studentNameAr={activeChild.nameAr}
+                />
+              </div>
+            )}
 
             {unpaidInstallment && (
               <form

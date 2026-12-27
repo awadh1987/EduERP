@@ -89,6 +89,9 @@ export default function PlatformLandingPage({
             <a href="#capabilities" className="whitespace-nowrap hover:text-slate-900">
               {isAr ? "القدرات" : "Capabilities"}
             </a>
+            <Link href="/register-school" className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800">
+              {isAr ? "سجّل مدرستك" : "Register School"}
+            </Link>
             <Link href="/super-admin" className="whitespace-nowrap hover:text-slate-900">
               {isAr ? "لوحة Super Admin" : "Super Admin"}
             </Link>
@@ -107,10 +110,10 @@ export default function PlatformLandingPage({
           <div className="flex items-center gap-2 shrink-0">
             <NextThemeSwitcher compact />
             <Link
-              href="/login"
+              href="/register-school"
               className="shrink-0 whitespace-nowrap rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90"
             >
-              {isAr ? "دخول البوابات" : "Portal Login"}
+              {isAr ? "سجّل مدرستك الآن" : "Register Your School"}
             </Link>
           </div>
         </div>
@@ -121,9 +124,9 @@ export default function PlatformLandingPage({
         locale={locale}
         scope="platform"
         secondaryCta={{
-          labelEn: "Request Demo",
-          labelAr: "اطلب عرضاً تجريبياً",
-          href: "/apply",
+          labelEn: "Register Your School",
+          labelAr: "سجّل مدرستك الآن",
+          href: "/register-school",
         }}
       />
 
