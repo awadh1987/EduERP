@@ -335,7 +335,13 @@ class TestSelfPacedChaptersPhaseU2(unittest.TestCase):
             try:
                 async with eng.begin() as conn:
                     ver = (await conn.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                    self.assertEqual(ver, "0031_self_paced_chapters_audio_and_mastery")
+                    self.assertIn(
+                        ver,
+                        {
+                            "0031_self_paced_chapters_audio_and_mastery",
+                            "0032_stackable_programs_and_verifiable_credentials",
+                        },
+                    )
 
                     for tbl in ("self_paced_chapters", "self_paced_topics", "learner_chapter_progress"):
                         t_cnt = int(

@@ -1668,3 +1668,1382 @@ async def render_batch_branded_pdfs(
         document_count=len(manifest),
         manifest=manifest,
     )
+
+
+# ------------------------------------------------------------------
+# Phase U3: Museum-Grade Stackable Verifiable Credential PDF Templates
+#   1. Course Certificate (`COURSE_CERT` / `CEFR_LANGUAGE_CERT`)
+#   2. Program / Mini-MBA / Executive Master Certificate (`PROGRAM_CERT` / `MASTER_TRACK_CERT`)
+#   3. Signed Letter of Confirmation (`CONFIRMATION_LETTER`)
+# ------------------------------------------------------------------
+def _build_course_certificate_html(
+    *,
+    branding: dict[str, Any],
+    locale: str,
+    verification_code: str,
+    credential_kind: str,
+    holder_name_primary: str,
+    holder_name_secondary: str | None,
+    title_ar: str,
+    title_en: str,
+    score_percent: float | None,
+    total_hours: float | None,
+    cefr_level: str | None,
+    issued_date_label: str,
+    verify_url: str,
+    qr_data_uri: str,
+    signature_prefix: str,
+) -> str:
+    is_ar = (locale or "ar").lower().startswith("ar")
+    esc = html.escape
+    direction = "rtl" if is_ar else "ltr"
+    primary = branding["primary_color"]
+    secondary = branding["secondary_color"]
+    accent = branding["accent_color"]
+
+    inst_primary = esc(str(branding["brand_name_ar"] if is_ar else branding["brand_name_en"]))
+    inst_secondary = esc(str(branding["brand_name_en"] if is_ar else branding["brand_name_ar"]))
+    cert_title = esc(title_ar if is_ar else title_en)
+    cert_title_alt = esc(title_en if is_ar else title_ar)
+    holder_main = esc(holder_name_primary)
+    holder_alt = esc(holder_name_secondary) if holder_name_secondary and holder_name_secondary.strip() != holder_name_primary.strip() else ""
+
+    heading_label = (
+        "شهادة إتقان لغوي معتمدة (CEFR)" if (is_ar and credential_kind == "CEFR_LANGUAGE_CERT")
+        else "CEFR Language Proficiency Certificate" if credential_kind == "CEFR_LANGUAGE_CERT"
+        else "شهادة إتمام وإتقان مقرر مهني" if is_ar
+        else "Certificate of Course Mastery"
+    )
+    certifies_line = (
+        "تشهد المؤسسة بأن المتعلم / المتدرب" if is_ar else "This is to officially certify that"
+    )
+    completed_line = (
+        "قد أتمّ بنجاح جميع متطلبات واجتاز اختبار الإتقان النهائي للمقرر"
+        if is_ar
+        else "has successfully completed all self-paced chapters and passed the Mastery Final Assessment for"
+    )
+
+    logo_uri = branding.get("logo_file_uri")
+    logo_html = (
+        f'<img src="{logo_uri}" alt="Crest" class="crest-logo" />'
+        if logo_uri
+        else f'<div class="crest-monogram">{esc((branding["brand_name_en"] or "EC")[:2].upper())}</div>'
+    )
+    sig_uri = branding.get("principal_sig_file_uri")
+    sig_img_html = f'<img src="{sig_uri}" alt="Signature" class="sig-img" />' if sig_uri else '<div class="sig-script">Authorized Digital Signature</div>'
+    stamp_uri = branding.get("stamp_file_uri")
+    stamp_html = (
+        f'<img src="{stamp_uri}" alt="Seal" class="seal-img" />'
+        if stamp_uri
+        else f"""
+        <div class="seal-emblem">
+          <div class="seal-ring">
+            <div class="seal-top">OFFICIAL SEAL</div>
+            <div class="seal-mid">VERIFIED</div>
+            <div class="seal-bot">{esc(branding["slug"].upper()[:8])}</div>
+          </div>
+        </div>
+        """
+    )
+
+    pills: list[str] = []
+    if total_hours is not None and total_hours > 0:
+        hrs_lbl = f"{total_hours:g} {'ساعة تدريبية / معتمدة' if is_ar else 'Estimated Hours'}"
+        pills.append(f'<span class="metric-pill">⏱ {esc(hrs_lbl)}</span>')
+    if score_percent is not None:
+        sc_lbl = f"{'نتيجة الإتقان' if is_ar else 'Mastery Score'}: {score_percent:.1f}%"
+        pills.append(f'<span class="metric-pill metric-pill-score">★ {esc(sc_lbl)}</span>')
+    if cefr_level:
+        pills.append(f'<span class="metric-pill metric-pill-cefr">CEFR {esc(cefr_level)}</span>')
+    date_lbl = f"{'تاريخ الإصدار' if is_ar else 'Issued'}: {issued_date_label}"
+    pills.append(f'<span class="metric-pill">📅 {esc(date_lbl)}</span>')
+
+    principal_title = esc(str(branding["principal_title_ar"] if is_ar else branding["principal_title_en"]))
+
+    return f"""<!DOCTYPE html>
+<html lang="{'ar' if is_ar else 'en'}" dir="{direction}">
+<head>
+  <meta charset="utf-8" />
+  <title>{cert_title} — {holder_main} ({esc(verification_code)})</title>
+  <meta name="author" content="{holder_main}" />
+  <meta name="subject" content="Verifiable Credential {esc(verification_code)}" />
+  <style>
+    @page {{
+      size: A4 landscape;
+      margin: 8mm;
+    }}
+    * {{ box-sizing: border-box; }}
+    html, body {{
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "DejaVu Sans", "Noto Naskh Arabic", Arial, sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+    }}
+    .cert-shell {{
+      position: relative;
+      width: 100%;
+      height: 193mm;
+      border: 4px solid {primary};
+      padding: 5mm;
+      background: linear-gradient(135deg, #ffffff 0%, #f8fafc 55%, #f1f5f9 100%);
+    }}
+    .cert-inner {{
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border: 1.5px solid {secondary};
+      padding: 8mm 12mm 7mm 12mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }}
+    .corner {{
+      position: absolute;
+      width: 14mm;
+      height: 14mm;
+      border-color: {accent};
+      border-style: solid;
+    }}
+    .corner.tl {{ top: 3mm; left: 3mm; border-width: 3px 0 0 3px; }}
+    .corner.tr {{ top: 3mm; right: 3mm; border-width: 3px 3px 0 0; }}
+    .corner.bl {{ bottom: 3mm; left: 3mm; border-width: 0 0 3px 3px; }}
+    .corner.br {{ bottom: 3mm; right: 3mm; border-width: 0 3px 3px 0; }}
+    .header-row {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1.5px solid #e2e8f0;
+      padding-bottom: 4mm;
+    }}
+    .inst-block {{
+      display: flex;
+      align-items: center;
+      gap: 4mm;
+    }}
+    .crest-logo {{
+      height: 16mm;
+      max-width: 42mm;
+      object-fit: contain;
+    }}
+    .crest-monogram {{
+      width: 15mm;
+      height: 15mm;
+      border-radius: 50%;
+      background: {primary};
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 16pt;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid {accent};
+    }}
+    .inst-name {{
+      font-size: 14pt;
+      font-weight: 800;
+      color: {primary};
+      line-height: 1.25;
+    }}
+    .inst-sub {{
+      font-size: 9pt;
+      color: #475569;
+      margin-top: 1mm;
+    }}
+    .kind-badge {{
+      background: {primary};
+      color: #ffffff;
+      padding: 2.2mm 5mm;
+      border-radius: 999px;
+      font-size: 9pt;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+    }}
+    .center-stage {{
+      text-align: center;
+      padding: 3mm 8mm;
+    }}
+    .certifies {{
+      font-size: 10.5pt;
+      color: #475569;
+      letter-spacing: 0.3px;
+    }}
+    .holder-name {{
+      font-family: "DejaVu Serif", "DejaVu Sans", serif;
+      font-size: 26pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 3mm 0 1mm 0;
+      border-bottom: 2px solid {accent};
+      display: inline-block;
+      padding: 0 10mm 1.5mm 10mm;
+    }}
+    .holder-alt {{
+      font-size: 10.5pt;
+      color: #64748b;
+      margin-bottom: 2mm;
+    }}
+    .completed-text {{
+      font-size: 10pt;
+      color: #334155;
+      margin-top: 3mm;
+    }}
+    .course-title {{
+      font-size: 17pt;
+      font-weight: 800;
+      color: {primary};
+      margin: 2.5mm 0 1mm 0;
+      line-height: 1.3;
+    }}
+    .course-title-alt {{
+      font-size: 10pt;
+      color: #64748b;
+      margin-bottom: 3.5mm;
+    }}
+    .pills-row {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 2.5mm;
+      margin-top: 2mm;
+    }}
+    .metric-pill {{
+      display: inline-block;
+      padding: 1.5mm 3.5mm;
+      border-radius: 6px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      font-size: 8.8pt;
+      font-weight: 700;
+      color: #1e293b;
+    }}
+    .metric-pill-score {{
+      background: #ecfdf5;
+      border-color: #6ee7b7;
+      color: #065f46;
+    }}
+    .metric-pill-cefr {{
+      background: #eef2ff;
+      border-color: #a5b4fc;
+      color: #312e81;
+    }}
+    .footer-bar {{
+      direction: ltr;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      border-top: 1px solid #e2e8f0;
+      padding-top: 4mm;
+      gap: 6mm;
+    }}
+    .sig-box {{
+      width: 34%;
+      text-align: center;
+    }}
+    .sig-img {{
+      max-height: 12mm;
+      max-width: 44mm;
+      object-fit: contain;
+      margin-bottom: 1mm;
+    }}
+    .sig-script {{
+      font-family: "DejaVu Serif", serif;
+      font-style: italic;
+      font-size: 11pt;
+      color: {primary};
+      margin-bottom: 1.5mm;
+    }}
+    .sig-line {{
+      border-top: 1.2px solid #334155;
+      padding-top: 1.5mm;
+      font-size: 8.8pt;
+      font-weight: 700;
+      color: #0f172a;
+    }}
+    .seal-box {{
+      width: 24%;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }}
+    .seal-img {{
+      max-height: 22mm;
+      max-width: 22mm;
+      object-fit: contain;
+    }}
+    .seal-emblem {{
+      width: 22mm;
+      height: 22mm;
+      border-radius: 50%;
+      border: 2px solid {accent};
+      padding: 1.2mm;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }}
+    .seal-ring {{
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      border: 1px dashed {primary};
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: {primary};
+    }}
+    .seal-top {{ font-size: 5pt; font-weight: 700; letter-spacing: 0.4px; }}
+    .seal-mid {{ font-size: 7pt; font-weight: 800; color: {accent}; margin: 0.5mm 0; }}
+    .seal-bot {{ font-size: 5.5pt; font-weight: 700; }}
+    .verify-bottom-right {{
+      width: 40%;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 3mm;
+      background: #f8fafc;
+      border: 1.2px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 2.5mm 3mm;
+    }}
+    .verify-text {{
+      text-align: right;
+    }}
+    .verify-lbl {{
+      font-size: 6.8pt;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #64748b;
+      font-weight: 700;
+    }}
+    .verify-code {{
+      font-family: "DejaVu Sans Mono", monospace;
+      font-size: 11.5pt;
+      font-weight: 800;
+      color: {primary};
+      letter-spacing: 0.6px;
+      margin-top: 0.5mm;
+    }}
+    .verify-url {{
+      font-size: 6.5pt;
+      color: #475569;
+      margin-top: 0.6mm;
+      word-break: break-all;
+    }}
+    .verify-sig {{
+      font-family: "DejaVu Sans Mono", monospace;
+      font-size: 6pt;
+      color: #94a3b8;
+      margin-top: 0.5mm;
+    }}
+    .qr-img {{
+      width: 19mm;
+      height: 19mm;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      background: #ffffff;
+      padding: 0.5mm;
+      flex-shrink: 0;
+    }}
+  </style>
+</head>
+<body>
+  <div class="cert-shell">
+    <div class="cert-inner">
+      <div class="corner tl"></div>
+      <div class="corner tr"></div>
+      <div class="corner bl"></div>
+      <div class="corner br"></div>
+
+      <div class="header-row">
+        <div class="inst-block">
+          {logo_html}
+          <div>
+            <div class="inst-name">{inst_primary}</div>
+            <div class="inst-sub">{inst_secondary}</div>
+          </div>
+        </div>
+        <div class="kind-badge">{esc(heading_label)}</div>
+      </div>
+
+      <div class="center-stage">
+        <div class="certifies">{esc(certifies_line)}</div>
+        <div class="holder-name">{holder_main}</div>
+        {f'<div class="holder-alt">{holder_alt}</div>' if holder_alt else ''}
+        <div class="completed-text">{esc(completed_line)}</div>
+        <div class="course-title">{cert_title}</div>
+        <div class="course-title-alt">{cert_title_alt}</div>
+        <div class="pills-row">{''.join(pills)}</div>
+      </div>
+
+      <div class="footer-bar">
+        <div class="sig-box">
+          {sig_img_html}
+          <div class="sig-line">{principal_title}</div>
+        </div>
+        <div class="seal-box">
+          {stamp_html}
+        </div>
+        <div class="verify-bottom-right">
+          <div class="verify-text">
+            <div class="verify-lbl">Certificate Verification ID</div>
+            <div class="verify-code">{esc(verification_code)}</div>
+            <div class="verify-url">{esc(verify_url)}</div>
+            <div class="verify-sig">HMAC-SHA256: {esc(signature_prefix)}</div>
+          </div>
+          <img src="{qr_data_uri}" alt="QR Verify" class="qr-img" />
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+def _build_program_certificate_html(
+    *,
+    branding: dict[str, Any],
+    locale: str,
+    verification_code: str,
+    credential_kind: str,
+    program_type: str,
+    holder_name_primary: str,
+    holder_name_secondary: str | None,
+    title_ar: str,
+    title_en: str,
+    score_percent: float | None,
+    total_hours: float | None,
+    course_count: int,
+    issued_date_label: str,
+    verify_url: str,
+    qr_data_uri: str,
+    signature_prefix: str,
+) -> str:
+    is_ar = (locale or "ar").lower().startswith("ar")
+    esc = html.escape
+    direction = "rtl" if is_ar else "ltr"
+
+    designation_map = {
+        "MINI_MBA": ("الماجستير المهني المصغر (Mini-MBA)", "EXECUTIVE MINI-MBA"),
+        "EXECUTIVE_MASTER": ("الماجستير التنفيذي المتخصص", "EXECUTIVE MASTER TRACK"),
+        "PROFESSIONAL_DIPLOMA": ("الدبلوم المهني المتخصص", "PROFESSIONAL DIPLOMA"),
+        "PROGRAM_CERTIFICATE": ("شهادة برنامج تخصصي تراكمي", "STACKABLE PROGRAM CERTIFICATE"),
+    }
+    desig_ar, desig_en = designation_map.get(
+        (program_type or "PROGRAM_CERTIFICATE").upper(),
+        ("شهادة برنامج تخصصي تراكمي", "STACKABLE PROGRAM CERTIFICATE"),
+    )
+    designation_label = desig_ar if is_ar else desig_en
+
+    inst_primary = esc(str(branding["brand_name_ar"] if is_ar else branding["brand_name_en"]))
+    inst_secondary = esc(str(branding["brand_name_en"] if is_ar else branding["brand_name_ar"]))
+    prog_title = esc(title_ar if is_ar else title_en)
+    prog_title_alt = esc(title_en if is_ar else title_ar)
+    holder_main = esc(holder_name_primary)
+    holder_alt = esc(holder_name_secondary) if holder_name_secondary and holder_name_secondary.strip() != holder_name_primary.strip() else ""
+
+    logo_uri = branding.get("logo_file_uri")
+    logo_html = (
+        f'<img src="{logo_uri}" alt="Crest" class="crest-logo" />'
+        if logo_uri
+        else f'<div class="crest-monogram">{esc((branding["brand_name_en"] or "EC")[:2].upper())}</div>'
+    )
+    sig_uri = branding.get("principal_sig_file_uri")
+    sig_img_html = f'<img src="{sig_uri}" alt="Signature" class="sig-img" />' if sig_uri else '<div class="sig-script">Executive Academic Board</div>'
+    stamp_uri = branding.get("stamp_file_uri")
+    stamp_html = (
+        f'<img src="{stamp_uri}" alt="Seal" class="seal-img" />'
+        if stamp_uri
+        else f"""
+        <div class="gold-seal">
+          <div class="gold-seal-inner">
+            <div class="gs-top">HONORS SEAL</div>
+            <div class="gs-mid">★ ★ ★</div>
+            <div class="gs-bot">{esc(branding["slug"].upper()[:8])}</div>
+          </div>
+        </div>
+        """
+    )
+
+    principal_title = esc(str(branding["principal_title_ar"] if is_ar else branding["principal_title_en"]))
+    attest_top = "تمنح المؤسسة بكل فخر وتقدير إلى" if is_ar else "Hereby proudly confers upon"
+    attest_mid = (
+        "لاستيفائه جميع المقررات التراكمية المطلوبة واجتياز اختبارات الإتقان بنجاح في برنامج"
+        if is_ar
+        else "for fulfilling all required stackable courses and demonstrating academic mastery in the program"
+    )
+
+    pills: list[str] = []
+    if course_count > 0:
+        pills.append(
+            f'<span class="gold-pill">📚 {esc(f"{course_count} مقررات مكتملة" if is_ar else f"{course_count} Completed Courses")}</span>'
+        )
+    if total_hours is not None and total_hours > 0:
+        pills.append(
+            f'<span class="gold-pill">⏱ {esc(f"{total_hours:g} ساعة تراكمية" if is_ar else f"{total_hours:g} Total Stacked Hours")}</span>'
+        )
+    if score_percent is not None:
+        pills.append(
+            f'<span class="gold-pill gold-pill-strong">★ {esc(f"المعدل التراكمي: {score_percent:.1f}%" if is_ar else f"Cumulative Average: {score_percent:.1f}%")}</span>'
+        )
+    pills.append(
+        f'<span class="gold-pill">📅 {esc(issued_date_label)}</span>'
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="{'ar' if is_ar else 'en'}" dir="{direction}">
+<head>
+  <meta charset="utf-8" />
+  <title>{prog_title} — {holder_main} ({esc(verification_code)})</title>
+  <meta name="author" content="{holder_main}" />
+  <meta name="subject" content="Stackable Program Credential {esc(verification_code)}" />
+  <style>
+    @page {{
+      size: A4 landscape;
+      margin: 8mm;
+    }}
+    * {{ box-sizing: border-box; }}
+    html, body {{
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: "DejaVu Sans", "Noto Naskh Arabic", Arial, sans-serif;
+      color: #1e293b;
+      background: #fffbeb;
+    }}
+    .gold-frame {{
+      width: 100%;
+      height: 193mm;
+      border: 5px solid #92400e;
+      padding: 4mm;
+      background: linear-gradient(145deg, #fffdf7 0%, #fef3c7 18%, #fffdf7 55%, #fef9c3 100%);
+    }}
+    .gold-inner {{
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border: 2px solid #d97706;
+      outline: 1px solid #f59e0b;
+      outline-offset: -4mm;
+      padding: 8mm 13mm 7mm 13mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }}
+    .top-bar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1.5px solid #fcd34d;
+      padding-bottom: 4mm;
+    }}
+    .inst-group {{
+      display: flex;
+      align-items: center;
+      gap: 4mm;
+    }}
+    .crest-logo {{
+      height: 16mm;
+      max-width: 44mm;
+      object-fit: contain;
+    }}
+    .crest-monogram {{
+      width: 15mm;
+      height: 15mm;
+      border-radius: 50%;
+      background: #78350f;
+      color: #fef3c7;
+      font-weight: 800;
+      font-size: 15pt;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2.5px solid #d97706;
+    }}
+    .inst-name {{
+      font-size: 14pt;
+      font-weight: 800;
+      color: #78350f;
+    }}
+    .inst-sub {{
+      font-size: 8.8pt;
+      color: #92400e;
+      margin-top: 0.8mm;
+    }}
+    .ribbon {{
+      background: linear-gradient(90deg, #92400e, #d97706, #92400e);
+      color: #ffffff;
+      padding: 2.2mm 6mm;
+      border-radius: 999px;
+      font-size: 9.2pt;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      border: 1px solid #fde68a;
+    }}
+    .center-hero {{
+      text-align: center;
+      padding: 2mm 6mm;
+    }}
+    .attest-top {{
+      font-size: 10.5pt;
+      color: #78350f;
+      font-weight: 600;
+    }}
+    .holder-name {{
+      font-family: "DejaVu Serif", "DejaVu Sans", serif;
+      font-size: 27pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 2.5mm 0 1mm 0;
+      border-bottom: 2.5px solid #d97706;
+      display: inline-block;
+      padding: 0 12mm 1.5mm 12mm;
+    }}
+    .holder-alt {{
+      font-size: 10.5pt;
+      color: #64748b;
+      margin-bottom: 1.5mm;
+    }}
+    .attest-mid {{
+      font-size: 9.8pt;
+      color: #475569;
+      margin-top: 2.5mm;
+    }}
+    .prog-title {{
+      font-family: "DejaVu Serif", "DejaVu Sans", serif;
+      font-size: 18pt;
+      font-weight: 800;
+      color: #78350f;
+      margin: 2mm 0 1mm 0;
+      line-height: 1.3;
+    }}
+    .prog-alt {{
+      font-size: 10pt;
+      color: #92400e;
+      margin-bottom: 3mm;
+    }}
+    .pills {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 2.5mm;
+    }}
+    .gold-pill {{
+      padding: 1.5mm 3.5mm;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid #f59e0b;
+      font-size: 8.6pt;
+      font-weight: 700;
+      color: #78350f;
+    }}
+    .gold-pill-strong {{
+      background: #fef3c7;
+      border-color: #b45309;
+      color: #78350f;
+    }}
+    .footer-bar {{
+      direction: ltr;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      border-top: 1.2px solid #fcd34d;
+      padding-top: 4mm;
+      gap: 6mm;
+    }}
+    .sig-box {{
+      width: 34%;
+      text-align: center;
+    }}
+    .sig-img {{
+      max-height: 12mm;
+      max-width: 44mm;
+      object-fit: contain;
+    }}
+    .sig-script {{
+      font-family: "DejaVu Serif", serif;
+      font-style: italic;
+      font-size: 11pt;
+      color: #78350f;
+      margin-bottom: 1.5mm;
+    }}
+    .sig-line {{
+      border-top: 1.2px solid #78350f;
+      padding-top: 1.5mm;
+      font-size: 8.8pt;
+      font-weight: 700;
+      color: #451a03;
+    }}
+    .seal-box {{
+      width: 22%;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }}
+    .seal-img {{
+      max-height: 23mm;
+      max-width: 23mm;
+      object-fit: contain;
+    }}
+    .gold-seal {{
+      width: 23mm;
+      height: 23mm;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #f59e0b, #b45309);
+      padding: 1.6mm;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }}
+    .gold-seal-inner {{
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background: #fffbeb;
+      border: 1.2px dashed #92400e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #78350f;
+    }}
+    .gs-top {{ font-size: 5pt; font-weight: 800; }}
+    .gs-mid {{ font-size: 7.5pt; color: #d97706; margin: 0.5mm 0; }}
+    .gs-bot {{ font-size: 5.5pt; font-weight: 800; }}
+    .verify-bottom-right {{
+      width: 42%;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 3mm;
+      background: #ffffff;
+      border: 1.5px solid #d97706;
+      border-radius: 8px;
+      padding: 2.5mm 3mm;
+    }}
+    .verify-text {{ text-align: right; }}
+    .verify-lbl {{
+      font-size: 6.8pt;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #92400e;
+      font-weight: 800;
+    }}
+    .verify-code {{
+      font-family: "DejaVu Sans Mono", monospace;
+      font-size: 11.5pt;
+      font-weight: 800;
+      color: #78350f;
+      letter-spacing: 0.6px;
+      margin-top: 0.5mm;
+    }}
+    .verify-url {{
+      font-size: 6.5pt;
+      color: #475569;
+      margin-top: 0.5mm;
+      word-break: break-all;
+    }}
+    .verify-sig {{
+      font-family: "DejaVu Sans Mono", monospace;
+      font-size: 6pt;
+      color: #94a3b8;
+      margin-top: 0.5mm;
+    }}
+    .qr-img {{
+      width: 19mm;
+      height: 19mm;
+      border: 1px solid #fcd34d;
+      border-radius: 4px;
+      background: #ffffff;
+      padding: 0.5mm;
+      flex-shrink: 0;
+    }}
+  </style>
+</head>
+<body>
+  <div class="gold-frame">
+    <div class="gold-inner">
+      <div class="top-bar">
+        <div class="inst-group">
+          {logo_html}
+          <div>
+            <div class="inst-name">{inst_primary}</div>
+            <div class="inst-sub">{inst_secondary}</div>
+          </div>
+        </div>
+        <div class="ribbon">{esc(designation_label)}</div>
+      </div>
+
+      <div class="center-hero">
+        <div class="attest-top">{esc(attest_top)}</div>
+        <div class="holder-name">{holder_main}</div>
+        {f'<div class="holder-alt">{holder_alt}</div>' if holder_alt else ''}
+        <div class="attest-mid">{esc(attest_mid)}</div>
+        <div class="prog-title">{prog_title}</div>
+        <div class="prog-alt">{prog_title_alt}</div>
+        <div class="pills">{''.join(pills)}</div>
+      </div>
+
+      <div class="footer-bar">
+        <div class="sig-box">
+          {sig_img_html}
+          <div class="sig-line">{principal_title}</div>
+        </div>
+        <div class="seal-box">
+          {stamp_html}
+        </div>
+        <div class="verify-bottom-right">
+          <div class="verify-text">
+            <div class="verify-lbl">Certificate Verification ID</div>
+            <div class="verify-code">{esc(verification_code)}</div>
+            <div class="verify-url">{esc(verify_url)}</div>
+            <div class="verify-sig">HMAC-SHA256: {esc(signature_prefix)}</div>
+          </div>
+          <img src="{qr_data_uri}" alt="QR Verify" class="qr-img" />
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+def _build_confirmation_letter_html(
+    *,
+    branding: dict[str, Any],
+    locale: str,
+    verification_code: str,
+    paired_verification_code: str | None,
+    holder_name_primary: str,
+    holder_name_secondary: str | None,
+    holder_email: str | None,
+    title_ar: str,
+    title_en: str,
+    score_percent: float | None,
+    total_hours: float | None,
+    course_breakdown: list[dict[str, Any]],
+    issued_date_label: str,
+    verify_url: str,
+    qr_data_uri: str,
+    signature_prefix: str,
+) -> str:
+    is_ar = (locale or "ar").lower().startswith("ar")
+    esc = html.escape
+    direction = "rtl" if is_ar else "ltr"
+    primary = branding["primary_color"]
+    accent = branding["accent_color"]
+
+    inst_primary = esc(str(branding["brand_name_ar"] if is_ar else branding["brand_name_en"]))
+    inst_secondary = esc(str(branding["brand_name_en"] if is_ar else branding["brand_name_ar"]))
+    campus_addr = esc(str((branding.get("campus_address_ar") if is_ar else branding.get("campus_address_en")) or ""))
+    campus_phone = esc(str(branding.get("campus_phone") or ""))
+    license_no = esc(str(branding.get("license_ministry_no") or ""))
+    holder_main = esc(holder_name_primary)
+    holder_alt = esc(holder_name_secondary) if holder_name_secondary and holder_name_secondary.strip() != holder_name_primary.strip() else ""
+    prog_title = esc(title_ar if is_ar else title_en)
+    prog_title_alt = esc(title_en if is_ar else title_ar)
+
+    logo_uri = branding.get("logo_file_uri")
+    logo_html = (
+        f'<img src="{logo_uri}" alt="Crest" class="lh-logo" />'
+        if logo_uri
+        else f'<div class="lh-monogram">{esc((branding["brand_name_en"] or "EC")[:2].upper())}</div>'
+    )
+    sig_uri = branding.get("principal_sig_file_uri")
+    sig_img_html = f'<img src="{sig_uri}" alt="Signature" class="sig-img" />' if sig_uri else '<div class="sig-script">Registrar &amp; Academic Dean</div>'
+    stamp_uri = branding.get("stamp_file_uri")
+    stamp_html = (
+        f'<img src="{stamp_uri}" alt="Seal" class="seal-img" />'
+        if stamp_uri
+        else f'<div class="official-stamp">OFFICIAL<br/>REGISTRAR<br/>{esc(branding["slug"].upper()[:8])}</div>'
+    )
+
+    rows_html: list[str] = []
+    computed_hours = 0.0
+    score_values: list[float] = []
+    for idx, item in enumerate(course_breakdown or [], start=1):
+        c_title_ar = esc(str(item.get("title_ar") or item.get("title_en") or ""))
+        c_title_en = esc(str(item.get("title_en") or item.get("title_ar") or ""))
+        c_code = esc(str(item.get("code") or ""))
+        c_hours = float(item.get("hours") or 0.0)
+        computed_hours += c_hours
+        c_score = float(item.get("score_percent") or 0.0)
+        score_values.append(c_score)
+        c_date_raw = str(item.get("completed_at") or issued_date_label)[:10]
+        rows_html.append(
+            f"""
+            <tr>
+              <td class="num-cell">{idx}</td>
+              <td>
+                <div class="c-title">{c_title_ar if is_ar else c_title_en}</div>
+                <div class="c-sub">{f'{c_code} · ' if c_code else ''}{c_title_en if is_ar else c_title_ar}</div>
+              </td>
+              <td class="num-cell">{c_hours:g}h</td>
+              <td class="num-cell">{esc(c_date_raw)}</td>
+              <td class="score-cell">{c_score:.1f}%</td>
+            </tr>
+            """
+        )
+
+    final_hours = total_hours if (total_hours is not None and total_hours > 0) else computed_hours
+    final_avg = (
+        score_percent
+        if score_percent is not None
+        else (round(sum(score_values) / len(score_values), 2) if score_values else 0.0)
+    )
+
+    doc_heading = "خطاب تأكيد رسمي وكشف درجات البرنامج" if is_ar else "OFFICIAL LETTER OF CONFIRMATION & SCORE TRANSCRIPT"
+    salutation = "إلى من يهمه الأمر،" if is_ar else "To Whom It May Concern,"
+    attestation_p1 = (
+        f"تؤكد <strong>{inst_primary}</strong> بموجب هذا الخطاب الرسمي أن السيد/ة <strong>{holder_main}</strong> "
+        f"{f'({holder_alt}) ' if holder_alt else ''}"
+        f"قد أتمّ بنجاح جميع متطلبات البرنامج التراكمي <strong>«{prog_title}»</strong> "
+        f"({prog_title_alt})، واجتاز اختبارات الإتقان لجميع المقررات المدرجة أدناه."
+        if is_ar
+        else f"This letter formally confirms that <strong>{holder_main}</strong> "
+        f"{f'({holder_alt}) ' if holder_alt else ''}"
+        f"has successfully completed all academic requirements and mastery assessments for the stackable program "
+        f"<strong>{prog_title}</strong> ({prog_title_alt}) awarded by <strong>{inst_primary}</strong>."
+    )
+    attestation_p2 = (
+        "فيما يلي البيان التفصيلي للمقررات المنجزة وعدد الساعات التدريبية المعتمدة والنسب المئوية المحققة:"
+        if is_ar
+        else "Below is the verified academic breakdown of every completed constituent course, estimated study hours, completion date, and achieved mastery score:"
+    )
+
+    principal_title = esc(str(branding["principal_title_ar"] if is_ar else branding["principal_title_en"]))
+
+    return f"""<!DOCTYPE html>
+<html lang="{'ar' if is_ar else 'en'}" dir="{direction}">
+<head>
+  <meta charset="utf-8" />
+  <title>{esc(doc_heading)} — {holder_main} ({esc(verification_code)})</title>
+  <meta name="author" content="{holder_main}" />
+  <meta name="subject" content="Signed Confirmation Letter {esc(verification_code)}" />
+  <style>
+    @page {{
+      size: A4 portrait;
+      margin: 13mm 14mm;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      padding: 0;
+      font-family: "DejaVu Sans", "Noto Naskh Arabic", Arial, sans-serif;
+      color: #0f172a;
+      font-size: 9.8pt;
+      line-height: 1.55;
+    }}
+    .letterhead {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 3px solid {primary};
+      padding-bottom: 4mm;
+      margin-bottom: 5mm;
+    }}
+    .lh-left {{
+      display: flex;
+      align-items: center;
+      gap: 3.5mm;
+    }}
+    .lh-logo {{
+      height: 15mm;
+      max-width: 38mm;
+      object-fit: contain;
+    }}
+    .lh-monogram {{
+      width: 14mm;
+      height: 14mm;
+      border-radius: 10px;
+      background: {primary};
+      color: #ffffff;
+      font-size: 14pt;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }}
+    .lh-name {{ font-size: 13.5pt; font-weight: 800; color: {primary}; }}
+    .lh-sub {{ font-size: 8.5pt; color: #475569; }}
+    .lh-meta {{
+      text-align: {'left' if is_ar else 'right'};
+      font-size: 8pt;
+      color: #475569;
+    }}
+    .doc-banner {{
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-{'right' if is_ar else 'left'}: 4px solid {accent};
+      border-radius: 6px;
+      padding: 3.5mm 4.5mm;
+      margin-bottom: 5mm;
+    }}
+    .doc-banner-title {{
+      font-size: 12.5pt;
+      font-weight: 800;
+      color: {primary};
+    }}
+    .meta-grid {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4mm;
+      margin-top: 2mm;
+      font-size: 8.5pt;
+      color: #334155;
+    }}
+    .salutation {{
+      font-weight: 700;
+      margin-bottom: 2mm;
+    }}
+    .body-p {{
+      margin: 0 0 3.5mm 0;
+    }}
+    table.scores {{
+      width: 100%;
+      border-collapse: collapse;
+      margin: 4mm 0 5mm 0;
+      font-size: 8.8pt;
+    }}
+    table.scores th {{
+      background: {primary};
+      color: #ffffff;
+      padding: 2.5mm 2.8mm;
+      text-align: {'right' if is_ar else 'left'};
+      font-weight: 700;
+    }}
+    table.scores td {{
+      padding: 2.5mm 2.8mm;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: middle;
+    }}
+    table.scores tr:nth-child(even) td {{
+      background: #f8fafc;
+    }}
+    .num-cell {{
+      text-align: center !important;
+      font-family: "DejaVu Sans Mono", monospace;
+      white-space: nowrap;
+    }}
+    .score-cell {{
+      text-align: center !important;
+      font-family: "DejaVu Sans Mono", monospace;
+      font-weight: 800;
+      color: #065f46;
+      white-space: nowrap;
+    }}
+    .c-title {{ font-weight: 700; color: #0f172a; }}
+    .c-sub {{ font-size: 7.6pt; color: #64748b; }}
+    .summary-strip {{
+      display: flex;
+      justify-content: space-between;
+      gap: 3mm;
+      background: #ecfdf5;
+      border: 1px solid #6ee7b7;
+      border-radius: 6px;
+      padding: 3mm 4mm;
+      margin-bottom: 7mm;
+      font-size: 9pt;
+      font-weight: 700;
+      color: #065f46;
+    }}
+    .footer-sign-verify {{
+      direction: ltr;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 5mm;
+      margin-top: 8mm;
+      padding-top: 4mm;
+      border-top: 1.2px solid #cbd5e1;
+    }}
+    .sig-col {{
+      width: 34%;
+      text-align: center;
+    }}
+    .sig-img {{
+      max-height: 12mm;
+      max-width: 42mm;
+      object-fit: contain;
+    }}
+    .sig-script {{
+      font-family: "DejaVu Serif", serif;
+      font-style: italic;
+      font-size: 10.5pt;
+      color: {primary};
+      margin-bottom: 1.5mm;
+    }}
+    .sig-line {{
+      border-top: 1px solid #334155;
+      padding-top: 1.5mm;
+      font-size: 8.5pt;
+      font-weight: 700;
+    }}
+    .stamp-col {{
+      width: 20%;
+      display: flex;
+      justify-content: center;
+    }}
+    .seal-img {{
+      max-height: 20mm;
+      max-width: 20mm;
+      object-fit: contain;
+    }}
+    .official-stamp {{
+      width: 20mm;
+      height: 20mm;
+      border-radius: 50%;
+      border: 2px solid {primary};
+      color: {primary};
+      font-size: 5.5pt;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      line-height: 1.3;
+    }}
+    .verify-bottom-right {{
+      width: 44%;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 2.8mm;
+      background: #f8fafc;
+      border: 1.2px solid #cbd5e1;
+      border-radius: 7px;
+      padding: 2.2mm 2.8mm;
+    }}
+    .verify-text {{ text-align: right; }}
+    .verify-lbl {{
+      font-size: 6.5pt;
+      text-transform: uppercase;
+      color: #64748b;
+      font-weight: 700;
+    }}
+    .verify-code {{
+      font-family: "DejaVu Sans Mono", monospace;
+      font-size: 10.5pt;
+      font-weight: 800;
+      color: {primary};
+      margin-top: 0.4mm;
+    }}
+    .verify-url {{
+      font-size: 6.2pt;
+      color: #475569;
+      margin-top: 0.4mm;
+      word-break: break-all;
+    }}
+    .verify-sig {{
+      font-family: "DejaVu Sans Mono", monospace;
+      font-size: 5.8pt;
+      color: #94a3b8;
+    }}
+    .qr-img {{
+      width: 18mm;
+      height: 18mm;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      background: #ffffff;
+      flex-shrink: 0;
+    }}
+  </style>
+</head>
+<body>
+  <div class="letterhead">
+    <div class="lh-left">
+      {logo_html}
+      <div>
+        <div class="lh-name">{inst_primary}</div>
+        <div class="lh-sub">{inst_secondary}</div>
+      </div>
+    </div>
+    <div class="lh-meta">
+      {f'<div>{campus_addr}</div>' if campus_addr else ''}
+      {f'<div>{campus_phone}</div>' if campus_phone else ''}
+      {f'<div>License: {license_no}</div>' if license_no else ''}
+      <div>{'تاريخ الإصدار' if is_ar else 'Date'}: {esc(issued_date_label)}</div>
+    </div>
+  </div>
+
+  <div class="doc-banner">
+    <div class="doc-banner-title">{esc(doc_heading)}</div>
+    <div class="meta-grid">
+      <span><strong>{'الاسم الكامل' if is_ar else 'Holder'}:</strong> {holder_main}</span>
+      {f'<span><strong>Email:</strong> {esc(holder_email)}</span>' if holder_email else ''}
+      {f'<span><strong>{"شهادة البرنامج المرتبطة" if is_ar else "Linked Program Cert"}:</strong> <span style="font-family:monospace">{esc(paired_verification_code)}</span></span>' if paired_verification_code else ''}
+    </div>
+  </div>
+
+  <div class="salutation">{esc(salutation)}</div>
+  <p class="body-p">{attestation_p1}</p>
+  <p class="body-p">{esc(attestation_p2)}</p>
+
+  <table class="scores">
+    <thead>
+      <tr>
+        <th style="width:7%; text-align:center;">#</th>
+        <th style="width:51%;">{'المقرر الدراسي / البرنامج الفرعي' if is_ar else 'Completed Course'}</th>
+        <th style="width:12%; text-align:center;">{'الساعات' if is_ar else 'Hours'}</th>
+        <th style="width:16%; text-align:center;">{'تاريخ الإتمام' if is_ar else 'Completed'}</th>
+        <th style="width:14%; text-align:center;">{'الدرجة %' if is_ar else 'Score %'}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {''.join(rows_html) if rows_html else f'<tr><td colspan="5" style="text-align:center;color:#64748b;">{"لا توجد مقررات مسجلة" if is_ar else "No constituent courses recorded"}</td></tr>'}
+    </tbody>
+  </table>
+
+  <div class="summary-strip">
+    <span>{'إجمالي المقررات المكتملة' if is_ar else 'Total Courses Completed'}: {len(course_breakdown or [])}</span>
+    <span>{'إجمالي الساعات التراكمية' if is_ar else 'Total Stacked Hours'}: {final_hours:g}h</span>
+    <span>{'المعدل التراكمي المحقق' if is_ar else 'Cumulative Average Score'}: {final_avg:.1f}%</span>
+  </div>
+
+  <div class="footer-sign-verify">
+    <div class="sig-col">
+      {sig_img_html}
+      <div class="sig-line">{principal_title}</div>
+    </div>
+    <div class="stamp-col">
+      {stamp_html}
+    </div>
+    <div class="verify-bottom-right">
+      <div class="verify-text">
+        <div class="verify-lbl">Confirmation Verification ID</div>
+        <div class="verify-code">{esc(verification_code)}</div>
+        <div class="verify-url">{esc(verify_url)}</div>
+        <div class="verify-sig">HMAC-SHA256: {esc(signature_prefix)}</div>
+      </div>
+      <img src="{qr_data_uri}" alt="QR Verify" class="qr-img" />
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+async def render_verifiable_credential_pdf(
+    *,
+    db: AsyncSession,
+    tenant: TenantContext,
+    credential: dict[str, Any],
+    holder_name_primary: str,
+    holder_name_secondary: str | None = None,
+    locale: str = "ar",
+    verify_url: str,
+    program_type: str = "PROGRAM_CERTIFICATE",
+    paired_verification_code: str | None = None,
+    media_root: Path | None = None,
+) -> RenderedBrandedPDF:
+    """Renders museum-grade WeasyPrint vector PDF for Course Cert, Program/Master Cert, or Signed Confirmation Letter."""
+    from weasyprint import HTML
+
+    branding = await load_tenant_pdf_branding(db, tenant, media_root=media_root)
+    qr_uri = generate_qr_data_uri(verify_url, box_size=4, border=1)
+
+    kind = str(credential.get("credential_kind") or "COURSE_CERT").upper()
+    verification_code = str(credential["verification_code"])
+    title_ar = str(credential.get("title_ar") or credential.get("title_en") or "Certificate")
+    title_en = str(credential.get("title_en") or credential.get("title_ar") or "Certificate")
+    score_val = float(credential["score_percent"]) if credential.get("score_percent") is not None else None
+    hours_val = float(credential["total_hours"]) if credential.get("total_hours") is not None else None
+    cefr_level = credential.get("cefr_level")
+    breakdown = credential.get("course_breakdown_json") or []
+    if isinstance(breakdown, str):
+        try:
+            breakdown = json.loads(breakdown)
+        except ValueError:
+            breakdown = []
+    issued_at = credential.get("issued_at")
+    if hasattr(issued_at, "strftime"):
+        issued_date_label = issued_at.strftime("%Y-%m-%d")
+    else:
+        issued_date_label = str(issued_at or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
+    sig_prefix = str(credential.get("signature_sha256") or "")[:16].upper()
+
+    if kind == "CONFIRMATION_LETTER":
+        html_doc = _build_confirmation_letter_html(
+            branding=branding,
+            locale=locale,
+            verification_code=verification_code,
+            paired_verification_code=paired_verification_code,
+            holder_name_primary=holder_name_primary,
+            holder_name_secondary=holder_name_secondary,
+            holder_email=credential.get("holder_email"),
+            title_ar=title_ar,
+            title_en=title_en,
+            score_percent=score_val,
+            total_hours=hours_val,
+            course_breakdown=breakdown if isinstance(breakdown, list) else [],
+            issued_date_label=issued_date_label,
+            verify_url=verify_url,
+            qr_data_uri=qr_uri,
+            signature_prefix=sig_prefix,
+        )
+        page_size = "A4"
+    elif kind in {"PROGRAM_CERT", "MASTER_TRACK_CERT"}:
+        html_doc = _build_program_certificate_html(
+            branding=branding,
+            locale=locale,
+            verification_code=verification_code,
+            credential_kind=kind,
+            program_type=program_type,
+            holder_name_primary=holder_name_primary,
+            holder_name_secondary=holder_name_secondary,
+            title_ar=title_ar,
+            title_en=title_en,
+            score_percent=score_val,
+            total_hours=hours_val,
+            course_count=len(breakdown) if isinstance(breakdown, list) else 0,
+            issued_date_label=issued_date_label,
+            verify_url=verify_url,
+            qr_data_uri=qr_uri,
+            signature_prefix=sig_prefix,
+        )
+        page_size = "A4-landscape"
+    else:
+        html_doc = _build_course_certificate_html(
+            branding=branding,
+            locale=locale,
+            verification_code=verification_code,
+            credential_kind=kind,
+            holder_name_primary=holder_name_primary,
+            holder_name_secondary=holder_name_secondary,
+            title_ar=title_ar,
+            title_en=title_en,
+            score_percent=score_val,
+            total_hours=hours_val,
+            cefr_level=cefr_level,
+            issued_date_label=issued_date_label,
+            verify_url=verify_url,
+            qr_data_uri=qr_uri,
+            signature_prefix=sig_prefix,
+        )
+        page_size = "A4-landscape"
+
+    fetcher = _build_confined_url_fetcher(tenant.slug, media_root=media_root)
+    pdf_bytes = HTML(string=html_doc, url_fetcher=fetcher).write_pdf()
+    sha256_hash = hashlib.sha256(pdf_bytes).hexdigest()
+    safe_code = _SAFE_FILENAME_RE.sub("_", verification_code).strip("_") or "credential"
+
+    return RenderedBrandedPDF(
+        pdf_bytes=pdf_bytes,
+        sha256_hash=sha256_hash,
+        verification_token=verification_code,
+        verify_url=verify_url,
+        filename=f"{safe_code}_{kind.lower()}_{'ar' if locale.startswith('ar') else 'en'}.pdf",
+        branding_scope="tenant",
+        doc_type=kind,
+        title_en=title_en,
+        title_ar=title_ar,
+        page_size=page_size,
+        metadata={
+            "verification_code": verification_code,
+            "holder_full_name": holder_name_primary,
+            "credential_kind": kind,
+        },
+    )

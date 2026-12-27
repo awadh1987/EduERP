@@ -17,6 +17,7 @@ import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModal
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
 import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
+import PortalStackableCredentialsTab from "@/components/portal/PortalStackableCredentialsTab";
 import StudentAffairsPortalTab from "@/components/portal/StudentAffairsPortalTab";
 import PortalLmsCoursePlayer from "@/components/portal/PortalLmsCoursePlayer";
 import PortalExamPlayer from "@/components/portal/PortalExamPlayer";
@@ -225,7 +226,7 @@ export default function ParentStudentPortal() {
   const [data, setData] = useState<PortalOverviewData | null>(null);
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [portalTab, setPortalTab] = useState<
-    "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "student_affairs" | "lms" | "teacher" | "messages"
+    "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "credentials" | "student_affairs" | "lms" | "teacher" | "messages"
   >("overview");
   const [studentTranscript, setStudentTranscript] = useState<{
     enrolled_credit_hours: number;
@@ -707,13 +708,19 @@ export default function ParentStudentPortal() {
       list.push(["student_affairs", "Academic & Student Affairs", "الخدمات الأكاديمية وشؤون الطلاب"]);
       list.push(["timetable", "Class Schedule", "جدول المحاضرات"]);
       list.push(["grades", "GPA, Transcript & Exams", "المعدل والسجل الأكاديمي والاختبارات"]);
-      if (enabledModules.lms !== false) list.push(["lms", "LMS & Live Lectures", "المقررات والمحاضرات المباشرة"]);
+      if (enabledModules.lms !== false) {
+        list.push(["lms", "LMS & Live Lectures", "المقررات والمحاضرات المباشرة"]);
+        list.push(["credentials", "My Programs & Certificates", "الشهادات والبرامج التراكمية"]);
+      }
       if (enabledModules.library !== false) list.push(["library", "Digital Library OPAC", "المكتبة الرقمية (OPAC)"]);
       list.push(["fees", "Tuition & Installments", "الرسوم والأقساط الجامعية"]);
       list.push(["documents", "Official Documents", "الوثائق والشهادات"]);
     } else if (portalMode === "TRAINEE_PORTAL") {
       list.push(["overview", "Enrolled Courses & Attendance", "الدورات المسجلة والحضور"]);
-      if (enabledModules.lms !== false) list.push(["lms", "Courses & Live Classes", "الدورات والفصول المباشرة"]);
+      if (enabledModules.lms !== false) {
+        list.push(["lms", "Courses & Live Classes", "الدورات والفصول المباشرة"]);
+        list.push(["credentials", "My Programs & Certificates", "الشهادات والبرامج التراكمية"]);
+      }
       list.push(["timetable", "Training Schedule", "جدول الدورات"]);
       if (enabledModules.remote_exams !== false) list.push(["grades", "Assessments & Grades", "التقييمات والاختبارات"]);
       list.push(["documents", "QR Completion Certificates", "شهادات الإتمام (QR) والوثائق"]);
@@ -739,6 +746,7 @@ export default function ParentStudentPortal() {
       list.push(["documents", "My Documents & Downloads", "الوثائق والملفات"]);
       if (enabledModules.lms !== false) {
         list.push(["lms", "LMS & Live Classes", "الدروس والفصول المباشرة"]);
+        list.push(["credentials", "My Programs & Certificates", "الشهادات والبرامج التراكمية"]);
       }
     }
     if (data?.teacher_profile) {
@@ -1734,6 +1742,12 @@ export default function ParentStudentPortal() {
 
             {portalTab === "documents" && (
               <PortalDocumentsTab activeChildId={activeChild?.id} />
+            )}
+
+            {portalTab === "credentials" && (
+              <PortalStackableCredentialsTab
+                onOpenCourseInLms={() => setPortalTab("lms")}
+              />
             )}
 
             {portalTab === "student_affairs" && (

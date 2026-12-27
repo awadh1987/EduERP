@@ -557,6 +557,12 @@ export default function YemeniUniversityPublicPortal({
                 </button>
               );
             })}
+            <Link
+              href="/verify"
+              className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+            >
+              ✓ {isAr ? "التحقق من الشهادات" : "Verify Certificate"}
+            </Link>
           </nav>
         </div>
       </header>

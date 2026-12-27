@@ -15,6 +15,7 @@ import AppropriationsGrantsPanel from "@/components/dashboard/AppropriationsGran
 import NurseryCareLogPanel from "@/components/dashboard/NurseryCareLogPanel";
 import GroupExecutiveOverviewPanel from "@/components/dashboard/GroupExecutiveOverviewPanel";
 import UniversityAdmissionsAndAffairsPanel from "@/components/dashboard/UniversityAdmissionsAndAffairsPanel";
+import StackableCredentialsStudioPanel from "@/components/dashboard/StackableCredentialsStudioPanel";
 import {
   NextBulkImportExportModal,
   NextPersistentTopbar,
@@ -80,6 +81,7 @@ type ModuleId =
   | "live_classrooms"
   | "video_studio"
   | "lms_insights"
+  | "stackable_credentials"
   | "approvals"
   | "approval_workflows"
   | "finance_gl"
@@ -127,6 +129,7 @@ const MODULE_NAV: Array<{
   { id: "live_classrooms", group: "academic", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة", moduleKey: "lms" },
   { id: "video_studio", group: "academic", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط", moduleKey: "lms" },
   { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني", moduleKey: "lms" },
+  { id: "stackable_credentials", group: "academic", label_en: "Stackable Programs & Credentials", label_ar: "البرامج التراكمية والشهادات الموثّقة", moduleKey: "lms" },
   { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
   { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
   { id: "finance_gl", group: "finance_ops", label_en: "General Ledger & Reports", label_ar: "المحاسبة العامة والتقارير" },
@@ -1338,6 +1341,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "live_classrooms" && <LiveClassroomStudioPanel campusId={activeCampusId} />}
           {activeModule === "video_studio" && <VideoMediaStudioPanel campusId={activeCampusId} />}
           {activeModule === "lms_insights" && <LmsCourseStudioPanel campusId={activeCampusId} initialTab="analytics" />}
+          {activeModule === "stackable_credentials" && <StackableCredentialsStudioPanel />}
           {activeModule === "approvals" && <LiveApprovalsPanel mode="inbox" onApprovalsChanged={refreshApprovalsCount} />}
           {activeModule === "approval_workflows" && <LiveApprovalsPanel mode="workflows" />}
 

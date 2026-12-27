@@ -115,6 +115,9 @@ export default function PlatformLandingPage({
             <a href="#pricing" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
               {isAr ? "الباقات والأسعار" : "Plans & Pricing"}
             </a>
+            <Link href="/verify" className="whitespace-nowrap font-semibold text-emerald-700 hover:text-emerald-900 dark:text-emerald-400">
+              {isAr ? "التحقق من الشهادات" : "Verify Certificate"}
+            </Link>
             <Link href="/register-school" className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">
               {isAr ? "تسجيل منشأة تعليمية" : "Register Institution"}
             </Link>

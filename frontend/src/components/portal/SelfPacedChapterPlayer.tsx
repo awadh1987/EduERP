@@ -122,6 +122,29 @@ interface MasteryQuizDetail {
   }>;
 }
 
+interface IssuedCredentialBadge {
+  id: string;
+  verification_code: string;
+  credential_kind: string;
+  title_ar: string;
+  title_en: string;
+  pdf_url_ar: string;
+  pdf_url_en: string;
+  verify_url: string;
+  linkedin_add_url: string;
+}
+
+interface UnlockedProgramBadge {
+  program_id: string;
+  program_code: string;
+  program_type: string;
+  title_ar: string;
+  title_en: string;
+  newly_unlocked: boolean;
+  program_credential?: IssuedCredentialBadge | null;
+  confirmation_letter?: IssuedCredentialBadge | null;
+}
+
 interface MasteryQuizResult {
   attempt_number: number;
   score_percent: number;
@@ -134,6 +157,9 @@ interface MasteryQuizResult {
   retakes_unlimited: boolean;
   can_retake: boolean;
   completed_at: string | null;
+  course_credential?: IssuedCredentialBadge | null;
+  newly_issued_credentials?: IssuedCredentialBadge[];
+  unlocked_programs?: UnlockedProgramBadge[];
   question_feedback: Array<{
     question_id: string;
     chosen_key: string | null;
@@ -894,6 +920,111 @@ export default function SelfPacedChapterPlayer({
                         {isAr ? "العودة للفصول" : "Return to Chapters"}
                       </button>
                     </div>
+
+                    {/* Phase U3: Newly Issued Course Certificate Banner */}
+                    {quizResult.passed && quizResult.course_credential && (
+                      <div className="mt-4 rounded-xl border border-emerald-300 bg-white/90 p-3.5 text-slate-900 space-y-2 dark:border-emerald-500/40 dark:bg-slate-900/80 dark:text-white">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
+                            🏅 {isAr ? "تم إصدار شهادة المقرر الموثّقة فوراً!" : "Verifiable Course Certificate Issued!"}
+                          </div>
+                          <span dir="ltr" className="rounded-md bg-emerald-100 px-2 py-0.5 font-mono text-[11px] font-extrabold text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
+                            {quizResult.course_credential.verification_code}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <a
+                            href={isAr ? quizResult.course_credential.pdf_url_ar : quizResult.course_credential.pdf_url_en}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-500"
+                          >
+                            📄 {isAr ? "تحميل الشهادة PDF" : "Download PDF"}
+                          </a>
+                          <a
+                            href={quizResult.course_credential.linkedin_add_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-lg bg-[#0A66C2] px-3 py-1.5 text-[11px] font-extrabold text-white hover:opacity-90"
+                          >
+                            in · {isAr ? "إضافة إلى LinkedIn" : "Add to LinkedIn"}
+                          </a>
+                          <a
+                            href={`/verify?code=${encodeURIComponent(quizResult.course_credential.verification_code)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-800 dark:border-white/20 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            🔍 {isAr ? "رابط التحقق العام" : "Public Verify"}
+                          </a>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Phase U3: Instant Stackable Program / Mini-MBA + Confirmation Letter Unlock Celebration */}
+                    {quizResult.passed &&
+                      Array.isArray(quizResult.unlocked_programs) &&
+                      quizResult.unlocked_programs.length > 0 && (
+                        <div className="mt-3 space-y-2.5">
+                          {quizResult.unlocked_programs.map((prog) => (
+                            <div
+                              key={prog.program_id}
+                              className="rounded-xl border-2 border-amber-400 bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-100 p-4 text-amber-950 space-y-2 dark:border-amber-500 dark:from-amber-950/60 dark:via-slate-900 dark:to-amber-950/40 dark:text-amber-100"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-sm font-extrabold">
+                                  🏆{" "}
+                                  {isAr
+                                    ? `مبروك! أتممت البرنامج التراكمي: ${prog.title_ar}`
+                                    : `Unlocked Stackable Program: ${prog.title_en}`}
+                                </div>
+                                {prog.program_credential && (
+                                  <span dir="ltr" className="rounded-md bg-amber-200/90 px-2 py-0.5 font-mono text-[11px] font-extrabold text-amber-950 dark:bg-amber-900 dark:text-amber-100">
+                                    {prog.program_credential.verification_code}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] opacity-85">
+                                {isAr
+                                  ? "تم إصدار شهادة البرنامج التراكمي وخطاب التأكيد الرسمي الموقّع بكشف درجاتك تلقائياً!"
+                                  : "Your Program/Master Certificate and Signed Letter of Confirmation with full course score breakdown are now issued!"}
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                {prog.program_credential && (
+                                  <>
+                                    <a
+                                      href={isAr ? prog.program_credential.pdf_url_ar : prog.program_credential.pdf_url_en}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-amber-500"
+                                    >
+                                      🏆 {isAr ? "تحميل شهادة البرنامج PDF" : "Download Program Cert PDF"}
+                                    </a>
+                                    <a
+                                      href={prog.program_credential.linkedin_add_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded-lg bg-[#0A66C2] px-3 py-1.5 text-[11px] font-extrabold text-white hover:opacity-90"
+                                    >
+                                      in · LinkedIn
+                                    </a>
+                                  </>
+                                )}
+                                {prog.confirmation_letter && (
+                                  <a
+                                    href={isAr ? prog.confirmation_letter.pdf_url_ar : prog.confirmation_letter.pdf_url_en}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-600"
+                                  >
+                                    📜 {isAr ? "تحميل خطاب التأكيد الموقّع PDF" : "Signed Confirmation Letter PDF"}
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                   </div>
 
                   {/* Per-question review */}

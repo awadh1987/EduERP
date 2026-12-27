@@ -333,6 +333,7 @@ class TestHigherEdPhaseU1Integration(unittest.TestCase):
                         {
                             "0030_higher_ed_admissions_and_student_affairs",
                             "0031_self_paced_chapters_audio_and_mastery",
+                            "0032_stackable_programs_and_verifiable_credentials",
                         },
                     )
 

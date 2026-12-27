@@ -37,8 +37,10 @@ from app.core.security import (
     get_current_user,
     has_permission,
 )
+import app.core.tenancy as tenancy_mod
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 from app.modules.ai.providers import AIRequest, DualEngineAIRouter, TenantAIPolicyConfig
+from app.modules.credentials.service import issue_course_and_evaluate_stackable_programs
 
 self_paced_router = APIRouter(tags=["LMS Self-Paced Chapters, Audio & Mastery"])
 
@@ -2199,6 +2201,7 @@ async def get_mastery_quiz(
 async def submit_mastery_quiz(
     course_id: UUID,
     payload: MasteryQuizSubmitPayload,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(
         _require_any_perm("lms.mastery_quiz.take", "lms.player.write", "lms.courses.read", "portal.self.read")
     ),
@@ -2341,6 +2344,20 @@ async def submit_mastery_quiz(
     ).mappings().one()
     await db.commit()
 
+    # Phase U3: Automatically issue Course Certificate & evaluate retroactive Stackable Programs when quiz_passed is True
+    credential_issuance: dict[str, Any] = {
+        "course_credential": None,
+        "newly_issued": [],
+        "unlocked_programs": [],
+    }
+    if bool(updated["quiz_passed"]):
+        async with tenancy_mod.ControlSessionLocal() as ctrl_db:
+            credential_issuance = await issue_course_and_evaluate_stackable_programs(
+                db, ctrl_db, tenant, current_user.user_id, str(course_id)
+            )
+            await db.commit()
+            await ctrl_db.commit()
+
     new_attempts = int(updated["quiz_attempts_count"])
     can_retake = retakes_unlim or (max_attempts is not None and new_attempts < max_attempts)
 
@@ -2362,4 +2379,7 @@ async def submit_mastery_quiz(
         "max_attempts": max_attempts,
         "can_retake": can_retake,
         "question_feedback": feedback,
+        "course_credential": credential_issuance["course_credential"],
+        "newly_issued_credentials": credential_issuance["newly_issued"],
+        "unlocked_programs": credential_issuance["unlocked_programs"],
     }

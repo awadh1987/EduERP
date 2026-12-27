@@ -385,6 +385,7 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                         "0029_institution_program_level_types",
                         "0030_higher_ed_admissions_and_student_affairs",
                         "0031_self_paced_chapters_audio_and_mastery",
+                        "0032_stackable_programs_and_verifiable_credentials",
                     },
                 )
                 trig_cnt = int(
@@ -779,7 +780,13 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
 
             async with ctrl_sm() as ctrl_db:
                 ctrl_ver = (await ctrl_db.execute(text("SELECT version_num FROM alembic_version_control"))).scalar_one()
-                self.assertEqual(ctrl_ver, "0009_sector_policy_and_nonprofit")
+                self.assertIn(
+                    ctrl_ver,
+                    {
+                        "0009_sector_policy_and_nonprofit",
+                        "0010_global_credential_registry",
+                    },
+                )
                 plan_id = (
                     await ctrl_db.execute(
                         text(

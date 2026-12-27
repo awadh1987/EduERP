@@ -219,7 +219,11 @@ def _sign_hmac(secret: str, raw_body: bytes, *, ts: int | None = None) -> tuple[
 class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
     def test_single_head_control_0007_and_tenant_0016(self) -> None:
         ctrl_heads, ctrl_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_control" / "versions")
-        self.assertEqual(ctrl_heads, ["0009_sector_policy_and_nonprofit"])
+        self.assertEqual(ctrl_heads, ["0010_global_credential_registry"])
+        self.assertEqual(
+            ctrl_revs["0010_global_credential_registry"],
+            "0009_sector_policy_and_nonprofit",
+        )
         self.assertEqual(
             ctrl_revs["0009_sector_policy_and_nonprofit"],
             "0008_expanded_institution_types",
@@ -234,7 +238,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0031_self_paced_chapters_audio_and_mastery"])
+        self.assertEqual(tenant_heads, ["0032_stackable_programs_and_verifiable_credentials"])
+        self.assertEqual(
+            tenant_revs["0032_stackable_programs_and_verifiable_credentials"],
+            "0031_self_paced_chapters_audio_and_mastery",
+        )
         self.assertEqual(
             tenant_revs["0031_self_paced_chapters_audio_and_mastery"],
             "0030_higher_ed_admissions_and_student_affairs",

@@ -353,6 +353,12 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "higher_ed.student_affairs.read",
             "higher_ed.student_affairs.write",
             "higher_ed.student_affairs.decide",
+            "credentials.programs.read",
+            "credentials.programs.write",
+            "credentials.issue.read",
+            "credentials.issue.write",
+            "credentials.issue.revoke",
+            "credentials.my.read",
         ],
     ),
     "REGISTRAR": (
@@ -374,6 +380,12 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "higher_ed.student_affairs.read",
             "higher_ed.student_affairs.write",
             "higher_ed.student_affairs.decide",
+            "credentials.programs.read",
+            "credentials.programs.write",
+            "credentials.issue.read",
+            "credentials.issue.write",
+            "credentials.issue.revoke",
+            "credentials.my.read",
         ],
     ),
     "FINANCE_MANAGER": (
@@ -442,6 +454,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "portal.library.read",
             "portal.library.reserve",
             "higher_ed.catalog.read",
+            "credentials.programs.read",
+            "credentials.issue.read",
+            "credentials.my.read",
         ],
     ),
     "TRANSPORT_MANAGER": (
@@ -472,6 +487,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "portal.library.read",
             "portal.library.reserve",
             "portal.textbooks.read",
+            "credentials.programs.read",
+            "credentials.my.read",
         ],
     ),
     "STUDENT": (
@@ -494,6 +511,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "portal.textbooks.read",
             "portal.student_affairs.read",
             "portal.student_affairs.write",
+            "credentials.programs.read",
+            "credentials.my.read",
         ],
     ),
 }
