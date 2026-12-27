@@ -14,6 +14,7 @@ import {
 import AppropriationsGrantsPanel from "@/components/dashboard/AppropriationsGrantsPanel";
 import NurseryCareLogPanel from "@/components/dashboard/NurseryCareLogPanel";
 import GroupExecutiveOverviewPanel from "@/components/dashboard/GroupExecutiveOverviewPanel";
+import UniversityAdmissionsAndAffairsPanel from "@/components/dashboard/UniversityAdmissionsAndAffairsPanel";
 import {
   NextBulkImportExportModal,
   NextPersistentTopbar,
@@ -64,6 +65,7 @@ import type { NextSubscriptionStatus } from "@/lib/phaseE10CommercialApi";
 
 type ModuleId =
   | "group_executive"
+  | "university_admissions"
   | "admissions"
   | "students"
   | "academic_grades"
@@ -110,6 +112,7 @@ const MODULE_NAV: Array<{
   moduleKey?: string;
 }> = [
   { id: "group_executive", group: "academic", label_en: "Group HQ Cross-Campus Overview", label_ar: "النظرة التنفيذية الموحدة للفروع", moduleKey: "group_consolidation" },
+  { id: "university_admissions", group: "academic", label_en: "University Admissions & Affairs", label_ar: "القبول الجامعي وشؤون الطلاب" },
   { id: "admissions", group: "academic", label_en: "Admissions & Registration", label_ar: "القبول والتسجيل" },
   { id: "students", group: "academic", label_en: "Student Affairs", label_ar: "شؤون الطلاب" },
   { id: "academic_grades", group: "academic", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
@@ -900,6 +903,15 @@ export default function SchoolAdminDashboard({
     return MODULE_NAV.filter((m) => {
       // Always keep Institution, Sector & Modules settings accessible so Tenant Admins can re-enable modules
       if (m.id === "institution_policy") return true;
+      if (m.id === "university_admissions") {
+        const instNorm = (institutionType || "").toUpperCase();
+        return (
+          instNorm === "COLLEGE_UNIVERSITY" ||
+          instNorm === "COLLEGE" ||
+          (instNorm === "MULTI_CAMPUS_GROUP" &&
+            Boolean(enabledModules.higher_ed_admissions || enabledModules.credit_hour_registration))
+        );
+      }
       if (m.id === "shareholders_equity") {
         const eqMode = tenantPolicy.equity_module_mode;
         if (eqMode === "GOVERNMENT_APPROPRIATIONS") {
@@ -919,7 +931,7 @@ export default function SchoolAdminDashboard({
       }
       return true;
     });
-  }, [enabledModules, tenantPolicy.equity_module_mode]);
+  }, [enabledModules, institutionType, tenantPolicy.equity_module_mode]);
 
   const navLabelFor = useCallback(
     (m: (typeof MODULE_NAV)[number], lang: "ar" | "en") => {
@@ -1297,6 +1309,11 @@ export default function SchoolAdminDashboard({
           {/* 0. Multi-Campus Group HQ Cross-Campus Executive Overview */}
           {activeModule === "group_executive" && (
             <GroupExecutiveOverviewPanel academicYearId={activeYearId} />
+          )}
+
+          {/* 0.5 Higher-Ed University Admissions, MOHE Catalog & Student Affairs */}
+          {activeModule === "university_admissions" && (
+            <UniversityAdmissionsAndAffairsPanel campusId={activeCampusId} />
           )}
 
           {/* 2–12 & 16–21 Delegated Full-CRUD Panels */}

@@ -337,6 +337,7 @@ class TestEduPhase2LmsLiveVideoStudioIntegration(unittest.TestCase):
                     "0027_sector_institution_workspace_settings",
                     "0028_phase_s2_nursery_care_and_group_ops",
                     "0029_institution_program_level_types",
+                    "0030_higher_ed_admissions_and_student_affairs",
                 },
             )
             trig_count = int(

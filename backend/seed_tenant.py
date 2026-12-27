@@ -345,6 +345,14 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "library.read",
             "tenant.settings.read",
             "finance.grants.read",
+            "higher_ed.catalog.read",
+            "higher_ed.catalog.write",
+            "higher_ed.admissions.read",
+            "higher_ed.admissions.write",
+            "higher_ed.admissions.provision",
+            "higher_ed.student_affairs.read",
+            "higher_ed.student_affairs.write",
+            "higher_ed.student_affairs.decide",
         ],
     ),
     "REGISTRAR": (
@@ -358,6 +366,14 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "documents.*",
             "approvals.read",
             "approvals.decide",
+            "higher_ed.catalog.read",
+            "higher_ed.catalog.write",
+            "higher_ed.admissions.read",
+            "higher_ed.admissions.write",
+            "higher_ed.admissions.provision",
+            "higher_ed.student_affairs.read",
+            "higher_ed.student_affairs.write",
+            "higher_ed.student_affairs.decide",
         ],
     ),
     "FINANCE_MANAGER": (
@@ -372,6 +388,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "approvals.decide",
             "hr.payroll.read",
             "reports.finance.*",
+            "higher_ed.admissions.read",
+            "higher_ed.student_affairs.read",
         ],
     ),
     "ACCOUNTANT": (
@@ -391,6 +409,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "approvals.read",
             "approvals.decide",
             "hr.payroll.read",
+            "higher_ed.admissions.read",
+            "higher_ed.student_affairs.read",
         ],
     ),
     "HR_MANAGER": (
@@ -421,6 +441,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "library.read",
             "portal.library.read",
             "portal.library.reserve",
+            "higher_ed.catalog.read",
         ],
     ),
     "TRANSPORT_MANAGER": (
@@ -471,6 +492,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "portal.library.read",
             "portal.library.reserve",
             "portal.textbooks.read",
+            "portal.student_affairs.read",
+            "portal.student_affairs.write",
         ],
     ),
 }
@@ -1345,6 +1368,16 @@ async def seed_tenant_database(
                     teacher_id=str(teacher_id),
                     grade_id_by_code={k: str(v) for k, v in grade_id_by_code.items()},
                 )
+
+        # Seed Yemeni University Faculties & Specializations (Phase U1) for COLLEGE_UNIVERSITY
+        if canonical_inst_type == "COLLEGE_UNIVERSITY":
+            from app.modules.higher_ed.catalog_seed import seed_yemeni_university_catalog
+
+            await seed_yemeni_university_catalog(
+                conn,
+                campus_id=str(campus_id),
+                academic_year_id=str(ay_id),
+            )
 
         # Seed default multi-stage Approval Engine workflows (Phase E8.2: PRIVATE & PUBLIC)
         from app.modules.approvals.seed_workflows import seed_default_approval_workflows_db

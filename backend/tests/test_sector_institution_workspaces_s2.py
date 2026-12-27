@@ -404,6 +404,7 @@ class TestSectorInstitutionWorkspacesPhaseS2(unittest.TestCase):
                             {
                                 "0028_phase_s2_nursery_care_and_group_ops",
                                 "0029_institution_program_level_types",
+                                "0030_higher_ed_admissions_and_student_affairs",
                             },
                         )
                         uni_admin = await self._seed_admin_user(udb, "SUPER_ADMIN")

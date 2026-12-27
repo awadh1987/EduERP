@@ -32,6 +32,14 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
   const [handoffPending, setHandoffPending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [resetRequested, setResetRequested] = useState(false);
+  const [forcePasswordModal, setForcePasswordModal] = useState<{ open: boolean; roles: string[] }>({
+    open: false,
+    roles: [],
+  });
+  const [newPersonalPassword, setNewPersonalPassword] = useState("");
+  const [confirmPersonalPassword, setConfirmPersonalPassword] = useState("");
+  const [activateBusy, setActivateBusy] = useState(false);
+  const [activateError, setActivateError] = useState<string | null>(null);
 
   // Forward ?reset_token=... links directly to /reset-password
   useEffect(() => {
@@ -111,9 +119,10 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
 
       const data = await clientApiFetch<{
         access_token: string;
+        must_change_password?: boolean;
         dashboard_url?: string;
         portal_url?: string;
-        user: { roles: string[] };
+        user: { roles: string[]; must_change_password?: boolean };
       }>("/api/v1/auth/login", {
         method: "POST",
         locale,
@@ -121,6 +130,10 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
       });
 
       const roles = data.user?.roles ?? [];
+      if (data.must_change_password || data.user?.must_change_password) {
+        setForcePasswordModal({ open: true, roles });
+        return;
+      }
       const isFamily = roles.length > 0 && roles.every((r) => r === "PARENT" || r === "STUDENT");
       const targetPath = isFamily ? "/portal" : "/dashboard";
       router.push(targetPath);
@@ -128,6 +141,31 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
       setErrorMsg(err instanceof Error ? err.message : "Invalid credentials.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleActivateFirstLoginPassword(e: React.FormEvent) {
+    e.preventDefault();
+    setActivateError(null);
+    if (newPersonalPassword !== confirmPersonalPassword) {
+      setActivateError(isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match.");
+      return;
+    }
+    setActivateBusy(true);
+    try {
+      await clientApiFetch("/api/v1/auth/complete-first-login-password", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ new_password: newPersonalPassword }),
+      });
+      const roles = forcePasswordModal.roles;
+      setForcePasswordModal({ open: false, roles: [] });
+      const isFamily = roles.length > 0 && roles.every((r) => r === "PARENT" || r === "STUDENT");
+      router.push(isFamily ? "/portal" : "/dashboard");
+    } catch (err: unknown) {
+      setActivateError(err instanceof Error ? err.message : "Password activation failed.");
+    } finally {
+      setActivateBusy(false);
     }
   }
 
@@ -222,7 +260,7 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
           <form onSubmit={handleLogin} className="mt-5 space-y-4 text-sm">
             <div>
               <label className="block text-xs font-semibold text-slate-700">
-                {isAr ? "البريد الإلكتروني أو اسم المستخدم" : "Email or Username"}
+                {isAr ? "البريد الإلكتروني أو الرقم الأكاديمي أو اسم المستخدم" : "Email, Academic ID, or Username"}
               </label>
               <input
                 required
@@ -293,6 +331,59 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
           </form>
         </div>
       </main>
+
+      {forcePasswordModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <h2 style={{ color: "var(--brand-primary)" }} className="text-lg font-bold">
+              {isAr ? "تعيين كلمة المرور الشخصية (الدخول الأول)" : "Set Personal Password (First Login)"}
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              {isAr
+                ? "يرجى تعيين كلمة مرور شخصية قوية لتفعيل حسابك الجامعي قبل الدخول إلى البوابة."
+                : "Please set a strong personal password to activate your account before entering."}
+            </p>
+            {activateError && (
+              <div className="mt-3 rounded-md border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
+                {activateError}
+              </div>
+            )}
+            <form onSubmit={handleActivateFirstLoginPassword} className="mt-4 space-y-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isAr ? "كلمة المرور الجديدة" : "New Password"}
+                </label>
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  dir="ltr"
+                  value={newPersonalPassword}
+                  onChange={(e) => setNewPersonalPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isAr ? "تأكيد كلمة المرور" : "Confirm Password"}
+                </label>
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  dir="ltr"
+                  value={confirmPersonalPassword}
+                  onChange={(e) => setConfirmPersonalPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <NextActionButton type="submit" variant="primary" pill disabled={activateBusy} className="w-full py-2 text-sm">
+                {activateBusy ? (isAr ? "جارٍ التفعيل..." : "Activating...") : isAr ? "حفظ والدخول" : "Activate & Continue"}
+              </NextActionButton>
+            </form>
+          </div>
+        </div>
+      )}
 
       {!brand.hide_platform_branding && (
         <footer className="py-4 text-center text-xs text-slate-400">

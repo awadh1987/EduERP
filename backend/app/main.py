@@ -62,6 +62,7 @@ from app.modules.finance.core_accounting_router import core_accounting_router
 from app.modules.finance.router import finance_router
 from app.modules.finance.subledgers_router import subledgers_router
 from app.modules.finance.tuition_router import tuition_router
+from app.modules.higher_ed.router import higher_ed_router
 from app.modules.hr.router import hr_router
 from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
@@ -249,6 +250,7 @@ app.include_router(super_admin_backup_v1_router)
 app.include_router(auth_router)
 app.include_router(sis_router)
 app.include_router(academics_router)
+app.include_router(higher_ed_router)
 app.include_router(curricula_router)
 app.include_router(remote_exams_router)
 app.include_router(attendance_router)

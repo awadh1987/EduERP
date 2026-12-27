@@ -78,8 +78,17 @@ _forgot_password_limiter = SlidingWindowRateLimiter(
 # Request / Response Schemas
 # ------------------------------------------------------------------
 class LoginRequest(BaseModel):
-    identifier: str = Field(..., min_length=2, max_length=255, description="Username, email, or phone")
+    identifier: str = Field(..., min_length=2, max_length=255, description="Username, email, phone, or University Academic ID")
     password: str = Field(..., min_length=1, max_length=256)
+    role: str | None = Field(
+        default=None,
+        max_length=40,
+        description="Optional portal role assertion (STUDENT, TEACHER/INSTRUCTOR, ADMIN/SUPERVISOR)",
+    )
+
+
+class CompleteFirstLoginPasswordPayload(BaseModel):
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 class RefreshTokenRequest(BaseModel):
@@ -164,6 +173,7 @@ def _serialize_user_summary(user: AuthenticatedUser) -> dict[str, Any]:
         "avatar_url": user.avatar_url,
         "theme_preference": user.theme_preference or DEFAULT_THEME_PREFERENCE,
         "password_changed_at": user.password_changed_at,
+        "must_change_password": bool(user.must_change_password),
         "roles": user.roles,
         "campus_ids": user.campus_ids,
         "has_all_campus_access": user.has_all_campus_access,
@@ -230,17 +240,22 @@ async def login(
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Authenticates a tenant user and issues JWT access & refresh tokens (JSON + HttpOnly cookies)."""
+    """Authenticates a tenant user (email, username, phone, or University Academic ID) and issues JWT tokens."""
     identifier = payload.identifier.strip()
     row = (
         await db.execute(
             text(
                 """
-                SELECT id::text AS id, password_hash, is_active
-                FROM users
-                WHERE LOWER(username) = LOWER(:ident)
-                   OR LOWER(email) = LOWER(:ident)
-                   OR phone = :ident
+                SELECT u.id::text AS id, u.password_hash, u.is_active
+                FROM users u
+                WHERE LOWER(u.username) = LOWER(:ident)
+                   OR LOWER(u.email) = LOWER(:ident)
+                   OR u.phone = :ident
+                   OR EXISTS (
+                       SELECT 1 FROM students s
+                       WHERE s.user_id = u.id
+                         AND LOWER(s.admission_no) = LOWER(:ident)
+                   )
                 LIMIT 1
                 """
             ),
@@ -258,12 +273,44 @@ async def login(
     if not row["is_active"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account is disabled. Contact school administration.",
+            detail="User account is disabled. Contact institution administration.",
         )
 
     user = await load_user_rbac_context(db, user_id=row["id"], tenant_id=tenant.tenant_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User context unavailable.")
+
+    if payload.role and payload.role.strip():
+        requested_role = payload.role.strip().upper()
+        user_roles_set = {r.upper() for r in user.roles}
+        admin_roles_set = {
+            "SUPER_ADMIN",
+            "PRINCIPAL",
+            "REGISTRAR",
+            "FINANCE_MANAGER",
+            "ACCOUNTANT",
+            "HR_MANAGER",
+            "MINISTRY_AUDITOR",
+        }
+        role_ok = False
+        if requested_role == "STUDENT":
+            role_ok = "STUDENT" in user_roles_set
+        elif requested_role in {"TEACHER", "INSTRUCTOR", "FACULTY"}:
+            role_ok = "TEACHER" in user_roles_set
+        elif requested_role in {"ADMIN", "SUPERVISOR"}:
+            role_ok = bool(user_roles_set & admin_roles_set)
+        else:
+            role_ok = requested_role in user_roles_set
+
+        if not role_ok:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "ROLE_MISMATCH",
+                    "message_ar": "نوع الحساب المختار لا يتطابق مع صلاحيات هذا الحساب.",
+                    "message_en": "Selected account role does not match this user's assigned role.",
+                },
+            )
 
     client_ip = (
         request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
@@ -282,7 +329,7 @@ async def login(
         campus_ids=user.campus_ids,
         roles=user.roles,
         locale=user.preferred_locale,
-        extra_claims={"tenant_slug": tenant.slug},
+        extra_claims={"tenant_slug": tenant.slug, "must_change_password": bool(user.must_change_password)},
     )
     refresh_token, _refresh_jti, refresh_ttl = create_refresh_token(
         tenant_id=tenant.tenant_id,
@@ -313,7 +360,126 @@ async def login(
         "tenant_url": tenant_base,
         "dashboard_url": f"{tenant_base}/dashboard",
         "portal_url": f"{tenant_base}/portal",
+        "must_change_password": bool(user.must_change_password),
         "user": _serialize_user_summary(user),
+    }
+
+
+@auth_router.post("/complete-first-login-password")
+async def complete_first_login_password(
+    payload: CompleteFirstLoginPasswordPayload,
+    request: Request,
+    response: Response,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Completes forced first-login password setup for newly provisioned Academic-ID accounts."""
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT password_hash, COALESCE(must_change_password, FALSE) AS must_change_password
+                FROM users
+                WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
+                """
+            ),
+            {"uid": current_user.user_id},
+        )
+    ).mappings().first()
+
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active user not found.")
+
+    if verify_password(payload.new_password, row["password_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New personal password must differ from your initial activation credential.",
+        )
+
+    try:
+        validate_strong_password(payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    client_ip = (
+        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        or (request.client.host if request.client else None)
+    )
+    await set_pg_audit_actor(db, current_user.user_id, client_ip=client_ip)
+
+    await db.execute(
+        text(
+            """
+            UPDATE users
+            SET password_hash = :pwd_hash,
+                must_change_password = FALSE,
+                password_changed_at = NOW(),
+                updated_at = NOW()
+            WHERE id = CAST(:uid AS uuid)
+            """
+        ),
+        {
+            "pwd_hash": hash_password(payload.new_password),
+            "uid": current_user.user_id,
+        },
+    )
+
+    await db.execute(
+        text(
+            """
+            INSERT INTO audit_logs (
+                actor_user_id, action, entity_table, entity_id, new_values
+            )
+            VALUES (
+                CAST(:uid AS uuid), 'PASSWORD_ACTIVATED', 'users', CAST(:uid AS uuid),
+                CAST(:meta AS jsonb)
+            )
+            """
+        ),
+        {
+            "uid": current_user.user_id,
+            "meta": json.dumps({"must_change_password": False, "ip": client_ip}),
+        },
+    )
+
+    updated_user = await load_user_rbac_context(db, user_id=current_user.user_id, tenant_id=tenant.tenant_id)
+    assert updated_user is not None
+
+    access_token, _ajti, access_ttl = create_access_token(
+        tenant_id=tenant.tenant_id,
+        user_id=updated_user.user_id,
+        campus_ids=updated_user.campus_ids,
+        roles=updated_user.roles,
+        locale=updated_user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug, "must_change_password": False},
+    )
+    refresh_token, _rjti, refresh_ttl = create_refresh_token(
+        tenant_id=tenant.tenant_id,
+        user_id=updated_user.user_id,
+        campus_ids=updated_user.campus_ids,
+        roles=updated_user.roles,
+        locale=updated_user.preferred_locale,
+        extra_claims={"tenant_slug": tenant.slug},
+    )
+    _set_auth_cookies(
+        response,
+        request,
+        access_token=access_token,
+        access_ttl=access_ttl,
+        refresh_token=refresh_token,
+        refresh_ttl=refresh_ttl,
+    )
+
+    return {
+        "status": "password_activated",
+        "must_change_password": False,
+        "token_type": "bearer",
+        "access_token": access_token,
+        "expires_in": access_ttl,
+        "refresh_token": refresh_token,
+        "refresh_expires_in": refresh_ttl,
+        "user": _serialize_user_summary(updated_user),
     }
 
 

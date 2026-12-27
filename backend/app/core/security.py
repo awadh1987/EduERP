@@ -142,6 +142,7 @@ class AuthenticatedUser:
     avatar_url: str | None = None
     theme_preference: str = "obsidian-midnight"
     password_changed_at: str | None = None
+    must_change_password: bool = False
 
 
 # ------------------------------------------------------------------
@@ -423,7 +424,8 @@ async def load_user_rbac_context(
                        preferred_locale, is_active,
                        avatar_url,
                        COALESCE(theme_preference, 'obsidian-midnight') AS theme_preference,
-                       password_changed_at
+                       password_changed_at,
+                       COALESCE(must_change_password, FALSE) AS must_change_password
                 FROM users
                 WHERE id = CAST(:user_id AS uuid)
                 LIMIT 1
@@ -500,6 +502,7 @@ async def load_user_rbac_context(
         avatar_url=user_row.get("avatar_url"),
         theme_preference=user_row.get("theme_preference") or "obsidian-midnight",
         password_changed_at=pwd_changed.isoformat() if hasattr(pwd_changed, "isoformat") else (str(pwd_changed) if pwd_changed else None),
+        must_change_password=bool(user_row.get("must_change_password", False)),
     )
 
 

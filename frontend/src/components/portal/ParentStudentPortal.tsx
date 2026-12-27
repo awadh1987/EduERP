@@ -17,6 +17,7 @@ import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModal
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
 import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
+import StudentAffairsPortalTab from "@/components/portal/StudentAffairsPortalTab";
 import PortalLmsCoursePlayer from "@/components/portal/PortalLmsCoursePlayer";
 import PortalExamPlayer from "@/components/portal/PortalExamPlayer";
 import PortalLibraryTextbooksTab from "@/components/portal/PortalLibraryTextbooksTab";
@@ -224,7 +225,7 @@ export default function ParentStudentPortal() {
   const [data, setData] = useState<PortalOverviewData | null>(null);
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [portalTab, setPortalTab] = useState<
-    "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
+    "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "student_affairs" | "lms" | "teacher" | "messages"
   >("overview");
   const [studentTranscript, setStudentTranscript] = useState<{
     enrolled_credit_hours: number;
@@ -703,6 +704,7 @@ export default function ParentStudentPortal() {
       if (enabledModules.lms === true) list.push(["lms", "Learning Activities", "الأنشطة التعليمية"]);
     } else if (portalMode === "STUDENT_SELF_SERVICE") {
       list.push(["overview", "Semester Courses & Credits", "المقررات والساعات المعتمدة"]);
+      list.push(["student_affairs", "Academic & Student Affairs", "الخدمات الأكاديمية وشؤون الطلاب"]);
       list.push(["timetable", "Class Schedule", "جدول المحاضرات"]);
       list.push(["grades", "GPA, Transcript & Exams", "المعدل والسجل الأكاديمي والاختبارات"]);
       if (enabledModules.lms !== false) list.push(["lms", "LMS & Live Lectures", "المقررات والمحاضرات المباشرة"]);
@@ -1732,6 +1734,10 @@ export default function ParentStudentPortal() {
 
             {portalTab === "documents" && (
               <PortalDocumentsTab activeChildId={activeChild?.id} />
+            )}
+
+            {portalTab === "student_affairs" && (
+              <StudentAffairsPortalTab studentId={activeChild?.id} />
             )}
 
             {portalTab === "messages" && (

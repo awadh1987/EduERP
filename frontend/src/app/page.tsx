@@ -4,6 +4,7 @@ import { fetchTenantBranding, resolveTenantBootstrapStatus } from "./layout";
 import { DEFAULT_LANDING_PAGE, type SchoolLandingData } from "@/lib/api";
 import PlatformLandingPage from "@/components/public/PlatformLandingPage";
 import SchoolLandingPage from "@/components/public/SchoolLandingPage";
+import YemeniUniversityPublicPortal from "@/components/public/YemeniUniversityPublicPortal";
 import UnregisteredSubdomainScreen from "@/components/public/UnregisteredSubdomainScreen";
 import {
   buildDefaultNextPlatformDeck,
@@ -176,6 +177,19 @@ export default async function HomePage() {
     brand.brand_name_en,
     brand.brand_name_ar,
   );
+
+  const resolvedInstType = String(
+    bootstrapStatus.data?.institution_type || brand.institution_type || "",
+  ).toUpperCase();
+  if (resolvedInstType === "COLLEGE_UNIVERSITY" || resolvedInstType === "COLLEGE") {
+    return (
+      <YemeniUniversityPublicPortal
+        brand={brand}
+        page={page}
+        motionConfig={motionConfig}
+      />
+    );
+  }
 
   return <SchoolLandingPage brand={brand} page={page} motionConfig={motionConfig} />;
 }
