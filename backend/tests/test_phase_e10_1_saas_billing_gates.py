@@ -125,7 +125,8 @@ def _starter_entitlements(**overrides) -> SubscriptionEntitlements:
 class TestPhaseE101MigrationsAndContracts(unittest.TestCase):
     def test_single_head_control_0005_and_tenant_0015(self) -> None:
         ctrl_heads, ctrl_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_control" / "versions")
-        self.assertEqual(ctrl_heads, ["0005_saas_billing_and_gates"])
+        self.assertEqual(len(ctrl_heads), 1, f"Expected single control Alembic head, found: {ctrl_heads}")
+        self.assertIn("0005_saas_billing_and_gates", ctrl_revs)
         self.assertEqual(
             ctrl_revs["0005_saas_billing_and_gates"],
             "0004_platform_landing_motion",

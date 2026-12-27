@@ -49,6 +49,10 @@ from app.modules.hr.router import hr_router
 from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
 from app.modules.media.media_pipeline_router import media_pipeline_router
+from app.modules.onboarding.router import (
+    public_onboarding_router,
+    tenant_infrastructure_router,
+)
 from app.modules.operations.router import operations_router
 from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
@@ -155,6 +159,8 @@ app.include_router(comms_router)
 app.include_router(super_admin_router)
 app.include_router(super_admin_billing_router)
 app.include_router(tenant_billing_router)
+app.include_router(public_onboarding_router)
+app.include_router(tenant_infrastructure_router)
 app.include_router(external_db_router)
 app.include_router(cms_router)
 app.include_router(landing_motion_router)

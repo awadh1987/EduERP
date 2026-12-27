@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
@@ -29,6 +30,7 @@ class Settings(BaseSettings):
     POSTGRES_ADMIN_URL: str = "postgresql+asyncpg://erp_admin@postgres:5432/postgres"
     REDIS_URL: str = "redis://redis:6379/0"
     TENANT_DB_ENCRYPTION_KEY: str = ""
+    DB_ENCRYPTION_KEY: str = ""
     PLATFORM_ADMIN_API_KEY: str = ""
     BASE_DOMAIN: str = "erpdomain.com"
     EDGE_MODE: bool = False
@@ -102,10 +104,15 @@ def validate_production_secrets(env_map: dict[str, str] | None = None) -> list[s
 
 
 def _get_fernet() -> Fernet:
-    raw_key = (settings.TENANT_DB_ENCRYPTION_KEY or "").strip()
+    raw_key = (
+        settings.TENANT_DB_ENCRYPTION_KEY
+        or os.getenv("TENANT_DB_ENCRYPTION_KEY", "")
+        or settings.DB_ENCRYPTION_KEY
+        or os.getenv("DB_ENCRYPTION_KEY", "")
+    ).strip()
     if not raw_key or raw_key.startswith("CHANGE_ME"):
         raise RuntimeError(
-            "TENANT_DB_ENCRYPTION_KEY must be configured via environment variable before encrypting or decrypting tenant credentials."
+            "TENANT_DB_ENCRYPTION_KEY / DB_ENCRYPTION_KEY must be configured via environment variable before encrypting or decrypting tenant credentials."
         )
     digest = hashlib.sha256(raw_key.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
@@ -227,8 +234,9 @@ async def resolve_tenant(request: Request) -> TenantContext:
         )
 
     slug, custom_domain = extract_host_lookup(request)
-    cache_key = f"tenant:slug:{slug}" if slug else f"tenant:domain:{custom_domain}"
-    cached = await redis_client.get(cache_key)
+    cache_key = f"tenant:meta:slug:{slug}" if slug else f"tenant:meta:domain:{custom_domain}"
+    legacy_cache_key = f"tenant:slug:{slug}" if slug else f"tenant:domain:{custom_domain}"
+    cached = await redis_client.get(cache_key) or await redis_client.get(legacy_cache_key)
 
     if cached:
         data = json.loads(cached)
@@ -260,6 +268,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
                            COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
                     FROM tenants
                     WHERE LOWER(custom_domain) = :custom_domain
+                      AND COALESCE(custom_domain_status, 'TLS_ACTIVE') IN ('DNS_VERIFIED', 'TLS_ACTIVE')
                     LIMIT 1
                     """
                 )
@@ -291,11 +300,12 @@ async def resolve_tenant(request: Request) -> TenantContext:
             "hide_platform_branding": row["hide_platform_branding"],
         }
         serialized = json.dumps(data)
+        await redis_client.setex(f"tenant:meta:slug:{row['slug']}", 300, serialized)
         await redis_client.setex(f"tenant:slug:{row['slug']}", 300, serialized)
         if row["custom_domain"]:
-            await redis_client.setex(
-                f"tenant:domain:{row['custom_domain'].lower()}", 300, serialized
-            )
+            dom = row["custom_domain"].lower()
+            await redis_client.setex(f"tenant:meta:domain:{dom}", 300, serialized)
+            await redis_client.setex(f"tenant:domain:{dom}", 300, serialized)
 
     if data["status"] != "ACTIVE":
         raise HTTPException(
@@ -354,9 +364,31 @@ async def verify_external_db_connection(
 
 
 async def invalidate_tenant_cache(slug: str, custom_domain: str | None = None) -> None:
-    await redis_client.delete(f"tenant:slug:{slug.lower()}")
+    clean_slug = slug.strip().lower()
+    keys = [
+        f"tenant:meta:slug:{clean_slug}",
+        f"tenant:meta:{clean_slug}",
+        f"tenant:slug:{clean_slug}",
+    ]
     if custom_domain:
-        await redis_client.delete(f"tenant:domain:{custom_domain.lower()}")
+        clean_domain = custom_domain.strip().lower()
+        keys.extend(
+            [
+                f"tenant:meta:domain:{clean_domain}",
+                f"tenant:meta:{clean_domain}",
+                f"tenant:domain:{clean_domain}",
+            ]
+        )
+    for key in keys:
+        await redis_client.delete(key)
+
+
+async def evict_tenant_engine(tenant_id: str) -> None:
+    """Disposes and evicts a cached per-tenant async SQLAlchemy engine (e.g., on DB host/cred rotation)."""
+    _tenant_sessionmakers.pop(tenant_id, None)
+    engine = _tenant_engines.pop(tenant_id, None)
+    if engine is not None:
+        await engine.dispose()
 
 
 async def dispose_all_engines() -> None:

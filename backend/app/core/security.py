@@ -148,12 +148,30 @@ class AuthenticatedUser:
 # Password Hashing & Verification
 # ------------------------------------------------------------------
 def hash_password(plain_password: str) -> str:
-    return pwd_context.hash(plain_password)
+    try:
+        import bcrypt as _bcrypt
+
+        raw = plain_password.encode("utf-8")[:72]
+        return _bcrypt.hashpw(raw, _bcrypt.gensalt()).decode("utf-8")
+    except Exception:
+        return pwd_context.hash(plain_password)
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
     if not plain_password or not password_hash:
         return False
+    if password_hash.startswith(("$2a$", "$2b$", "$2y$")):
+        try:
+            import bcrypt as _bcrypt
+
+            return bool(
+                _bcrypt.checkpw(
+                    plain_password.encode("utf-8")[:72],
+                    password_hash.encode("utf-8"),
+                )
+            )
+        except Exception:
+            pass
     return pwd_context.verify(plain_password, password_hash)
 
 
