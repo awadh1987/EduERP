@@ -12,9 +12,10 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Header, status
 from pydantic import BaseModel, Field
@@ -23,6 +24,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import AuthenticatedUser, assert_campus_access, require_permission
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
+from app.modules.finance.gl_service import (
+    ACCOUNT_CANTEEN_SALES_REVENUE,
+    ACCOUNT_MAIN_CASH,
+    ACCOUNT_WALLET_DEPOSITS,
+    JournalLineInput,
+    post_journal_entry,
+    quantize_money,
+    resolve_locked_fx_rate,
+)
 
 campus_life_router = APIRouter(prefix="/api/v1/campus-life", tags=["Extended Campus-Life Modules"])
 
@@ -371,11 +381,14 @@ async def canteen_pos_wallet_checkout(
         if not check["allowed"]:
             raise HTTPException(status_code=409, detail=check["message"])
 
+    liab_code = str(wallet["liability_gl_code"] or ACCOUNT_WALLET_DEPOSITS)
+    if liab_code == "2150":
+        liab_code = ACCOUNT_WALLET_DEPOSITS
     gl = build_wallet_gl_journal(
         tx_type=body.tx_type,
         amount=body.amount,
         currency_code=wallet["currency_code"],
-        liability_gl_code=wallet["liability_gl_code"],
+        liability_gl_code=liab_code,
     )
 
     delta = body.amount if body.tx_type == "TOPUP" else -body.amount
@@ -383,11 +396,13 @@ async def canteen_pos_wallet_checkout(
         text(
             """
             UPDATE student_wallets
-            SET balance_amount = balance_amount + :delta, updated_at = NOW()
+            SET balance_amount = balance_amount + :delta,
+                liability_gl_code = :liab,
+                updated_at = NOW()
             WHERE id = CAST(:wid AS uuid)
             """
         ),
-        {"delta": delta, "wid": wallet["id"]},
+        {"delta": delta, "liab": liab_code, "wid": wallet["id"]},
     )
     tx_row = (
         await db.execute(
@@ -414,8 +429,59 @@ async def canteen_pos_wallet_checkout(
             },
         )
     ).mappings().one()
+
+    # Post real balanced, idempotent Double-Entry GL journal (ACC-H02 remediation)
+    campus_id = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(
+                    (SELECT campus_id FROM student_enrollments WHERE student_id = CAST(:sid AS uuid) ORDER BY enrolled_at DESC LIMIT 1),
+                    (SELECT id FROM campuses ORDER BY created_at ASC LIMIT 1)
+                )
+                """
+            ),
+            {"sid": str(body.student_id)},
+        )
+    ).scalar_one()
+    amt_dec = quantize_money(body.amount)
+    base_cur = (tenant.currency_code or "USD").upper()
+    tx_cur = str(wallet["currency_code"] or base_cur).upper()
+    today_dt = date.today()
+    fx = await resolve_locked_fx_rate(db, base_currency=base_cur, quote_currency=tx_cur, as_of_date=today_dt)
+    if body.tx_type == "TOPUP":
+        je_lines = [
+            JournalLineInput(account_code=ACCOUNT_MAIN_CASH, debit=amt_dec),
+            JournalLineInput(account_code=liab_code, credit=amt_dec),
+        ]
+        desc = f"Canteen Wallet Top-Up ({tx_row['id'][:8]})"
+    else:
+        je_lines = [
+            JournalLineInput(account_code=liab_code, debit=amt_dec),
+            JournalLineInput(account_code=ACCOUNT_CANTEEN_SALES_REVENUE, credit=amt_dec),
+        ]
+        desc = f"Canteen POS Purchase ({tx_row['id'][:8]})"
+    posted_je = await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=today_dt,
+        reference_type="CANTEEN",
+        reference_id=UUID(tx_row["id"]),
+        description=desc,
+        lines=je_lines,
+        created_by=current_user.user_id,
+        entry_prefix="CNT-JE",
+        currency_code=tx_cur,
+        fx_rate_used=fx,
+        base_currency=base_cur,
+        idempotency_key=f"canteen:{tx_row['id']}",
+    )
+    await db.execute(
+        text("UPDATE canteen_pos_transactions SET journal_entry_id = CAST(:je AS uuid) WHERE id = CAST(:tid AS uuid)"),
+        {"je": posted_je["journal_entry_id"], "tid": tx_row["id"]},
+    )
     await db.commit()
-    return {**dict(tx_row), "gl_journal": gl}
+    return {**dict(tx_row), "journal_entry_id": posted_je["journal_entry_id"], "gl_journal": gl, "posted_journal": posted_je}
 
 
 @campus_life_router.get("/substitutions")
@@ -555,28 +621,69 @@ async def list_student_wallets(
 @campus_life_router.post("/canteen/wallets", status_code=status.HTTP_201_CREATED)
 async def upsert_student_wallet(
     body: WalletUpsertPayload,
-    _user: AuthenticatedUser = Depends(require_permission("finance.receipts.write")),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.receipts.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
+    amt_dec = quantize_money(body.balance_amount)
+    tx_cur = body.currency_code.upper()
     row = (
         await db.execute(
             text(
                 """
                 INSERT INTO student_wallets (student_id, currency_code, balance_amount, daily_spend_cap, liability_gl_code)
-                VALUES (CAST(:sid AS uuid), :cur, :bal, :cap, '2150')
+                VALUES (CAST(:sid AS uuid), :cur, :bal, :cap, '2310')
                 ON CONFLICT (student_id) DO UPDATE
                 SET balance_amount = student_wallets.balance_amount + EXCLUDED.balance_amount,
                     daily_spend_cap = EXCLUDED.daily_spend_cap,
+                    liability_gl_code = '2310',
                     updated_at = NOW()
                 RETURNING id::text AS id, student_id::text AS student_id, currency_code,
                           balance_amount::float AS balance_amount, daily_spend_cap::float AS daily_spend_cap, is_frozen
                 """
             ),
-            {"sid": str(body.student_id), "cur": body.currency_code.upper(), "bal": body.balance_amount, "cap": body.daily_spend_cap},
+            {"sid": str(body.student_id), "cur": tx_cur, "bal": amt_dec, "cap": body.daily_spend_cap},
         )
     ).mappings().one()
+
+    posted_je = None
+    if amt_dec > Decimal("0.00"):
+        campus_id = (
+            await db.execute(
+                text(
+                    """
+                    SELECT COALESCE(
+                        (SELECT campus_id FROM student_enrollments WHERE student_id = CAST(:sid AS uuid) ORDER BY enrolled_at DESC LIMIT 1),
+                        (SELECT id FROM campuses ORDER BY created_at ASC LIMIT 1)
+                    )
+                    """
+                ),
+                {"sid": str(body.student_id)},
+            )
+        ).scalar_one()
+        base_cur = (tenant.currency_code or "USD").upper()
+        today_dt = date.today()
+        fx = await resolve_locked_fx_rate(db, base_currency=base_cur, quote_currency=tx_cur, as_of_date=today_dt)
+        posted_je = await post_journal_entry(
+            db,
+            campus_id=campus_id,
+            entry_date=today_dt,
+            reference_type="CANTEEN",
+            reference_id=UUID(row["id"]),
+            description=f"Student Wallet Deposit Top-Up ({row['student_id'][:8]})",
+            lines=[
+                JournalLineInput(account_code=ACCOUNT_MAIN_CASH, debit=amt_dec),
+                JournalLineInput(account_code=ACCOUNT_WALLET_DEPOSITS, credit=amt_dec),
+            ],
+            created_by=current_user.user_id,
+            entry_prefix="WLT-JE",
+            currency_code=tx_cur,
+            fx_rate_used=fx,
+            base_currency=base_cur,
+            idempotency_key=f"wlt-topup:{row['id']}:{uuid4().hex[:10]}",
+        )
     await db.commit()
-    return dict(row)
+    return {**dict(row), "journal_entry": posted_je}
 
 
 @campus_life_router.get("/canteen/transactions")

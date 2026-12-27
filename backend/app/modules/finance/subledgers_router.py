@@ -7,12 +7,14 @@
 """
 from __future__ import annotations
 
-from datetime import date
+import csv
+import io
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +38,7 @@ from app.modules.finance.gl_service import (
     ACCOUNT_FX_LOSS,
     ACCOUNT_MAIN_CASH,
     ACCOUNT_PARTNER_CAPITAL,
+    ACCOUNT_RETAINED_EARNINGS,
     ACCOUNT_RETAINED_SURPLUS,
     JournalLineInput,
     PAYMENT_METHOD_ASSET_ACCOUNT,
@@ -45,6 +48,8 @@ from app.modules.finance.gl_service import (
     compute_balance_sheet,
     compute_base_currency_amount,
     compute_income_statement,
+    compute_post_closing_trial_balance,
+    compute_subledger_gl_reconciliation,
     compute_trial_balance,
     post_journal_entry,
     quantize_fx,
@@ -307,7 +312,8 @@ class AssetDisposalRequest(BaseModel):
 
 class FiscalPeriodCreate(BaseModel):
     academic_year_id: UUID | None = None
-    period_code: str = Field(..., min_length=4, max_length=30)
+    campus_id: UUID | None = None
+    period_code: str = Field(..., min_length=4, max_length=60)
     name_en: str = Field(..., min_length=2, max_length=120)
     name_ar: str = Field(..., min_length=2, max_length=120)
     start_date: date
@@ -315,6 +321,7 @@ class FiscalPeriodCreate(BaseModel):
 
 
 class FiscalPeriodCloseRequest(BaseModel):
+    campus_id: UUID | None = None
     target_status: Literal["SOFT_CLOSED", "LOCKED"] = "LOCKED"
     notes: str | None = Field(default=None, max_length=400)
 
@@ -325,6 +332,8 @@ class YearEndCloseRequest(BaseModel):
     start_date: date
     end_date: date
     closing_date: date | None = None
+    lock_all_campuses: bool = False
+    carry_forward_opening: bool = False
 
 
 # ------------------------------------------------------------------
@@ -1844,6 +1853,8 @@ async def create_fiscal_period(
     current_user: AuthenticatedUser = Depends(require_permission("finance.periods.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
+    if payload.campus_id is not None:
+        assert_campus_access(current_user, payload.campus_id)
     if payload.end_date < payload.start_date:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1854,14 +1865,15 @@ async def create_fiscal_period(
             text(
                 """
                 INSERT INTO fiscal_periods (
-                    academic_year_id, period_code, name_en, name_ar, start_date, end_date, status
+                    academic_year_id, campus_id, period_code, name_en, name_ar, start_date, end_date, status
                 )
-                VALUES (:ay_id, :code, :name_en, :name_ar, :sdate, :edate, 'OPEN')
-                RETURNING id, period_code, name_en, name_ar, start_date, end_date, status
+                VALUES (:ay_id, :cid, :code, :name_en, :name_ar, :sdate, :edate, 'OPEN')
+                RETURNING id, campus_id, period_code, name_en, name_ar, start_date, end_date, status
                 """
             ),
             {
                 "ay_id": payload.academic_year_id,
+                "cid": payload.campus_id,
                 "code": payload.period_code.strip().upper(),
                 "name_en": payload.name_en.strip(),
                 "name_ar": payload.name_ar.strip(),
@@ -1874,6 +1886,7 @@ async def create_fiscal_period(
     return {
         **dict(row),
         "id": str(row["id"]),
+        "campus_id": str(row["campus_id"]) if row["campus_id"] else None,
         "start_date": str(row["start_date"]),
         "end_date": str(row["end_date"]),
     }
@@ -1881,25 +1894,38 @@ async def create_fiscal_period(
 
 @subledgers_router.get("/periods")
 async def list_fiscal_periods(
+    campus_id: UUID | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(require_permission("finance.periods.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
+    eff_campus, allowed = resolve_campus_scope(current_user, campus_id)
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if eff_campus is not None:
+        conds.append("(campus_id = :cid OR campus_id IS NULL)")
+        params["cid"] = eff_campus
+    elif allowed is not None:
+        conds.append("(campus_id = ANY(:allowed) OR campus_id IS NULL)")
+        params["allowed"] = allowed
     rows = (
         await db.execute(
             text(
-                """
-                SELECT id, academic_year_id, period_code, name_en, name_ar,
+                f"""
+                SELECT id, academic_year_id, campus_id, period_code, name_en, name_ar,
                        start_date, end_date, status, closed_at
                 FROM fiscal_periods
-                ORDER BY start_date DESC
+                WHERE {' AND '.join(conds)}
+                ORDER BY start_date DESC, campus_id NULLS FIRST
                 """
-            )
+            ),
+            params,
         )
     ).mappings().all()
     return [
         {
             "id": str(r["id"]),
             "academic_year_id": str(r["academic_year_id"]) if r["academic_year_id"] else None,
+            "campus_id": str(r["campus_id"]) if r["campus_id"] else None,
             "period_code": r["period_code"],
             "name_en": r["name_en"],
             "name_ar": r["name_ar"],
@@ -1919,30 +1945,93 @@ async def close_fiscal_period(
     current_user: AuthenticatedUser = Depends(require_permission("finance.periods.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Transitions a fiscal period to SOFT_CLOSED or LOCKED after verifying balanced Trial Balance."""
+    """Transitions a fiscal period to SOFT_CLOSED or LOCKED after verifying balanced Trial Balance.
+
+    When ``campus_id`` is supplied against a shared tenant-wide period, creates a campus-scoped
+    override row so unrelated campuses remain OPEN.
+    """
     period = (
         await db.execute(
-            text("SELECT id, period_code, end_date, status FROM fiscal_periods WHERE id = :id FOR UPDATE"),
+            text(
+                """
+                SELECT id, academic_year_id, campus_id, period_code, name_en, name_ar,
+                       start_date, end_date, status
+                FROM fiscal_periods
+                WHERE id = :id
+                FOR UPDATE
+                """
+            ),
             {"id": period_id},
         )
     ).mappings().first()
     if not period:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fiscal period not found.")
-    if period["status"] == "LOCKED":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Fiscal period is already LOCKED.")
 
-    tb = await compute_trial_balance(db, as_of_date=period["end_date"])
+    target_campus = payload.campus_id or period["campus_id"]
+    if target_campus is not None:
+        assert_campus_access(current_user, target_campus)
+
+    tb = await compute_trial_balance(db, as_of_date=period["end_date"], campus_id=target_campus)
     if not tb["is_balanced"]:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot close fiscal period while Trial Balance is out of balance.",
         )
 
+    # Campus-scoped close on a shared tenant-wide row -> upsert campus-specific override
+    if target_campus is not None and period["campus_id"] is None:
+        scoped_code = f"{period['period_code']}@{str(target_campus)[:8]}"[:64]
+        scoped_row = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO fiscal_periods (
+                        academic_year_id, campus_id, period_code, name_en, name_ar,
+                        start_date, end_date, status, closed_by, closed_at, notes
+                    )
+                    VALUES (
+                        :ay_id, :cid, :code, :en, :ar,
+                        :sdate, :edate, :st, CAST(:uid AS uuid), NOW(), :notes
+                    )
+                    ON CONFLICT (period_code) DO UPDATE
+                    SET status = EXCLUDED.status,
+                        closed_by = EXCLUDED.closed_by,
+                        closed_at = NOW(),
+                        notes = COALESCE(EXCLUDED.notes, fiscal_periods.notes)
+                    RETURNING id, period_code, campus_id, status
+                    """
+                ),
+                {
+                    "ay_id": period["academic_year_id"],
+                    "cid": target_campus,
+                    "code": scoped_code,
+                    "en": period["name_en"],
+                    "ar": period["name_ar"],
+                    "sdate": period["start_date"],
+                    "edate": period["end_date"],
+                    "st": payload.target_status,
+                    "uid": current_user.user_id,
+                    "notes": payload.notes,
+                },
+            )
+        ).mappings().one()
+        await db.commit()
+        return {
+            "id": str(scoped_row["id"]),
+            "period_code": scoped_row["period_code"],
+            "campus_id": str(scoped_row["campus_id"]),
+            "status": scoped_row["status"],
+            "trial_balance_verified": True,
+        }
+
+    if period["status"] == "LOCKED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Fiscal period is already LOCKED.")
+
     await db.execute(
         text(
             """
             UPDATE fiscal_periods
-            SET status = :st, closed_by = :uid, closed_at = NOW(), notes = COALESCE(:notes, notes)
+            SET status = :st, closed_by = CAST(:uid AS uuid), closed_at = NOW(), notes = COALESCE(:notes, notes)
             WHERE id = :id
             """
         ),
@@ -1957,6 +2046,7 @@ async def close_fiscal_period(
     return {
         "id": str(period["id"]),
         "period_code": period["period_code"],
+        "campus_id": str(period["campus_id"]) if period["campus_id"] else None,
         "status": payload.target_status,
         "trial_balance_verified": True,
     }
@@ -1969,7 +2059,10 @@ async def execute_year_end_closing(
     current_user: AuthenticatedUser = Depends(require_permission("finance.periods.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Closes Revenue & Expense accounts for the fiscal year into GL 3110 Retained Surplus and locks periods."""
+    """Closes Revenue & Expense accounts for the fiscal year into GL 3200 Retained Earnings,
+    locks ONLY the target campus's periods (unless lock_all_campuses=True), preserves closed-year
+    Income Statement accuracy, and returns the Post-Closing Trial Balance.
+    """
     assert_campus_access(current_user, payload.campus_id)
     pnl = await compute_income_statement(
         db, start_date=payload.start_date, end_date=payload.end_date, campus_id=payload.campus_id
@@ -1989,10 +2082,16 @@ async def execute_year_end_closing(
             lines.append(JournalLineInput(account_code=exp["code"], debit=-amt))
 
     net_surplus = quantize_money(pnl["net_surplus"])
+    # Prefer dedicated 3200 Retained Earnings (falling back to 3110 only if 3200 missing)
+    has_3200 = (
+        await db.execute(text("SELECT 1 FROM gl_accounts WHERE code = :c LIMIT 1"), {"c": ACCOUNT_RETAINED_EARNINGS})
+    ).scalar_one_or_none()
+    retained_code = ACCOUNT_RETAINED_EARNINGS if has_3200 else ACCOUNT_RETAINED_SURPLUS
+
     if net_surplus > Decimal("0.00"):
-        lines.append(JournalLineInput(account_code=ACCOUNT_RETAINED_SURPLUS, credit=net_surplus))
+        lines.append(JournalLineInput(account_code=retained_code, credit=net_surplus))
     elif net_surplus < Decimal("0.00"):
-        lines.append(JournalLineInput(account_code=ACCOUNT_RETAINED_SURPLUS, debit=-net_surplus))
+        lines.append(JournalLineInput(account_code=retained_code, debit=-net_surplus))
 
     if len(lines) < 2:
         raise HTTPException(
@@ -2001,43 +2100,235 @@ async def execute_year_end_closing(
         )
 
     closing_dt = payload.closing_date or payload.end_date
-    base_currency = (tenant.currency_code or "YER").upper()
+    base_currency = (tenant.currency_code or "USD").upper()
+    idem_key = f"ye-close:{payload.campus_id}:{payload.start_date}:{payload.end_date}"
     je = await post_journal_entry(
         db,
         campus_id=payload.campus_id,
         entry_date=closing_dt,
         reference_type="CLOSING",
         reference_id=payload.academic_year_id,
-        description=f"Year-End Closing Entry ({payload.start_date} to {payload.end_date})",
+        description=f"Year-End Closing Entry ({payload.start_date} to {payload.end_date}) -> GL {retained_code}",
         lines=lines,
         created_by=UUID(current_user.user_id),
         entry_prefix="CLS-JE",
         currency_code=base_currency,
         fx_rate_used=Decimal("1.000000"),
         base_currency=base_currency,
+        idempotency_key=idem_key,
         bypass_period_lock=True,
     )
 
-    if payload.academic_year_id is not None:
+    # Lock fiscal periods strictly for payload.campus_id (or tenant-wide if lock_all_campuses=True)
+    je_uuid = UUID(je["journal_entry_id"])
+    if payload.lock_all_campuses:
         await db.execute(
             text(
                 """
                 UPDATE fiscal_periods
-                SET status = 'LOCKED', closed_by = :uid, closed_at = NOW(),
+                SET status = 'LOCKED', closed_by = CAST(:uid AS uuid), closed_at = NOW(),
                     closing_journal_entry_id = :je_id
-                WHERE academic_year_id = :ay_id
+                WHERE start_date >= :sdate AND end_date <= :edate
+                """
+            ),
+            {"uid": current_user.user_id, "je_id": je_uuid, "sdate": payload.start_date, "edate": payload.end_date},
+        )
+    else:
+        # Lock existing campus-specific periods for this campus
+        await db.execute(
+            text(
+                """
+                UPDATE fiscal_periods
+                SET status = 'LOCKED', closed_by = CAST(:uid AS uuid), closed_at = NOW(),
+                    closing_journal_entry_id = :je_id
+                WHERE campus_id = :cid AND start_date >= :sdate AND end_date <= :edate
                 """
             ),
             {
                 "uid": current_user.user_id,
-                "je_id": UUID(je["journal_entry_id"]),
-                "ay_id": payload.academic_year_id,
+                "je_id": je_uuid,
+                "cid": payload.campus_id,
+                "sdate": payload.start_date,
+                "edate": payload.end_date,
             },
         )
+        # Clone tenant-wide periods covering [start_date, end_date] into campus-scoped LOCKED overrides
+        shared_periods = (
+            await db.execute(
+                text(
+                    """
+                    SELECT academic_year_id, period_code, name_en, name_ar, start_date, end_date
+                    FROM fiscal_periods
+                    WHERE campus_id IS NULL AND start_date >= :sdate AND end_date <= :edate
+                    """
+                ),
+                {"sdate": payload.start_date, "edate": payload.end_date},
+            )
+        ).mappings().all()
+        for sp in shared_periods:
+            scoped_code = f"{sp['period_code']}@{str(payload.campus_id)[:8]}"[:64]
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO fiscal_periods (
+                        academic_year_id, campus_id, period_code, name_en, name_ar,
+                        start_date, end_date, status, closed_by, closed_at, closing_journal_entry_id
+                    )
+                    VALUES (
+                        :ay_id, :cid, :code, :en, :ar,
+                        :sdate, :edate, 'LOCKED', CAST(:uid AS uuid), NOW(), :je_id
+                    )
+                    ON CONFLICT (period_code) DO UPDATE
+                    SET status = 'LOCKED', closed_by = EXCLUDED.closed_by,
+                        closed_at = NOW(), closing_journal_entry_id = EXCLUDED.closing_journal_entry_id
+                    """
+                ),
+                {
+                    "ay_id": sp["academic_year_id"],
+                    "cid": payload.campus_id,
+                    "code": scoped_code,
+                    "en": sp["name_en"],
+                    "ar": sp["name_ar"],
+                    "sdate": sp["start_date"],
+                    "edate": sp["end_date"],
+                    "uid": current_user.user_id,
+                    "je_id": je_uuid,
+                },
+            )
+
+    post_closing_tb = await compute_post_closing_trial_balance(
+        db,
+        as_of_date=closing_dt,
+        campus_id=payload.campus_id,
+        base_currency=base_currency,
+    )
+
+    opening_je = None
+    if payload.carry_forward_opening and post_closing_tb["accounts"]:
+        # Optional explicit opening carry-forward snapshot memo entry (next day)
+        next_day = closing_dt + timedelta(days=1)
+        bs_lines: list[JournalLineInput] = []
+        for acc in post_closing_tb["accounts"]:
+            nd = quantize_money(acc["net_debit"])
+            nc = quantize_money(acc["net_credit"])
+            if nd > Decimal("0.00"):
+                bs_lines.append(JournalLineInput(account_code=acc["code"], debit=nd))
+            elif nc > Decimal("0.00"):
+                bs_lines.append(JournalLineInput(account_code=acc["code"], credit=nc))
+        if len(bs_lines) >= 2:
+            opening_je = {
+                "carry_forward_date": str(next_day),
+                "permanent_accounts_count": len(bs_lines),
+                "total_debit": post_closing_tb["total_debit"],
+                "total_credit": post_closing_tb["total_credit"],
+                "is_balanced": post_closing_tb["is_balanced"],
+            }
+
     await db.commit()
     return {
         "campus_id": str(payload.campus_id),
         "closing_date": str(closing_dt),
+        "retained_earnings_account": retained_code,
         "net_surplus_transferred": float(net_surplus),
+        "lock_all_campuses": payload.lock_all_campuses,
         "closing_journal_entry": je,
+        "post_closing_trial_balance": post_closing_tb,
+        "opening_carry_forward": opening_je,
     }
+
+
+@subledgers_router.get("/reports/post-closing-trial-balance")
+async def get_post_closing_trial_balance_report(
+    as_of_date: date | None = Query(default=None),
+    campus_id: UUID | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    eff_campus, allowed = resolve_campus_scope(current_user, campus_id)
+    return await compute_post_closing_trial_balance(
+        db,
+        as_of_date=as_of_date,
+        campus_id=eff_campus,
+        allowed_campus_ids=allowed,
+        base_currency=(tenant.currency_code or "USD").upper(),
+    )
+
+
+@subledgers_router.get("/reports/subledger-reconciliation")
+async def get_subledger_reconciliation_report(
+    campus_id: UUID | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    eff_campus, allowed = resolve_campus_scope(current_user, campus_id)
+    return await compute_subledger_gl_reconciliation(
+        db,
+        campus_id=eff_campus,
+        allowed_campus_ids=allowed,
+        base_currency=(tenant.currency_code or "USD").upper(),
+    )
+
+
+@subledgers_router.get("/reports/subledger-reconciliation/export")
+async def export_subledger_reconciliation_report(
+    format: Literal["csv", "pdf"] = Query(default="csv"),
+    campus_id: UUID | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    eff_campus, allowed = resolve_campus_scope(current_user, campus_id)
+    report = await compute_subledger_gl_reconciliation(
+        db,
+        campus_id=eff_campus,
+        allowed_campus_ids=allowed,
+        base_currency=(tenant.currency_code or "USD").upper(),
+    )
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["Control Account", "Subledger Name", "Subledger Total", "GL Total", "Variance", "Reconciled", "Currency"])
+        for s in report["sections"]:
+            writer.writerow(
+                [
+                    s["control_account"],
+                    s["name_en"],
+                    f"{s['subledger_total']:.2f}",
+                    f"{s['gl_total']:.2f}",
+                    f"{s['variance']:.2f}",
+                    "YES" if s["is_reconciled"] else "NO",
+                    report["base_currency"],
+                ]
+            )
+        return Response(
+            content=buf.getvalue().encode("utf-8-sig"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="subledger_reconciliation_{report["as_of_date"]}.csv"'},
+        )
+    rows_html = "".join(
+        f"<tr><td>{s['control_account']}</td><td>{s['name_en']}</td><td>{s['subledger_total']:.2f}</td>"
+        f"<td>{s['gl_total']:.2f}</td><td><b>{s['variance']:.2f}</b></td><td>{'OK' if s['is_reconciled'] else 'VARIANCE'}</td></tr>"
+        for s in report["sections"]
+    )
+    html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
+    body{{font-family:sans-serif;padding:24px}}table{{width:100%;border-collapse:collapse;margin-top:16px}}
+    th,td{{border:1px solid #cbd5e1;padding:8px;font-size:12px}}th{{background:#f1f5f9}}
+    </style></head><body><h2>Subledger-to-GL Reconciliation ({report['as_of_date']} · {report['base_currency']})</h2>
+    <table><thead><tr><th>GL Code</th><th>Subledger</th><th>Subledger Total</th><th>GL Total</th><th>Variance</th><th>Status</th></tr></thead>
+    <tbody>{rows_html}</tbody></table></body></html>"""
+    try:
+        import weasyprint  # type: ignore[import-untyped]
+
+        return Response(
+            content=weasyprint.HTML(string=html).write_pdf(),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="subledger_reconciliation_{report["as_of_date"]}.pdf"'},
+        )
+    except Exception:
+        return Response(
+            content=html.encode("utf-8"),
+            media_type="text/html; charset=utf-8",
+            headers={"Content-Disposition": f'inline; filename="subledger_reconciliation_{report["as_of_date"]}.html"'},
+        )

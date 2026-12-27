@@ -2936,9 +2936,15 @@ class ShareholderUpsertPayload(BaseModel):
 @finance_router.post("/equity/shareholders", status_code=status.HTTP_201_CREATED)
 async def create_shareholder(
     payload: ShareholderUpsertPayload,
-    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
+    cap_dec = quantize_money(payload.capital_amount)
+    tx_cur = payload.currency_code.upper()
+    base_cur = (tenant.currency_code or "USD").upper()
+    today_dt = date.today()
+    fx = await resolve_locked_fx_rate(db, base_currency=base_cur, quote_currency=tx_cur, as_of_date=today_dt)
     row = (
         await db.execute(
             text(
@@ -2948,7 +2954,7 @@ async def create_shareholder(
                     shares_count, capital_amount, currency_code, fx_rate_used,
                     ownership_pct, direction, status, gl_account_code, notes
                 )
-                VALUES (:pc, :en, :ar, 'FOUNDER', 100, :cap, :cur, 1.0, :pct, 'CONTRIBUTION', 'ACTIVE', '3100', :notes)
+                VALUES (:pc, :en, :ar, 'FOUNDER', 100, :cap, :cur, :fx, :pct, 'CONTRIBUTION', 'ACTIVE', '3100', :notes)
                 RETURNING id::text AS id, partner_code, partner_name_en, partner_name_ar,
                           ownership_pct::float AS ownership_pct, capital_amount::float AS capital_amount, currency_code, status
                 """
@@ -2957,15 +2963,45 @@ async def create_shareholder(
                 "pc": payload.partner_code.strip().upper(),
                 "en": payload.partner_name_en.strip(),
                 "ar": payload.partner_name_ar.strip(),
-                "cap": payload.capital_amount,
-                "cur": payload.currency_code.upper(),
+                "cap": cap_dec,
+                "cur": tx_cur,
+                "fx": fx,
                 "pct": payload.ownership_pct,
                 "notes": payload.notes,
             },
         )
     ).mappings().one()
+
+    posted_je = None
+    if cap_dec > Decimal("0.00"):
+        campus_id = (
+            await db.execute(text("SELECT id FROM campuses ORDER BY created_at ASC LIMIT 1"))
+        ).scalar_one()
+        posted_je = await post_journal_entry(
+            db,
+            campus_id=campus_id,
+            entry_date=today_dt,
+            reference_type="EQUITY",
+            reference_id=UUID(row["id"]),
+            description=f"Partner Capital Contribution {row['partner_code']} ({row['partner_name_en']})",
+            lines=[
+                JournalLineInput(account_code="1102", debit=cap_dec),
+                JournalLineInput(account_code="3100", credit=cap_dec),
+            ],
+            created_by=current_user.user_id,
+            entry_prefix="EQ-JE",
+            currency_code=tx_cur,
+            fx_rate_used=fx,
+            base_currency=base_cur,
+            idempotency_key=f"sh-cap:{row['id']}",
+        )
+        await db.execute(
+            text("UPDATE shareholders_equity SET journal_entry_id = CAST(:je AS uuid) WHERE id = CAST(:id AS uuid)"),
+            {"je": posted_je["journal_entry_id"], "id": row["id"]},
+        )
+
     await db.commit()
-    return dict(row)
+    return {**dict(row), "journal_entry": posted_je}
 
 
 class ShareholderPatchPayload(BaseModel):

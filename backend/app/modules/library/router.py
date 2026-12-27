@@ -9,6 +9,7 @@ Supports:
 from __future__ import annotations
 
 import json
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Literal
@@ -22,6 +23,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.grade_matrix import CANONICAL_23_GRADES
 from app.core.security import AuthenticatedUser, require_permission
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
+from app.modules.finance.gl_service import (
+    ACCOUNT_LIBRARY_FINES_REVENUE,
+    ACCOUNT_MAIN_CASH,
+    ACCOUNT_TUITION_RECEIVABLE,
+    JournalLineInput,
+    post_journal_entry,
+    quantize_money,
+    resolve_locked_fx_rate,
+)
 
 library_router = APIRouter(prefix="/api/v1/library", tags=["Multi-Scope Library & E-Library"])
 
@@ -300,18 +310,21 @@ async def get_exam_curriculum_reading_lists(
 @library_router.post("/fines/post-to-gl", status_code=201)
 async def post_overdue_fine_to_ar_and_gl(
     body: LibraryFinePostPayload,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("operations.library.manage")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
+    cr_code = (body.credit_gl_code or ACCOUNT_LIBRARY_FINES_REVENUE).strip()
     gl_payload = build_library_fine_gl_entry(
         student_id=str(body.student_id),
         loan_id=str(body.loan_id),
         overdue_days=body.overdue_days,
         daily_rate=body.daily_rate,
         currency_code=body.currency_code,
-        debit_gl_code="1200",
-        credit_gl_code=body.credit_gl_code,
+        debit_gl_code=ACCOUNT_TUITION_RECEIVABLE,
+        credit_gl_code=cr_code,
     )
+    fine_amt = quantize_money(gl_payload["amount"])
     row = (
         await db.execute(
             text(
@@ -329,7 +342,7 @@ async def post_overdue_fine_to_ar_and_gl(
             {
                 "loan_id": str(body.loan_id),
                 "student_id": str(body.student_id),
-                "amount": gl_payload["amount"],
+                "amount": fine_amt,
                 "currency": gl_payload["currency_code"],
                 "dr_gl": gl_payload["debit_gl_code"],
                 "cr_gl": gl_payload["credit_gl_code"],
@@ -337,8 +350,120 @@ async def post_overdue_fine_to_ar_and_gl(
             },
         )
     ).mappings().one()
+
+    campus_id = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(
+                    (SELECT campus_id FROM student_enrollments WHERE student_id = CAST(:sid AS uuid) ORDER BY enrolled_at DESC LIMIT 1),
+                    (SELECT id FROM campuses ORDER BY created_at ASC LIMIT 1)
+                )
+                """
+            ),
+            {"sid": str(body.student_id)},
+        )
+    ).scalar_one()
+    base_cur = (tenant.currency_code or "USD").upper()
+    tx_cur = str(gl_payload["currency_code"]).upper()
+    today_dt = date.today()
+    fx = await resolve_locked_fx_rate(db, base_currency=base_cur, quote_currency=tx_cur, as_of_date=today_dt)
+    posted_je = await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=today_dt,
+        reference_type="LIBRARY_FINE",
+        reference_id=UUID(row["id"]),
+        description=f"Library Overdue Fine ({body.overdue_days}d) Loan {str(body.loan_id)[:8]}",
+        lines=[
+            JournalLineInput(account_code=ACCOUNT_TUITION_RECEIVABLE, debit=fine_amt),
+            JournalLineInput(account_code=cr_code, credit=fine_amt),
+        ],
+        created_by=current_user.user_id,
+        entry_prefix="LIB-JE",
+        currency_code=tx_cur,
+        fx_rate_used=fx,
+        base_currency=base_cur,
+        idempotency_key=f"lib-fine:{row['id']}",
+    )
+    await db.execute(
+        text("UPDATE library_fines SET journal_entry_id = CAST(:je AS uuid) WHERE id = CAST(:fid AS uuid)"),
+        {"je": posted_je["journal_entry_id"], "fid": row["id"]},
+    )
     await db.commit()
-    return {**dict(row), "gl_journal": gl_payload}
+    return {**dict(row), "journal_entry_id": posted_je["journal_entry_id"], "gl_journal": gl_payload, "posted_journal": posted_je}
+
+
+@library_router.post("/fines/{fine_id}/collect")
+async def collect_library_fine(
+    fine_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("operations.library.manage")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    fine = (
+        await db.execute(
+            text(
+                """
+                SELECT id, student_id, amount, currency_code, debit_gl_code, status, journal_entry_id
+                FROM library_fines WHERE id = :fid FOR UPDATE
+                """
+            ),
+            {"fid": fine_id},
+        )
+    ).mappings().first()
+    if not fine:
+        raise HTTPException(status_code=404, detail="Library fine not found.")
+    if fine["status"] == "PAID":
+        return {"id": str(fine["id"]), "status": "PAID", "idempotent_replay": True}
+    campus_id = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(
+                    (SELECT campus_id FROM journal_entries WHERE id = :je_id),
+                    (SELECT id FROM campuses ORDER BY created_at ASC LIMIT 1)
+                )
+                """
+            ),
+            {"je_id": fine["journal_entry_id"]},
+        )
+    ).scalar_one()
+    amt = quantize_money(fine["amount"])
+    base_cur = (tenant.currency_code or "USD").upper()
+    tx_cur = str(fine["currency_code"] or base_cur).upper()
+    today_dt = date.today()
+    fx = await resolve_locked_fx_rate(db, base_currency=base_cur, quote_currency=tx_cur, as_of_date=today_dt)
+    je = await post_journal_entry(
+        db,
+        campus_id=campus_id,
+        entry_date=today_dt,
+        reference_type="LIBRARY_FINE",
+        reference_id=fine["id"],
+        description=f"Library Fine Collection ({str(fine['id'])[:8]})",
+        lines=[
+            JournalLineInput(account_code=ACCOUNT_MAIN_CASH, debit=amt),
+            JournalLineInput(account_code=fine["debit_gl_code"] or ACCOUNT_TUITION_RECEIVABLE, credit=amt),
+        ],
+        created_by=current_user.user_id,
+        entry_prefix="LIB-COL",
+        currency_code=tx_cur,
+        fx_rate_used=fx,
+        base_currency=base_cur,
+        idempotency_key=f"lib-fine-col:{fine['id']}",
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE library_fines
+            SET status = 'PAID', collected_at = NOW(), collection_journal_entry_id = CAST(:je AS uuid)
+            WHERE id = :fid
+            """
+        ),
+        {"je": je["journal_entry_id"], "fid": fine["id"]},
+    )
+    await db.commit()
+    return {"id": str(fine["id"]), "status": "PAID", "amount": float(amt), "journal_entry": je}
 
 
 @library_router.get("/items")

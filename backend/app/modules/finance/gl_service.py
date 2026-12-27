@@ -62,12 +62,20 @@ ReferenceType = Literal[
     "REVENUE_RECOGNITION",
     "LATE_FEE",
     "ADVANCE",
+    "BANK_TRANSFER",
+    "CHEQUE",
+    "PETTY_CASH",
+    "CANTEEN",
+    "LIBRARY_FINE",
+    "OPENING",
 ]
 
-# Standard Chart of Accounts codes seeded by backend/seed_tenant.py & migrations 0004 / 0017
+# Standard Chart of Accounts codes seeded by backend/seed_tenant.py & migrations 0004 / 0017 / 0019
 ACCOUNT_MAIN_CASH = "1101"
 ACCOUNT_BANK_CURRENT = "1102"
 ACCOUNT_ONLINE_CLEARING = "1103"
+ACCOUNT_PETTY_CASH = "1104"
+ACCOUNT_PDC_RECEIVABLE = "1105"
 ACCOUNT_CUSTODIAN_CLEARING = "1150"
 ACCOUNT_TUITION_RECEIVABLE = "1200"
 ACCOUNT_MINISTRY_GRANT_RECEIVABLE = "1210"
@@ -75,6 +83,7 @@ ACCOUNT_INVENTORY_ASSET = "1300"
 ACCOUNT_FIXED_ASSETS_IT = "1500"
 ACCOUNT_ACCUMULATED_DEPRECIATION = "1590"
 ACCOUNT_ACCOUNTS_PAYABLE = "2010"
+ACCOUNT_PDC_PAYABLE = "2020"
 ACCOUNT_UNEARNED_TUITION = "2100"
 ACCOUNT_SALARIES_PAYABLE = "2150"
 ACCOUNT_TAXES_ZAKAT_PAYABLE = "2200"
@@ -83,6 +92,7 @@ ACCOUNT_UNALLOCATED_RECEIPTS = "2320"
 ACCOUNT_PARTNER_CAPITAL = "3100"
 ACCOUNT_SHAREHOLDER_CONTRIBUTIONS = "3110"
 ACCOUNT_RETAINED_SURPLUS = "3110"
+ACCOUNT_RETAINED_EARNINGS = "3200"
 ACCOUNT_TUITION_REVENUE = "4100"
 ACCOUNT_LIBRARY_FINES_REVENUE = "4150"
 ACCOUNT_CANTEEN_SALES_REVENUE = "4160"
@@ -308,23 +318,42 @@ async def _assert_open_fiscal_period(
     db: AsyncSession,
     entry_date: date,
     *,
+    campus_id: UUID | str | None = None,
     allow_soft_closed: bool = False,
 ) -> None:
-    """Requires an OPEN fiscal period covering ``entry_date`` (SOFT_CLOSED only for closing entries)."""
-    period = (
-        await db.execute(
-            text(
-                """
-                SELECT period_code, status
-                FROM fiscal_periods
-                WHERE :entry_date BETWEEN start_date AND end_date
-                ORDER BY start_date DESC
-                LIMIT 1
-                """
-            ),
-            {"entry_date": entry_date},
-        )
-    ).mappings().first()
+    """Requires an OPEN fiscal period covering ``entry_date`` for ``campus_id`` (campus override takes precedence over tenant-wide)."""
+    if campus_id is not None:
+        period = (
+            await db.execute(
+                text(
+                    """
+                    SELECT period_code, status, campus_id
+                    FROM fiscal_periods
+                    WHERE :entry_date BETWEEN start_date AND end_date
+                      AND (campus_id = CAST(:cid AS uuid) OR campus_id IS NULL)
+                    ORDER BY (campus_id IS NULL) ASC, start_date DESC
+                    LIMIT 1
+                    """
+                ),
+                {"entry_date": entry_date, "cid": str(campus_id)},
+            )
+        ).mappings().first()
+    else:
+        period = (
+            await db.execute(
+                text(
+                    """
+                    SELECT period_code, status, campus_id
+                    FROM fiscal_periods
+                    WHERE :entry_date BETWEEN start_date AND end_date
+                      AND campus_id IS NULL
+                    ORDER BY start_date DESC
+                    LIMIT 1
+                    """
+                ),
+                {"entry_date": entry_date},
+            )
+        ).mappings().first()
     if not period:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -533,6 +562,7 @@ async def post_journal_entry(
         await _assert_open_fiscal_period(
             db,
             entry_date,
+            campus_id=campus_id,
             allow_soft_closed=(reference_type == "CLOSING"),
         )
     account_map = await _resolve_account_ids(
@@ -688,7 +718,7 @@ async def approve_and_post_journal_entry(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="[SOD_VIOLATION] Segregation of Duties: the preparer of a journal cannot approve or post it.",
         )
-    await _assert_open_fiscal_period(db, je["entry_date"])
+    await _assert_open_fiscal_period(db, je["entry_date"], campus_id=je.get("campus_id"))
     codes = (
         await db.execute(
             text(
@@ -2248,4 +2278,304 @@ async def compute_budget_vs_actual(
         },
         "lines": lines_out,
         "variance_warnings": warnings,
+    }
+
+
+async def compute_post_closing_trial_balance(
+    db: AsyncSession,
+    *,
+    as_of_date: date | None = None,
+    campus_id: UUID | None = None,
+    allowed_campus_ids: list[UUID] | None = None,
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+) -> dict[str, Any]:
+    """Computes Post-Closing Trial Balance including year-end CLOSING entries.
+
+    Verifies that all temporary P&L accounts (REVENUE / EXPENSE) have closed to 0.00 and
+    permanent Balance Sheet accounts (ASSET / LIABILITY / EQUITY) remain strictly balanced.
+    """
+    tb = await compute_trial_balance(
+        db,
+        as_of_date=as_of_date,
+        campus_id=campus_id,
+        allowed_campus_ids=allowed_campus_ids,
+        base_currency=base_currency,
+    )
+    temp_accounts: list[dict[str, Any]] = []
+    permanent_accounts: list[dict[str, Any]] = []
+    for acc in tb["accounts"]:
+        d = quantize_money(acc["total_debit"])
+        c = quantize_money(acc["total_credit"])
+        nd = max(Decimal("0.00"), d - c)
+        nc = max(Decimal("0.00"), c - d)
+        enriched = {**acc, "net_debit": float(nd), "net_credit": float(nc)}
+        if nd == Decimal("0.00") and nc == Decimal("0.00"):
+            continue
+        if acc["account_type"] in ("REVENUE", "EXPENSE"):
+            temp_accounts.append(enriched)
+        elif acc["account_type"] in ("ASSET", "LIABILITY", "EQUITY"):
+            permanent_accounts.append(enriched)
+    return {
+        "report": "POST_CLOSING_TRIAL_BALANCE",
+        "as_of_date": tb["as_of_date"],
+        "campus_id": tb["campus_id"],
+        "base_currency": tb["base_currency"],
+        "is_balanced": tb["is_balanced"],
+        "all_temporary_accounts_closed": len(temp_accounts) == 0,
+        "unclosed_temporary_accounts": temp_accounts,
+        "accounts": permanent_accounts,
+        "total_debit": tb["total_debit"],
+        "total_credit": tb["total_credit"],
+    }
+
+
+async def compute_subledger_gl_reconciliation(
+    db: AsyncSession,
+    *,
+    campus_id: UUID | None = None,
+    allowed_campus_ids: list[UUID] | None = None,
+    base_currency: str = DEFAULT_BASE_CURRENCY,
+) -> dict[str, Any]:
+    """Reconciles AR (1200), AP (2010), and Unearned Tuition (2100) subledgers against GL control balances."""
+    norm_base = base_currency.upper()
+
+    async def _gl_balance(code: str, normal: Literal["DEBIT", "CREDIT"]) -> Decimal:
+        conds = [f"je.status IN {LEDGER_STATUS_SQL}", "ga.code = :code"]
+        params: dict[str, Any] = {"code": code}
+        _apply_campus_filter(conds, params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids)
+        row = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT
+                        COALESCE(SUM(CASE WHEN jl.debit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS dr,
+                        COALESCE(SUM(CASE WHEN jl.credit > 0 THEN jl.base_currency_amount ELSE 0.00 END), 0.00) AS cr
+                    FROM journal_lines jl
+                    JOIN journal_entries je ON je.id = jl.journal_entry_id
+                    JOIN gl_accounts ga ON ga.id = jl.account_id
+                    WHERE {' AND '.join(conds)}
+                    """
+                ),
+                params,
+            )
+        ).mappings().one()
+        dr = quantize_money(row["dr"])
+        cr = quantize_money(row["cr"])
+        return quantize_money(dr - cr) if normal == "DEBIT" else quantize_money(cr - dr)
+
+    # 1. AR Subledger vs GL 1200
+    ar_conds = [
+        "si.status NOT IN ('DRAFT', 'VOIDED', 'CANCELLED')",
+        "si.funding_source <> 'MINISTRY_GRANT'",
+    ]
+    ar_params: dict[str, Any] = {"def_base": norm_base}
+    _apply_campus_filter(ar_conds, ar_params, alias="si", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids)
+    ar_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT si.id::text AS id, si.invoice_no,
+                       GREATEST(0.00, si.net_amount - si.paid_amount - COALESCE(si.credited_amount, 0.00)) AS open_amt,
+                       COALESCE(si.currency_code, :def_base) AS currency_code,
+                       COALESCE(si.fx_rate_used, 1.000000) AS fx_rate_used
+                FROM student_invoices si
+                WHERE {' AND '.join(ar_conds)}
+                """
+            ),
+            ar_params,
+        )
+    ).mappings().all()
+
+    ar_sub = Decimal("0.00")
+    for r in ar_rows:
+        ar_sub += compute_base_currency_amount(
+            r["open_amt"],
+            currency_code=str(r["currency_code"]),
+            fx_rate_used=r["fx_rate_used"],
+            base_currency=norm_base,
+        )
+
+    # Include posted & uncollected Library Fines booked to GL 1200
+    lf_conds = ["lf.status = 'POSTED'", "lf.debit_gl_code = '1200'", "lf.journal_entry_id IS NOT NULL"]
+    lf_params: dict[str, Any] = {}
+    if campus_id is not None:
+        lf_conds.append("je.campus_id = :cid")
+        lf_params["cid"] = campus_id
+    elif allowed_campus_ids is not None:
+        lf_conds.append("je.campus_id = ANY(:allowed)")
+        lf_params["allowed"] = allowed_campus_ids
+    lf_total = quantize_money(
+        (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT COALESCE(SUM(lf.amount), 0.00)
+                    FROM library_fines lf
+                    JOIN journal_entries je ON je.id = lf.journal_entry_id
+                    WHERE {' AND '.join(lf_conds)}
+                    """
+                ),
+                lf_params,
+            )
+        ).scalar_one()
+    )
+    ar_sub = quantize_money(ar_sub + lf_total)
+    ar_gl = await _gl_balance(ACCOUNT_TUITION_RECEIVABLE, "DEBIT")
+    ar_var = quantize_money(ar_sub - ar_gl)
+
+    # 2. AP Subledger vs GL 2010
+    ap_conds = ["ai.status NOT IN ('DRAFT', 'VOIDED', 'CANCELLED')"]
+    ap_params: dict[str, Any] = {"def_base": norm_base}
+    _apply_campus_filter(ap_conds, ap_params, alias="ai", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids)
+    ap_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT ai.id::text AS id, ai.bill_no,
+                       GREATEST(0.00, ai.total_amount - ai.paid_amount) AS open_amt,
+                       COALESCE(ai.currency_code, :def_base) AS currency_code,
+                       COALESCE(ai.fx_rate_used, 1.000000) AS fx_rate_used
+                FROM ap_invoices ai
+                WHERE {' AND '.join(ap_conds)}
+                """
+            ),
+            ap_params,
+        )
+    ).mappings().all()
+    ap_sub = Decimal("0.00")
+    for r in ap_rows:
+        ap_sub += compute_base_currency_amount(
+            r["open_amt"],
+            currency_code=str(r["currency_code"]),
+            fx_rate_used=r["fx_rate_used"],
+            base_currency=norm_base,
+        )
+    ap_sub = quantize_money(ap_sub)
+    ap_gl = await _gl_balance(ACCOUNT_ACCOUNTS_PAYABLE, "CREDIT")
+    ap_var = quantize_money(ap_sub - ap_gl)
+
+    # 3. Unearned Tuition Subledger vs GL 2100
+    un_conds = [
+        "si.status NOT IN ('DRAFT', 'VOIDED', 'CANCELLED')",
+        "si.funding_source <> 'MINISTRY_GRANT'",
+        "COALESCE(si.deferred_revenue, TRUE) = TRUE",
+    ]
+    un_params: dict[str, Any] = {"def_base": norm_base}
+    _apply_campus_filter(un_conds, un_params, alias="si", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids)
+    un_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT si.id::text AS id, si.invoice_no,
+                       si.net_amount, COALESCE(si.credited_amount, 0.00) AS credited_amount,
+                       COALESCE(si.currency_code, :def_base) AS currency_code,
+                       COALESCE(si.fx_rate_used, 1.000000) AS fx_rate_used,
+                       COALESCE((
+                           SELECT SUM(rri.net_amount)
+                           FROM tuition_revenue_recognition_items rri
+                           WHERE rri.invoice_id = si.id
+                       ), 0.00) AS recognized_net
+                FROM student_invoices si
+                WHERE {' AND '.join(un_conds)}
+                """
+            ),
+            un_params,
+        )
+    ).mappings().all()
+    un_sub = Decimal("0.00")
+    for r in un_rows:
+        eff_net_tx = max(Decimal("0.00"), quantize_money(r["net_amount"]) - quantize_money(r["credited_amount"]))
+        eff_net_base = compute_base_currency_amount(
+            eff_net_tx,
+            currency_code=str(r["currency_code"]),
+            fx_rate_used=r["fx_rate_used"],
+            base_currency=norm_base,
+        )
+        un_sub += max(Decimal("0.00"), quantize_money(eff_net_base - quantize_money(r["recognized_net"])))
+    un_sub = quantize_money(un_sub)
+    un_gl = await _gl_balance(ACCOUNT_UNEARNED_TUITION, "CREDIT")
+    un_var = quantize_money(un_sub - un_gl)
+
+    # Drill-down for any direct/manual or unlinked GL entries on control accounts when variance != 0
+    async def _find_mismatches(control_code: str, variance: Decimal) -> list[dict[str, Any]]:
+        if variance == Decimal("0.00"):
+            return []
+        m_conds = [
+            f"je.status IN {LEDGER_STATUS_SQL}",
+            "ga.code = :code",
+            "je.reference_type IN ('MANUAL', 'OPENING', 'CHEQUE')",
+        ]
+        m_params: dict[str, Any] = {"code": control_code}
+        _apply_campus_filter(m_conds, m_params, alias="je", campus_id=campus_id, allowed_campus_ids=allowed_campus_ids)
+        mrows = (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT je.id::text AS journal_entry_id, je.entry_no, je.entry_date,
+                           je.reference_type, je.description,
+                           jl.debit, jl.credit, jl.base_currency_amount
+                    FROM journal_lines jl
+                    JOIN journal_entries je ON je.id = jl.journal_entry_id
+                    JOIN gl_accounts ga ON ga.id = jl.account_id
+                    WHERE {' AND '.join(m_conds)}
+                    ORDER BY je.entry_date DESC
+                    LIMIT 50
+                    """
+                ),
+                m_params,
+            )
+        ).mappings().all()
+        return [
+            {
+                "journal_entry_id": m["journal_entry_id"],
+                "entry_no": m["entry_no"],
+                "entry_date": str(m["entry_date"]),
+                "reference_type": m["reference_type"],
+                "description": m["description"],
+                "debit": float(quantize_money(m["debit"])),
+                "credit": float(quantize_money(m["credit"])),
+                "base_amount": float(quantize_money(m["base_currency_amount"])),
+            }
+            for m in mrows
+        ]
+
+    sections = [
+        {
+            "control_account": ACCOUNT_TUITION_RECEIVABLE,
+            "name_en": "Accounts Receivable (Students)",
+            "name_ar": "الذمم المدينة للطلاب",
+            "subledger_total": float(ar_sub),
+            "gl_total": float(ar_gl),
+            "variance": float(ar_var),
+            "is_reconciled": ar_var == Decimal("0.00"),
+            "mismatches": await _find_mismatches(ACCOUNT_TUITION_RECEIVABLE, ar_var),
+        },
+        {
+            "control_account": ACCOUNT_ACCOUNTS_PAYABLE,
+            "name_en": "Accounts Payable (Vendors)",
+            "name_ar": "الذمم الدائنة للموردين",
+            "subledger_total": float(ap_sub),
+            "gl_total": float(ap_gl),
+            "variance": float(ap_var),
+            "is_reconciled": ap_var == Decimal("0.00"),
+            "mismatches": await _find_mismatches(ACCOUNT_ACCOUNTS_PAYABLE, ap_var),
+        },
+        {
+            "control_account": ACCOUNT_UNEARNED_TUITION,
+            "name_en": "Unearned Tuition Revenue (IFRS 15)",
+            "name_ar": "إيرادات الرسوم الدراسية المؤجلة",
+            "subledger_total": float(un_sub),
+            "gl_total": float(un_gl),
+            "variance": float(un_var),
+            "is_reconciled": un_var == Decimal("0.00"),
+            "mismatches": await _find_mismatches(ACCOUNT_UNEARNED_TUITION, un_var),
+        },
+    ]
+
+    return {
+        "as_of_date": str(date.today()),
+        "campus_id": str(campus_id) if campus_id else None,
+        "base_currency": norm_base,
+        "all_reconciled": all(s["is_reconciled"] for s in sections),
+        "sections": sections,
     }
