@@ -316,6 +316,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         [
             "sis.*",
             "academics.*",
+            "lms.*",
             "attendance.*",
             "behavior.*",
             "documents.*",
@@ -405,6 +406,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "portal.documents.read",
             "portal.documents.upload",
             "portal.messages.*",
+            "lms.courses.read",
+            "lms.live.join",
+            "lms.videos.read",
         ],
     ),
     "STUDENT": (
@@ -414,6 +418,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "portal.self.read",
             "portal.documents.read",
             "portal.documents.upload",
+            "lms.courses.read",
+            "lms.live.join",
+            "lms.videos.read",
             "lms.assignments.submit",
             "lms.quizzes.attempt",
         ],

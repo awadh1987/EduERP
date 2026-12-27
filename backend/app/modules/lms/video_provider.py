@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 SUPPORTED_VIDEO_PROVIDERS: frozenset[str] = frozenset(
     {
+        "JITSI_EMBED",
         "JITSI_SELF_HOSTED",
         "JITSI",
         "ZOOM",
@@ -157,7 +158,7 @@ class VideoProviderAdapter:
         if norm_provider not in SUPPORTED_VIDEO_PROVIDERS:
             raise ValueError(f"Unsupported video provider: {provider!r}")
 
-        if norm_provider == "JITSI_SELF_HOSTED":
+        if norm_provider in {"JITSI_SELF_HOSTED", "JITSI_EMBED"}:
             _, _, generated_url = cls.build_jitsi_self_hosted_url(
                 tenant_slug=tenant_slug,
                 room_key=room_key,
@@ -182,15 +183,31 @@ class VideoProviderAdapter:
         user_display_name: str,
         is_moderator: bool,
         base_domain: str | None = None,
+        host_controls: dict[str, Any] | None = None,
     ) -> LiveSessionJoinPayload:
-        """Builds the structured join response returned by `GET /api/v1/lms/live-sessions/{id}/join`."""
+        """Builds the structured join response returned by `GET/POST /api/v1/lms/live-sessions/{id}/join`."""
         norm_provider = (provider or "").strip().upper()
-        if norm_provider == "JITSI_SELF_HOSTED":
+        controls = host_controls or {}
+        if norm_provider in {"JITSI_SELF_HOSTED", "JITSI_EMBED"}:
             jitsi_domain = cls.resolve_jitsi_domain(base_domain)
             parsed = urlparse(meeting_url)
             room_name = parsed.path.lstrip("/") or f"{tenant_slug}-{session_id[:12]}"
             # Always re-anchor launch_url to configured meet.<BASE_DOMAIN>
             launch_url = f"https://{jitsi_domain}/{room_name}"
+            mute_on_entry = bool(controls.get("mute_on_entry", True))
+            allow_chat = bool(controls.get("allow_chat", True))
+            allow_screen_share = bool(controls.get("allow_screen_share", True))
+            lobby_enabled = bool(controls.get("lobby", False))
+            record_session = bool(controls.get("record_session", False))
+            toolbar_buttons = ["microphone", "camera", "raisehand", "tileview", "fullscreen", "hangup"]
+            if allow_chat:
+                toolbar_buttons.append("chat")
+            if allow_screen_share or is_moderator:
+                toolbar_buttons.append("desktop")
+            if is_moderator:
+                toolbar_buttons.extend(["participants-pane", "security", "mute-everyone"])
+                if record_session:
+                    toolbar_buttons.append("recording")
             return LiveSessionJoinPayload(
                 mode="EMBED",
                 provider=norm_provider,
@@ -202,10 +219,19 @@ class VideoProviderAdapter:
                     "subject_ar": title_ar,
                     "user_display_name": user_display_name,
                     "is_moderator": is_moderator,
+                    "host_controls": {
+                        "lobby": lobby_enabled,
+                        "mute_on_entry": mute_on_entry,
+                        "allow_screen_share": allow_screen_share,
+                        "allow_chat": allow_chat,
+                        "record_session": record_session,
+                    },
                     "config_overwrite": {
-                        "startWithAudioMuted": not is_moderator,
+                        "startWithAudioMuted": (not is_moderator) and mute_on_entry,
                         "startWithVideoMuted": not is_moderator,
                         "disableDeepLinking": True,
+                        "prejoinPageEnabled": lobby_enabled,
+                        "toolbarButtons": toolbar_buttons,
                     },
                     "iframe_allow": "camera; microphone; display-capture; fullscreen; autoplay",
                 },

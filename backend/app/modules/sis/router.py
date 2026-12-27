@@ -2752,12 +2752,21 @@ async def get_portal_overview(
         await db.execute(
             text(
                 """
-                SELECT id::text AS id, code, title_en, title_ar, description_en, description_ar,
-                       CASE WHEN is_published THEN 'PUBLISHED' ELSE 'DRAFT' END AS status
-                FROM lms_courses
-                WHERE is_published = TRUE
-                ORDER BY created_at DESC
-                LIMIT 20
+                SELECT c.id::text AS id, c.code, c.title_en, c.title_ar,
+                       c.description_en, c.description_ar, c.cover_image_url,
+                       CASE WHEN c.is_published THEN 'PUBLISHED' ELSE 'DRAFT' END AS status,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
+                       (SELECT COUNT(*) FROM lms_lessons l WHERE l.course_id = c.id AND l.is_published = TRUE) AS lesson_count
+                FROM lms_courses c
+                LEFT JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                LEFT JOIN subjects_courses sc ON sc.id = c.subject_id
+                LEFT JOIN users u ON u.id = c.teacher_id
+                WHERE c.is_published = TRUE
+                ORDER BY c.created_at DESC
+                LIMIT 30
                 """
             )
         )
@@ -2766,11 +2775,27 @@ async def get_portal_overview(
         await db.execute(
             text(
                 """
-                SELECT id::text AS id, title_en, title_ar, provider, meeting_url,
-                       scheduled_start::text AS scheduled_start, status
-                FROM lms_live_sessions
-                ORDER BY scheduled_start DESC
-                LIMIT 10
+                SELECT ls.id::text AS id, ls.course_id::text AS course_id,
+                       ls.title_en, ls.title_ar, ls.provider, ls.room_code,
+                       ls.meeting_url, COALESCE(ls.join_url, ls.meeting_url) AS join_url,
+                       ls.scheduled_start::text AS scheduled_start,
+                       ls.scheduled_end::text AS scheduled_end,
+                       ls.started_at::text AS started_at,
+                       ls.status, ls.recording_video_id::text AS recording_video_id,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar
+                FROM lms_live_sessions ls
+                LEFT JOIN lms_courses c ON c.id = ls.course_id
+                LEFT JOIN programs_or_grades pg ON pg.id = COALESCE(ls.grade_id, c.program_grade_id)
+                LEFT JOIN sections sec ON sec.id = COALESCE(ls.section_id, c.section_id)
+                LEFT JOIN subjects_courses sc ON sc.id = COALESCE(ls.subject_id, c.subject_id)
+                LEFT JOIN users u ON u.id = COALESCE(ls.teacher_id, ls.host_teacher_id)
+                WHERE ls.status IN ('LIVE', 'SCHEDULED', 'ENDED')
+                ORDER BY CASE WHEN ls.status = 'LIVE' THEN 0 WHEN ls.status = 'SCHEDULED' THEN 1 ELSE 2 END,
+                         ls.scheduled_start DESC
+                LIMIT 20
                 """
             )
         )

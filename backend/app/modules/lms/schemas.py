@@ -15,7 +15,9 @@ class CourseCreate(BaseModel):
     program_grade_id: UUID
     section_id: UUID | None = None
     subject_id: UUID
-    academic_term_id: UUID
+    teacher_id: UUID | None = None
+    academic_year_id: UUID | None = None
+    academic_term_id: UUID | None = None
     code: str = Field(..., min_length=2, max_length=40)
     title_ar: str = Field(..., min_length=2, max_length=240)
     title_en: str = Field(..., min_length=2, max_length=240)
@@ -34,6 +36,12 @@ class CourseCreate(BaseModel):
 
 
 class CourseUpdate(BaseModel):
+    program_grade_id: UUID | None = None
+    section_id: UUID | None = None
+    subject_id: UUID | None = None
+    teacher_id: UUID | None = None
+    academic_year_id: UUID | None = None
+    academic_term_id: UUID | None = None
     title_ar: str | None = Field(default=None, min_length=2, max_length=240)
     title_en: str | None = Field(default=None, min_length=2, max_length=240)
     description_ar: str | None = None
@@ -73,12 +81,28 @@ class ModuleUpdate(BaseModel):
 
 
 class LessonCreate(BaseModel):
-    sequence_order: int = Field(..., ge=1)
+    sequence_order: int = Field(default=1, ge=1)
     title_ar: str = Field(..., min_length=2, max_length=240)
     title_en: str = Field(..., min_length=2, max_length=240)
     lesson_type: Literal[
-        "VIDEO", "DOCUMENT", "SLIDE", "AUDIO", "LINK", "SCORM_H5P", "TEXT_RICH"
+        "VIDEO",
+        "DOCUMENT",
+        "RICH_TEXT",
+        "TEXT_RICH",
+        "LIVE_SESSION",
+        "ASSIGNMENT",
+        "QUIZ",
+        "SLIDE",
+        "AUDIO",
+        "LINK",
+        "SCORM_H5P",
     ]
+    media_video_id: UUID | None = None
+    vault_doc_id: UUID | None = None
+    curriculum_resource_id: UUID | None = None
+    live_session_id: UUID | None = None
+    assignment_id: UUID | None = None
+    assessment_id: UUID | None = None
     content_media_url: str | None = Field(default=None, max_length=500)
     external_url: str | None = Field(default=None, max_length=500)
     body_html_ar: str | None = None
@@ -95,8 +119,29 @@ class LessonUpdate(BaseModel):
     sequence_order: int | None = Field(default=None, ge=1)
     title_ar: str | None = Field(default=None, min_length=2, max_length=240)
     title_en: str | None = Field(default=None, min_length=2, max_length=240)
+    lesson_type: Literal[
+        "VIDEO",
+        "DOCUMENT",
+        "RICH_TEXT",
+        "TEXT_RICH",
+        "LIVE_SESSION",
+        "ASSIGNMENT",
+        "QUIZ",
+        "SLIDE",
+        "AUDIO",
+        "LINK",
+        "SCORM_H5P",
+    ] | None = None
+    media_video_id: UUID | None = None
+    vault_doc_id: UUID | None = None
+    curriculum_resource_id: UUID | None = None
+    live_session_id: UUID | None = None
+    assignment_id: UUID | None = None
+    assessment_id: UUID | None = None
     content_media_url: str | None = Field(default=None, max_length=500)
     external_url: str | None = Field(default=None, max_length=500)
+    body_html_ar: str | None = None
+    body_html_en: str | None = None
     duration_seconds: int | None = Field(default=None, ge=0)
     is_downloadable: bool | None = None
     is_mandatory: bool | None = None
@@ -104,9 +149,10 @@ class LessonUpdate(BaseModel):
 
 
 class LessonProgressUpsert(BaseModel):
-    status: Literal["NOT_STARTED", "IN_PROGRESS", "COMPLETED"]
+    status: Literal["NOT_STARTED", "IN_PROGRESS", "COMPLETED"] = "IN_PROGRESS"
     watched_seconds: int = Field(default=0, ge=0)
     last_position_seconds: int = Field(default=0, ge=0)
+    completion_pct: float | None = Field(default=None, ge=0.0, le=100.0)
 
 
 class QuestionBankCreate(BaseModel):
@@ -212,12 +258,38 @@ class GradebookSyncPayload(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class AssignmentUpdate(BaseModel):
+    title_ar: str | None = Field(default=None, min_length=2, max_length=240)
+    title_en: str | None = Field(default=None, min_length=2, max_length=240)
+    instructions_ar: str | None = None
+    instructions_en: str | None = None
+    rubric_criteria_json: list[dict[str, Any]] | None = None
+    max_score: Decimal | None = Field(default=None, gt=Decimal("0"))
+    due_at: datetime | None = None
+    late_policy: Literal["REJECT_LATE", "ALLOW_NO_PENALTY", "PENALTY_PER_DAY"] | None = None
+    late_penalty_pct_per_day: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
+    max_late_days: int | None = Field(default=None, ge=0)
+    allow_resubmission: bool | None = None
+    is_published: bool | None = None
+    vault_doc_id: UUID | None = None
+
+
+class ReorderIdsPayload(BaseModel):
+    ordered_ids: list[UUID] = Field(..., min_length=1, max_length=200)
+
+
 class LiveSessionCreate(BaseModel):
-    course_id: UUID
+    campus_id: UUID | None = None
+    course_id: UUID | None = None
     module_id: UUID | None = None
+    grade_id: UUID | None = None
+    section_id: UUID | None = None
+    subject_id: UUID | None = None
+    teacher_id: UUID | None = None
     title_ar: str = Field(..., min_length=2, max_length=240)
     title_en: str = Field(..., min_length=2, max_length=240)
     provider: Literal[
+        "JITSI_EMBED",
         "JITSI_SELF_HOSTED",
         "JITSI",
         "ZOOM",
@@ -227,11 +299,94 @@ class LiveSessionCreate(BaseModel):
         "BIGBLUEBUTTON",
         "CUSTOM_WEBRTC",
         "CUSTOM_URL",
-    ]
+    ] = "JITSI_EMBED"
+    room_code: str | None = Field(default=None, max_length=120)
     meeting_url: str | None = Field(default=None, max_length=500)
-    scheduled_start: datetime
-    scheduled_end: datetime
+    join_url: str | None = Field(default=None, max_length=500)
+    host_controls_json: dict[str, Any] | None = None
+    scheduled_start: datetime | None = None
+    scheduled_end: datetime | None = None
+    start_now: bool = False
     attendance_auto_sync: bool = True
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class LiveSessionToggleControlPayload(BaseModel):
+    control: Literal[
+        "lobby",
+        "mute_on_entry",
+        "allow_screen_share",
+        "allow_chat",
+        "record_session",
+    ]
+    enabled: bool | None = None
+
+
+class LiveSessionAttachRecordingPayload(BaseModel):
+    recording_video_id: UUID | None = None
+    title_en: str | None = Field(default=None, min_length=2, max_length=255)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    source_type: Literal["UPLOAD_MP4", "HLS_STREAM", "YOUTUBE", "VIMEO"] = "HLS_STREAM"
+    external_url: str | None = Field(default=None, max_length=1000)
+    duration_seconds: int = Field(default=0, ge=0)
+    attach_to_course_id: UUID | None = None
+    attach_to_module_id: UUID | None = None
+    lesson_title_en: str | None = None
+    lesson_title_ar: str | None = None
+
+
+class LiveSessionHeartbeatPayload(BaseModel):
+    student_id: UUID | None = None
+
+
+class VideoChapterItem(BaseModel):
+    time_seconds: int = Field(..., ge=0)
+    title_en: str = Field(..., min_length=1, max_length=200)
+    title_ar: str = Field(..., min_length=1, max_length=200)
+
+
+class MediaVideoCreate(BaseModel):
+    campus_id: UUID | None = None
+    subject_id: UUID | None = None
+    grade_id: UUID | None = None
+    teacher_id: UUID | None = None
+    title_en: str = Field(..., min_length=2, max_length=255)
+    title_ar: str = Field(..., min_length=2, max_length=255)
+    description_en: str | None = None
+    description_ar: str | None = None
+    source_type: Literal["HLS_STREAM", "YOUTUBE", "VIMEO"]
+    external_url: str = Field(..., min_length=8, max_length=1000)
+    thumbnail_url: str | None = Field(default=None, max_length=500)
+    duration_seconds: int = Field(default=0, ge=0)
+    chapters_json: list[VideoChapterItem] = Field(default_factory=list)
+    transcript_text: str | None = None
+    visibility: Literal["ADMIN_ONLY", "TEACHER_ONLY", "STUDENT_PARENT", "PUBLIC"] = "STUDENT_PARENT"
+    is_published: bool = True
+
+
+class MediaVideoUpdate(BaseModel):
+    subject_id: UUID | None = None
+    grade_id: UUID | None = None
+    teacher_id: UUID | None = None
+    title_en: str | None = Field(default=None, min_length=2, max_length=255)
+    title_ar: str | None = Field(default=None, min_length=2, max_length=255)
+    description_en: str | None = None
+    description_ar: str | None = None
+    external_url: str | None = Field(default=None, max_length=1000)
+    thumbnail_url: str | None = Field(default=None, max_length=500)
+    duration_seconds: int | None = Field(default=None, ge=0)
+    chapters_json: list[VideoChapterItem] | None = None
+    transcript_text: str | None = None
+    visibility: Literal["ADMIN_ONLY", "TEACHER_ONLY", "STUDENT_PARENT", "PUBLIC"] | None = None
+    is_published: bool | None = None
+
+
+class VideoWatchHeartbeatPayload(BaseModel):
+    watched_seconds: int = Field(..., ge=0)
+    last_position_seconds: int = Field(..., ge=0)
+    duration_seconds: int | None = Field(default=None, ge=0)
+    completed: bool = False
+    lesson_id: UUID | None = None
 
 
 class LiveAttendanceEventPayload(BaseModel):

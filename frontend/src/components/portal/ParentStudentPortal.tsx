@@ -8,6 +8,7 @@ import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModal
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
 import PortalDocumentsTab from "@/components/portal/PortalDocumentsTab";
+import PortalLmsCoursePlayer from "@/components/portal/PortalLmsCoursePlayer";
 import BookDocumentPreviewModal, {
   type PreviewableDocument,
 } from "@/components/shared/BookDocumentPreviewModal";
@@ -138,6 +139,13 @@ interface PortalOverviewData {
     title_ar: string;
     description_en: string | null;
     description_ar: string | null;
+    cover_image_url?: string | null;
+    subject_name_en?: string | null;
+    subject_name_ar?: string | null;
+    subject_color_hex?: string | null;
+    teacher_name_en?: string | null;
+    teacher_name_ar?: string | null;
+    lesson_count?: number;
     status: string;
   }>;
   live_sessions: Array<{
@@ -145,9 +153,16 @@ interface PortalOverviewData {
     title_en: string;
     title_ar: string;
     provider: string;
+    room_code?: string | null;
     meeting_url: string | null;
+    join_url?: string | null;
     scheduled_start: string;
+    scheduled_end?: string | null;
     status: string;
+    subject_name_en?: string | null;
+    subject_name_ar?: string | null;
+    teacher_name_en?: string | null;
+    teacher_name_ar?: string | null;
   }>;
 }
 
@@ -176,6 +191,15 @@ export default function ParentStudentPortal() {
     "overview" | "timetable" | "textbooks" | "grades" | "fees" | "documents" | "lms" | "teacher" | "messages"
   >("overview");
   const [previewDoc, setPreviewDoc] = useState<PreviewableDocument | null>(null);
+  const [activeLiveModal, setActiveLiveModal] = useState<{
+    session_id: string;
+    title_en: string;
+    title_ar: string;
+    mode: "EMBED" | "EXTERNAL_LINK";
+    provider: string;
+    launch_url: string;
+    iframe_allow?: string;
+  } | null>(null);
 
   // Bank transfer receipt form
   const [selectedInvoiceId, setSelectedInvoiceId] = useState("");
@@ -282,6 +306,59 @@ export default function ParentStudentPortal() {
 
   const activeChild = data?.children.find((c) => c.id === activeChildId) || data?.children[0] || null;
   const isStaff = Boolean(data?.user.roles?.some((r) => !["PARENT", "STUDENT"].includes(r)));
+  const isStudentRole = Boolean(data?.user.roles?.includes("STUDENT"));
+  const liveNowSessions = (data?.live_sessions || []).filter((s) => s.status === "LIVE");
+
+  useEffect(() => {
+    if (!activeLiveModal?.session_id || !isStudentRole) return;
+    const timer = window.setInterval(() => {
+      clientApiFetch(`/api/v1/lms/live-sessions/${activeLiveModal.session_id}/heartbeat`, {
+        method: "POST",
+        locale,
+        body: JSON.stringify({}),
+      }).catch(() => {});
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [activeLiveModal?.session_id, isStudentRole, locale]);
+
+  async function handleJoinLiveSession(sess: { id: string; title_en: string; title_ar: string; provider: string }) {
+    setErrorMsg(null);
+    try {
+      const res = await clientApiFetch<{
+        session_id: string;
+        mode: "EMBED" | "EXTERNAL_LINK";
+        provider: string;
+        launch_url: string;
+        embed_config?: { iframe_allow?: string } | null;
+      }>(`/api/v1/lms/live-sessions/${sess.id}/join`, {
+        method: "POST",
+        locale,
+      });
+      setActiveLiveModal({
+        session_id: res.session_id,
+        title_en: sess.title_en,
+        title_ar: sess.title_ar,
+        mode: res.mode,
+        provider: res.provider,
+        launch_url: res.launch_url,
+        iframe_allow: res.embed_config?.iframe_allow,
+      });
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to join live class.");
+    }
+  }
+
+  async function handleLeaveLiveModal() {
+    const sid = activeLiveModal?.session_id;
+    setActiveLiveModal(null);
+    if (sid && isStudentRole) {
+      clientApiFetch(`/api/v1/lms/live-sessions/${sid}/leave`, {
+        method: "POST",
+        locale,
+        body: JSON.stringify({}),
+      }).catch(() => {});
+    }
+  }
 
   const loadPortalSchedule = useCallback(async () => {
     if (!activeChild?.id || portalTab !== "fees") return;
@@ -465,6 +542,33 @@ export default function ParentStudentPortal() {
           </div>
         ) : (
           <>
+            {/* Global LIVE Class Banner whenever a class is LIVE */}
+            {liveNowSessions.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-rose-500/50 bg-gradient-to-r from-rose-600 to-indigo-700 p-4 text-white shadow-lg">
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex h-3 w-3 animate-ping rounded-full bg-white" />
+                  <div>
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-rose-100">
+                      {isAr ? "حصة مباشرة قيد البث الآن!" : "LIVE CLASS IN PROGRESS"}
+                    </div>
+                    <div className="text-sm font-extrabold">
+                      {isAr ? liveNowSessions[0].title_ar : liveNowSessions[0].title_en}
+                      {liveNowSessions[0].teacher_name_en
+                        ? ` · ${isAr ? liveNowSessions[0].teacher_name_ar || liveNowSessions[0].teacher_name_en : liveNowSessions[0].teacher_name_en}`
+                        : ""}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleJoinLiveSession(liveNowSessions[0])}
+                  className="rounded-xl bg-white px-5 py-2 text-xs font-extrabold text-rose-700 shadow-sm hover:bg-rose-50"
+                >
+                  {isAr ? "🎥 انضمام للحصة المباشرة" : "🎥 Join Live Class"}
+                </button>
+              </div>
+            )}
+
             {/* Child Selector (for Parents with multiple children) */}
             {data && data.children.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-white/10 dark:bg-slate-900">
@@ -1086,49 +1190,14 @@ export default function ParentStudentPortal() {
             )}
 
             {portalTab === "lms" && (
-              <div className="grid gap-6 md:grid-cols-2">
-                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                  <h2 className="text-sm font-bold">{isAr ? "المقررات الإلكترونية" : "Published LMS Courses"}</h2>
-                  {!data || data.courses.length === 0 ? (
-                    <div className="mt-4 text-xs text-slate-500">
-                      {isAr ? "لا توجد مقررات منشورة بعد." : "No LMS courses published yet."}
-                    </div>
-                  ) : (
-                    <div className="mt-4 space-y-2 text-xs">
-                      {data.courses.map((c) => (
-                        <div key={c.id} className="rounded-lg border p-3 dark:border-white/10">
-                          <div className="font-bold">{isAr ? c.title_ar : c.title_en}</div>
-                          <div className="font-mono text-[11px] text-slate-500">{c.code} · {c.status}</div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                  <h2 className="text-sm font-bold">{isAr ? "الفصول الافتراضية المباشرة" : "Live Classroom Sessions"}</h2>
-                  {!data || data.live_sessions.length === 0 ? (
-                    <div className="mt-4 text-xs text-slate-500">
-                      {isAr ? "لا توجد جلسات مباشرة مجدولة." : "No live sessions scheduled yet."}
-                    </div>
-                  ) : (
-                    <div className="mt-4 space-y-2 text-xs">
-                      {data.live_sessions.map((s) => (
-                        <div key={s.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
-                          <div>
-                            <div className="font-bold">{isAr ? s.title_ar : s.title_en}</div>
-                            <div className="text-slate-500">{s.scheduled_start} · {s.provider}</div>
-                          </div>
-                          {s.meeting_url && /^https:\/\//i.test(s.meeting_url) && (
-                            <a href={s.meeting_url} target="_blank" rel="noreferrer" className="rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white">
-                              {isAr ? "انضمام" : "Join"}
-                            </a>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
+              <PortalLmsCoursePlayer
+                activeChildId={activeChild?.id}
+                isStudent={isStudentRole}
+                fallbackCourses={data?.courses || []}
+                liveSessions={data?.live_sessions || []}
+                onPreviewDocument={(doc) => setPreviewDoc(doc)}
+                onJoinLiveSession={handleJoinLiveSession}
+              />
             )}
 
             {portalTab === "teacher" && data?.teacher_profile && (
@@ -1243,6 +1312,63 @@ export default function ParentStudentPortal() {
         isAr={isAr}
         onClose={() => setPreviewDoc(null)}
       />
+
+      {/* Embedded Live Classroom Modal for Students/Parents/Teachers */}
+      {activeLiveModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
+          <div className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
+                <span className="text-sm font-extrabold">
+                  {isAr ? activeLiveModal.title_ar : activeLiveModal.title_en}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px]">
+                  {activeLiveModal.provider}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleLeaveLiveModal}
+                className="rounded-xl bg-rose-600 px-3.5 py-1.5 font-bold text-white hover:bg-rose-500"
+              >
+                {isAr ? "مغادرة الفصل وتسجيل الخروج" : "Leave Classroom"}
+              </button>
+            </div>
+            <div className="flex-1 bg-black">
+              {activeLiveModal.mode === "EMBED" ? (
+                <iframe
+                  src={activeLiveModal.launch_url}
+                  title={activeLiveModal.title_en}
+                  allow={activeLiveModal.iframe_allow || "camera; microphone; display-capture; fullscreen; autoplay"}
+                  allowFullScreen
+                  className="h-full w-full border-0"
+                />
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
+                  <div className="text-5xl">🎥</div>
+                  <div className="text-base font-bold">
+                    {isAr ? activeLiveModal.title_ar : activeLiveModal.title_en}
+                  </div>
+                  <p className="max-w-md text-xs text-slate-400">
+                    {isAr
+                      ? "تم تسجيل حضورك تلقائياً. اضغط أدناه لفتح رابط الحصة الخارجي الآمن."
+                      : "Your attendance has been recorded automatically. Click below to open the secure live link."}
+                  </p>
+                  <a
+                    href={activeLiveModal.launch_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-xl bg-emerald-600 px-6 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-500"
+                  >
+                    {isAr ? "فتح الحصة المباشرة ↗" : "Launch Live Meeting ↗"}
+                  </a>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

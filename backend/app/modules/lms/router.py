@@ -4,12 +4,26 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime
+import re
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
-from fastapi import Response, APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +31,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
+    get_current_user,
+    has_permission,
     require_permission,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
@@ -664,12 +680,14 @@ from app.modules.lms.domain import (
     validate_assignment_submission_transition,
     validate_idempotency_key,
     validate_lesson_progress_transition,
+    validate_live_session_transition,
     validate_lms_media_url,
 )
 from app.modules.lms.schemas import (
     AssessmentCreate,
     AssignmentCreate,
     AssignmentSubmissionPayload,
+    AssignmentUpdate,
     CourseCreate,
     CourseUpdate,
     DiscussionCreate,
@@ -682,14 +700,21 @@ from app.modules.lms.schemas import (
     LessonProgressUpsert,
     LessonUpdate,
     LiveAttendanceEventPayload,
+    LiveSessionAttachRecordingPayload,
     LiveSessionCreate,
+    LiveSessionHeartbeatPayload,
+    LiveSessionToggleControlPayload,
     ManualGradeAttemptPayload,
+    MediaVideoCreate,
+    MediaVideoUpdate,
     ModuleCreate,
     ModuleUpdate,
     QuestionBankCreate,
+    ReorderIdsPayload,
     SaveAnswerPayload,
     StartAttemptPayload,
     SubmitAttemptPayload,
+    VideoWatchHeartbeatPayload,
 )
 from app.modules.lms.service import (
     assert_attempt_owner,
@@ -769,28 +794,57 @@ async def create_lms_course(
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    academic_year_id = str(payload.academic_year_id) if payload.academic_year_id else None
+    academic_term_id = str(payload.academic_term_id) if payload.academic_term_id else None
+    if academic_term_id and not academic_year_id:
+        academic_year_id = (
+            await db.execute(
+                text("SELECT academic_year_id::text FROM academic_terms WHERE id = CAST(:tid AS uuid)"),
+                {"tid": academic_term_id},
+            )
+        ).scalar_one_or_none()
+    if not academic_term_id and academic_year_id:
+        academic_term_id = (
+            await db.execute(
+                text(
+                    "SELECT id::text FROM academic_terms WHERE academic_year_id = CAST(:ay AS uuid) ORDER BY start_date ASC LIMIT 1"
+                ),
+                {"ay": academic_year_id},
+            )
+        ).scalar_one_or_none()
+    if not academic_year_id:
+        academic_year_id = (
+            await db.execute(
+                text("SELECT id::text FROM academic_years ORDER BY is_current DESC, start_date DESC LIMIT 1")
+            )
+        ).scalar_one_or_none()
+    teacher_id = str(payload.teacher_id) if payload.teacher_id else current_user.user_id
+
     row = (
         await db.execute(
             text(
                 """
                 INSERT INTO lms_courses (
                     campus_id, program_grade_id, section_id, subject_id, teacher_id,
-                    academic_term_id, code, title_ar, title_en, description_ar, description_en,
-                    cover_image_url, is_published, completion_rule, prerequisite_course_id,
-                    offline_bundle_enabled
+                    academic_year_id, academic_term_id, code, title_ar, title_en,
+                    description_ar, description_en, cover_image_url, is_published,
+                    completion_rule, prerequisite_course_id, offline_bundle_enabled
                 )
                 VALUES (
                     CAST(:campus_id AS uuid), CAST(:gid AS uuid), CAST(:sec_id AS uuid),
-                    CAST(:sub_id AS uuid), CAST(:tid AS uuid), CAST(:term_id AS uuid),
-                    :code, :title_ar, :title_en, :desc_ar, :desc_en,
+                    CAST(:sub_id AS uuid), CAST(:tid AS uuid), CAST(:ay_id AS uuid),
+                    CAST(:term_id AS uuid), :code, :title_ar, :title_en, :desc_ar, :desc_en,
                     :cover_url, :is_published, :completion_rule, CAST(:prereq AS uuid),
                     :offline_bundle
                 )
                 RETURNING id::text AS id, campus_id::text AS campus_id,
                           program_grade_id::text AS program_grade_id,
                           section_id::text AS section_id, subject_id::text AS subject_id,
-                          teacher_id::text AS teacher_id, academic_term_id::text AS academic_term_id,
-                          code, title_ar, title_en, cover_image_url, is_published,
+                          teacher_id::text AS teacher_id,
+                          academic_year_id::text AS academic_year_id,
+                          academic_term_id::text AS academic_term_id,
+                          code, title_ar, title_en, description_ar, description_en,
+                          cover_image_url, is_published,
                           completion_rule, prerequisite_course_id::text AS prerequisite_course_id,
                           offline_bundle_enabled, created_at
                 """
@@ -800,8 +854,9 @@ async def create_lms_course(
                 "gid": str(payload.program_grade_id),
                 "sec_id": str(payload.section_id) if payload.section_id else None,
                 "sub_id": str(payload.subject_id),
-                "tid": current_user.user_id,
-                "term_id": str(payload.academic_term_id),
+                "tid": teacher_id,
+                "ay_id": academic_year_id,
+                "term_id": academic_term_id,
                 "code": payload.code.strip().upper(),
                 "title_ar": payload.title_ar.strip(),
                 "title_en": payload.title_en.strip(),
@@ -823,8 +878,12 @@ async def create_lms_course(
 async def list_lms_courses(
     program_grade_id: UUID | None = Query(default=None),
     section_id: UUID | None = Query(default=None),
+    subject_id: UUID | None = Query(default=None),
+    teacher_id: UUID | None = Query(default=None),
+    academic_year_id: UUID | None = Query(default=None),
     academic_term_id: UUID | None = Query(default=None),
     published_only: bool = Query(default=False),
+    search: str | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(require_permission("lms.courses.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
@@ -836,11 +895,25 @@ async def list_lms_courses(
     if section_id:
         where.append("c.section_id = CAST(:sec_id AS uuid)")
         params["sec_id"] = str(section_id)
+    if subject_id:
+        where.append("c.subject_id = CAST(:sub_id AS uuid)")
+        params["sub_id"] = str(subject_id)
+    if teacher_id:
+        where.append("c.teacher_id = CAST(:tid AS uuid)")
+        params["tid"] = str(teacher_id)
+    if academic_year_id:
+        where.append("c.academic_year_id = CAST(:ay_id AS uuid)")
+        params["ay_id"] = str(academic_year_id)
     if academic_term_id:
         where.append("c.academic_term_id = CAST(:term_id AS uuid)")
         params["term_id"] = str(academic_term_id)
     if published_only:
         where.append("c.is_published = TRUE")
+    if search and search.strip():
+        where.append(
+            "(c.code ILIKE :q OR c.title_en ILIKE :q OR c.title_ar ILIKE :q OR sc.name_en ILIKE :q OR sc.name_ar ILIKE :q)"
+        )
+        params["q"] = f"%{search.strip()}%"
     if not current_user.has_all_campus_access:
         if not current_user.campus_ids:
             return []
@@ -853,15 +926,31 @@ async def list_lms_courses(
                 f"""
                 SELECT c.id::text AS id, COALESCE(c.campus_id, pg.campus_id)::text AS campus_id,
                        c.program_grade_id::text AS program_grade_id, pg.code AS grade_code,
-                       c.section_id::text AS section_id, c.subject_id::text AS subject_id,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       c.section_id::text AS section_id,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       c.subject_id::text AS subject_id,
+                       sc.code AS subject_code,
                        sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
-                       c.teacher_id::text AS teacher_id, c.academic_term_id::text AS academic_term_id,
-                       c.code, c.title_ar, c.title_en, c.cover_image_url, c.is_published,
+                       COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                       c.teacher_id::text AS teacher_id,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
+                       c.academic_year_id::text AS academic_year_id,
+                       ay.name_en AS academic_year_en, ay.name_ar AS academic_year_ar,
+                       c.academic_term_id::text AS academic_term_id,
+                       c.code, c.title_ar, c.title_en, c.description_ar, c.description_en,
+                       c.cover_image_url, c.is_published,
                        c.completion_rule, c.prerequisite_course_id::text AS prerequisite_course_id,
-                       c.offline_bundle_enabled, c.created_at
+                       c.offline_bundle_enabled, c.created_at,
+                       (SELECT COUNT(*) FROM lms_modules m WHERE m.course_id = c.id) AS module_count,
+                       (SELECT COUNT(*) FROM lms_lessons l WHERE l.course_id = c.id) AS lesson_count,
+                       (SELECT COUNT(*) FROM lms_assignments a WHERE a.course_id = c.id) AS assignment_count
                 FROM lms_courses c
                 JOIN programs_or_grades pg ON pg.id = c.program_grade_id
                 JOIN subjects_courses sc ON sc.id = c.subject_id
+                LEFT JOIN sections sec ON sec.id = c.section_id
+                LEFT JOIN users u ON u.id = c.teacher_id
+                LEFT JOIN academic_years ay ON ay.id = c.academic_year_id
                 WHERE {" AND ".join(where)}
                 ORDER BY c.created_at DESC
                 """
@@ -897,7 +986,13 @@ async def update_lms_course(
             text(
                 """
                 UPDATE lms_courses
-                SET title_ar = COALESCE(:title_ar, title_ar),
+                SET program_grade_id = COALESCE(CAST(:gid AS uuid), program_grade_id),
+                    section_id = CASE WHEN :sec_set THEN CAST(:sec_id AS uuid) ELSE section_id END,
+                    subject_id = COALESCE(CAST(:sub_id AS uuid), subject_id),
+                    teacher_id = COALESCE(CAST(:tid AS uuid), teacher_id),
+                    academic_year_id = COALESCE(CAST(:ay_id AS uuid), academic_year_id),
+                    academic_term_id = COALESCE(CAST(:term_id AS uuid), academic_term_id),
+                    title_ar = COALESCE(:title_ar, title_ar),
                     title_en = COALESCE(:title_en, title_en),
                     description_ar = COALESCE(:description_ar, description_ar),
                     description_en = COALESCE(:description_en, description_en),
@@ -908,12 +1003,25 @@ async def update_lms_course(
                     offline_bundle_enabled = COALESCE(:offline_bundle, offline_bundle_enabled),
                     updated_at = NOW()
                 WHERE id = CAST(:cid AS uuid)
-                RETURNING id::text AS id, code, title_ar, title_en, is_published,
+                RETURNING id::text AS id, code, title_ar, title_en, description_ar, description_en,
+                          program_grade_id::text AS program_grade_id,
+                          section_id::text AS section_id,
+                          subject_id::text AS subject_id,
+                          teacher_id::text AS teacher_id,
+                          academic_year_id::text AS academic_year_id,
+                          cover_image_url, is_published,
                           completion_rule, offline_bundle_enabled, updated_at
                 """
             ),
             {
                 "cid": str(course_id),
+                "gid": str(updates["program_grade_id"]) if updates.get("program_grade_id") else None,
+                "sec_set": "section_id" in updates,
+                "sec_id": str(updates["section_id"]) if updates.get("section_id") else None,
+                "sub_id": str(updates["subject_id"]) if updates.get("subject_id") else None,
+                "tid": str(updates["teacher_id"]) if updates.get("teacher_id") else None,
+                "ay_id": str(updates["academic_year_id"]) if updates.get("academic_year_id") else None,
+                "term_id": str(updates["academic_term_id"]) if updates.get("academic_term_id") else None,
                 "title_ar": updates.get("title_ar"),
                 "title_en": updates.get("title_en"),
                 "description_ar": updates.get("description_ar"),
@@ -1013,12 +1121,26 @@ async def list_course_modules(
         await db.execute(
             text(
                 """
-                SELECT id::text AS id, module_id::text AS module_id, sequence_order,
-                       title_ar, title_en, lesson_type, content_media_url, external_url,
-                       duration_seconds, is_downloadable, is_mandatory, is_published
-                FROM lms_lessons
-                WHERE course_id = CAST(:cid AS uuid)
-                ORDER BY sequence_order ASC
+                SELECT l.id::text AS id, l.module_id::text AS module_id, l.sequence_order,
+                       l.title_ar, l.title_en, l.lesson_type, l.content_media_url, l.external_url,
+                       l.body_html_ar, l.body_html_en, l.duration_seconds, l.is_downloadable,
+                       l.is_mandatory, l.is_published,
+                       l.media_video_id::text AS media_video_id,
+                       l.vault_doc_id::text AS vault_doc_id,
+                       l.curriculum_resource_id::text AS curriculum_resource_id,
+                       l.live_session_id::text AS live_session_id,
+                       l.assignment_id::text AS assignment_id,
+                       l.assessment_id::text AS assessment_id,
+                       mv.title_en AS video_title_en, mv.title_ar AS video_title_ar,
+                       mv.source_type AS video_source_type, mv.duration_seconds AS video_duration_seconds,
+                       cr.title_en AS curriculum_resource_title_en, cr.title_ar AS curriculum_resource_title_ar,
+                       vd.title AS vault_doc_title_en, vd.title AS vault_doc_title_ar
+                FROM lms_lessons l
+                LEFT JOIN media_studio_videos mv ON mv.id = l.media_video_id
+                LEFT JOIN curriculum_resources cr ON cr.id = l.curriculum_resource_id
+                LEFT JOIN vault_documents vd ON vd.id = l.vault_doc_id
+                WHERE l.course_id = CAST(:cid AS uuid)
+                ORDER BY l.sequence_order ASC
                 """
             ),
             {"cid": str(course_id)},
@@ -1133,32 +1255,69 @@ async def create_lms_lesson(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    seq_order = payload.sequence_order
+    # If caller omitted sequence_order or collided, ensure valid sequence_order
+    existing_seq = (
+        await db.execute(
+            text("SELECT 1 FROM lms_lessons WHERE module_id = CAST(:mid AS uuid) AND sequence_order = :seq"),
+            {"mid": str(module_id), "seq": seq_order},
+        )
+    ).scalar_one_or_none()
+    if existing_seq is not None:
+        max_seq = int(
+            (
+                await db.execute(
+                    text("SELECT COALESCE(MAX(sequence_order), 0) FROM lms_lessons WHERE module_id = CAST(:mid AS uuid)"),
+                    {"mid": str(module_id)},
+                )
+            ).scalar_one()
+            or 0
+        )
+        seq_order = max_seq + 1
+
     row = (
         await db.execute(
             text(
                 """
                 INSERT INTO lms_lessons (
                     module_id, course_id, sequence_order, title_ar, title_en, lesson_type,
+                    media_video_id, vault_doc_id, curriculum_resource_id, live_session_id,
+                    assignment_id, assessment_id,
                     content_media_url, external_url, body_html_ar, body_html_en,
                     duration_seconds, is_downloadable, transcript_ar, transcript_en,
                     is_mandatory, is_published
                 )
                 VALUES (
                     CAST(:mid AS uuid), CAST(:cid AS uuid), :seq, :title_ar, :title_en, :ltype,
+                    CAST(:mv_id AS uuid), CAST(:vd_id AS uuid), CAST(:cr_id AS uuid), CAST(:ls_id AS uuid),
+                    CAST(:asgn_id AS uuid), CAST(:assm_id AS uuid),
                     :media_url, :ext_url, :body_ar, :body_en, :dur, :dl, :tr_ar, :tr_en, :mand, :pub
                 )
                 RETURNING id::text AS id, module_id::text AS module_id, course_id::text AS course_id,
-                          sequence_order, title_ar, title_en, lesson_type, content_media_url,
-                          external_url, duration_seconds, is_downloadable, is_mandatory, is_published
+                          sequence_order, title_ar, title_en, lesson_type,
+                          media_video_id::text AS media_video_id,
+                          vault_doc_id::text AS vault_doc_id,
+                          curriculum_resource_id::text AS curriculum_resource_id,
+                          live_session_id::text AS live_session_id,
+                          assignment_id::text AS assignment_id,
+                          assessment_id::text AS assessment_id,
+                          content_media_url, external_url, duration_seconds,
+                          is_downloadable, is_mandatory, is_published
                 """
             ),
             {
                 "mid": str(module_id),
                 "cid": mod["course_id"],
-                "seq": payload.sequence_order,
+                "seq": seq_order,
                 "title_ar": payload.title_ar.strip(),
                 "title_en": payload.title_en.strip(),
                 "ltype": payload.lesson_type,
+                "mv_id": str(payload.media_video_id) if payload.media_video_id else None,
+                "vd_id": str(payload.vault_doc_id) if payload.vault_doc_id else None,
+                "cr_id": str(payload.curriculum_resource_id) if payload.curriculum_resource_id else None,
+                "ls_id": str(payload.live_session_id) if payload.live_session_id else None,
+                "asgn_id": str(payload.assignment_id) if payload.assignment_id else None,
+                "assm_id": str(payload.assessment_id) if payload.assessment_id else None,
                 "media_url": media_url,
                 "ext_url": external_url,
                 "body_ar": payload.body_html_ar,
@@ -1212,16 +1371,30 @@ async def update_lms_lesson(
                 SET sequence_order = COALESCE(:seq, sequence_order),
                     title_ar = COALESCE(:title_ar, title_ar),
                     title_en = COALESCE(:title_en, title_en),
+                    lesson_type = COALESCE(:ltype, lesson_type),
+                    media_video_id = CASE WHEN :mv_set THEN CAST(:mv_id AS uuid) ELSE media_video_id END,
+                    vault_doc_id = CASE WHEN :vd_set THEN CAST(:vd_id AS uuid) ELSE vault_doc_id END,
+                    curriculum_resource_id = CASE WHEN :cr_set THEN CAST(:cr_id AS uuid) ELSE curriculum_resource_id END,
+                    live_session_id = CASE WHEN :ls_set THEN CAST(:ls_id AS uuid) ELSE live_session_id END,
+                    assignment_id = CASE WHEN :asgn_set THEN CAST(:asgn_id AS uuid) ELSE assignment_id END,
+                    assessment_id = CASE WHEN :assm_set THEN CAST(:assm_id AS uuid) ELSE assessment_id END,
                     content_media_url = COALESCE(:media_url, content_media_url),
                     external_url = COALESCE(:ext_url, external_url),
+                    body_html_ar = COALESCE(:body_ar, body_html_ar),
+                    body_html_en = COALESCE(:body_en, body_html_en),
                     duration_seconds = COALESCE(:dur, duration_seconds),
                     is_downloadable = COALESCE(:dl, is_downloadable),
                     is_mandatory = COALESCE(:mand, is_mandatory),
                     is_published = COALESCE(:pub, is_published),
                     updated_at = NOW()
                 WHERE id = CAST(:lid AS uuid)
-                RETURNING id::text AS id, sequence_order, title_ar, title_en,
-                          content_media_url, external_url, is_downloadable, is_published
+                RETURNING id::text AS id, sequence_order, title_ar, title_en, lesson_type,
+                          media_video_id::text AS media_video_id,
+                          vault_doc_id::text AS vault_doc_id,
+                          curriculum_resource_id::text AS curriculum_resource_id,
+                          live_session_id::text AS live_session_id,
+                          assignment_id::text AS assignment_id,
+                          content_media_url, external_url, duration_seconds, is_downloadable, is_published
                 """
             ),
             {
@@ -1229,8 +1402,23 @@ async def update_lms_lesson(
                 "seq": upd.get("sequence_order"),
                 "title_ar": upd.get("title_ar"),
                 "title_en": upd.get("title_en"),
+                "ltype": upd.get("lesson_type"),
+                "mv_set": "media_video_id" in upd,
+                "mv_id": str(upd["media_video_id"]) if upd.get("media_video_id") else None,
+                "vd_set": "vault_doc_id" in upd,
+                "vd_id": str(upd["vault_doc_id"]) if upd.get("vault_doc_id") else None,
+                "cr_set": "curriculum_resource_id" in upd,
+                "cr_id": str(upd["curriculum_resource_id"]) if upd.get("curriculum_resource_id") else None,
+                "ls_set": "live_session_id" in upd,
+                "ls_id": str(upd["live_session_id"]) if upd.get("live_session_id") else None,
+                "asgn_set": "assignment_id" in upd,
+                "asgn_id": str(upd["assignment_id"]) if upd.get("assignment_id") else None,
+                "assm_set": "assessment_id" in upd,
+                "assm_id": str(upd["assessment_id"]) if upd.get("assessment_id") else None,
                 "media_url": upd.get("content_media_url"),
                 "ext_url": upd.get("external_url"),
+                "body_ar": upd.get("body_html_ar"),
+                "body_en": upd.get("body_html_en"),
                 "dur": upd.get("duration_seconds"),
                 "dl": upd.get("is_downloadable"),
                 "mand": upd.get("is_mandatory"),
@@ -1331,10 +1519,12 @@ async def upsert_lesson_progress(
     current_user: AuthenticatedUser = Depends(require_permission("lms.courses.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Idempotently records watched_seconds and computes course completion percentage."""
+    """Idempotently records watched_seconds, completion_pct and computes course completion percentage."""
     lesson = (
         await db.execute(
-            text("SELECT id::text AS id, course_id::text AS course_id FROM lms_lessons WHERE id = CAST(:lid AS uuid)"),
+            text(
+                "SELECT id::text AS id, course_id::text AS course_id, duration_seconds FROM lms_lessons WHERE id = CAST(:lid AS uuid)"
+            ),
             {"lid": str(lesson_id)},
         )
     ).mappings().first()
@@ -1359,6 +1549,15 @@ async def upsert_lesson_progress(
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
+    if payload.completion_pct is not None:
+        comp_pct = round(min(100.0, max(0.0, float(payload.completion_pct))), 2)
+    elif payload.status == "COMPLETED":
+        comp_pct = 100.0
+    elif lesson["duration_seconds"] and int(lesson["duration_seconds"]) > 0:
+        comp_pct = round(min(100.0, (payload.watched_seconds / int(lesson["duration_seconds"])) * 100.0), 2)
+    else:
+        comp_pct = 50.0 if payload.status == "IN_PROGRESS" else 0.0
+
     now_utc = datetime.now(_tz.utc)
     row = (
         await db.execute(
@@ -1366,21 +1565,23 @@ async def upsert_lesson_progress(
                 """
                 INSERT INTO lms_lesson_progress (
                     lesson_id, course_id, student_id, status,
-                    watched_seconds, last_position_seconds, completed_at, updated_at
+                    watched_seconds, last_position_seconds, completion_pct, completed_at, updated_at
                 )
                 VALUES (
                     CAST(:lid AS uuid), CAST(:cid AS uuid), CAST(:sid AS uuid), :st,
-                    :watched, :pos, CASE WHEN :st = 'COMPLETED' THEN :now_ts ELSE NULL END, :now_ts
+                    :watched, :pos, :comp_pct, CASE WHEN :st = 'COMPLETED' THEN :now_ts ELSE NULL END, :now_ts
                 )
                 ON CONFLICT (lesson_id, student_id) DO UPDATE
                 SET status = EXCLUDED.status,
                     watched_seconds = GREATEST(lms_lesson_progress.watched_seconds, EXCLUDED.watched_seconds),
                     last_position_seconds = EXCLUDED.last_position_seconds,
+                    completion_pct = GREATEST(lms_lesson_progress.completion_pct, EXCLUDED.completion_pct),
                     completed_at = COALESCE(lms_lesson_progress.completed_at, EXCLUDED.completed_at),
                     updated_at = EXCLUDED.updated_at
                 RETURNING id::text AS id, lesson_id::text AS lesson_id, course_id::text AS course_id,
                           student_id::text AS student_id, status, watched_seconds,
-                          last_position_seconds, completed_at, updated_at
+                          last_position_seconds, completion_pct::float AS completion_pct,
+                          completed_at, updated_at
                 """
             ),
             {
@@ -1390,6 +1591,7 @@ async def upsert_lesson_progress(
                 "st": payload.status,
                 "watched": payload.watched_seconds,
                 "pos": payload.last_position_seconds,
+                "comp_pct": comp_pct,
                 "now_ts": now_utc,
             },
         )
@@ -2436,6 +2638,15 @@ async def approve_lms_gradebook_publish(
 # ------------------------------------------------------------------
 # 4.3 Dual-Mode Live Virtual Classrooms & Campus-Edge Safe Attendance Sync
 # ------------------------------------------------------------------
+DEFAULT_HOST_CONTROLS: dict[str, bool] = {
+    "lobby": False,
+    "mute_on_entry": True,
+    "allow_screen_share": True,
+    "allow_chat": True,
+    "record_session": False,
+}
+
+
 @lms_router.post("/live-sessions", status_code=status.HTTP_201_CREATED)
 async def create_live_session(
     payload: LiveSessionCreate,
@@ -2443,52 +2654,119 @@ async def create_live_session(
     current_user: AuthenticatedUser = Depends(require_permission("lms.live.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    course = await _resolve_course_with_campus(db, str(payload.course_id))
-    assert_campus_access(current_user, course["campus_id"])
-    if payload.scheduled_end <= payload.scheduled_start:
+    course: dict[str, Any] | None = None
+    campus_id: str | None = str(payload.campus_id) if payload.campus_id else None
+    grade_id: str | None = str(payload.grade_id) if payload.grade_id else None
+    section_id: str | None = str(payload.section_id) if payload.section_id else None
+    subject_id: str | None = str(payload.subject_id) if payload.subject_id else None
+    teacher_id: str = str(payload.teacher_id) if payload.teacher_id else current_user.user_id
+
+    if payload.course_id:
+        course = await _resolve_course_with_campus(db, str(payload.course_id))
+        campus_id = campus_id or course["campus_id"]
+        section_id = section_id or course["section_id"]
+        subject_id = subject_id or course["subject_id"]
+        if not grade_id:
+            grade_id = (
+                await db.execute(
+                    text("SELECT program_grade_id::text FROM lms_courses WHERE id = CAST(:cid AS uuid)"),
+                    {"cid": str(payload.course_id)},
+                )
+            ).scalar_one_or_none()
+    if section_id and not campus_id:
+        campus_id = await _get_section_campus(db, section_id)
+    if section_id and not grade_id:
+        grade_id = (
+            await db.execute(
+                text("SELECT program_grade_id::text FROM sections WHERE id = CAST(:sid AS uuid)"),
+                {"sid": section_id},
+            )
+        ).scalar_one_or_none()
+    if grade_id and not campus_id:
+        campus_id = (
+            await db.execute(
+                text("SELECT campus_id::text FROM programs_or_grades WHERE id = CAST(:gid AS uuid)"),
+                {"gid": grade_id},
+            )
+        ).scalar_one_or_none()
+    if not campus_id:
+        campus_id = (
+            await db.execute(text("SELECT id::text FROM campuses ORDER BY created_at ASC LIMIT 1"))
+        ).scalar_one_or_none()
+    if campus_id:
+        assert_campus_access(current_user, campus_id)
+
+    now_utc = datetime.now(_tz.utc)
+    sched_start = payload.scheduled_start or now_utc
+    sched_end = payload.scheduled_end or (sched_start + timedelta(minutes=60))
+    if sched_end <= sched_start:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="scheduled_end must be after scheduled_start.")
 
+    room_code = (payload.room_code or f"{(course['code'] if course else 'CLASS')}-{uuid4().hex[:8]}").strip()
+    raw_url = payload.join_url or payload.meeting_url
     try:
         resolved_url = VideoProviderAdapter.prepare_session_url(
             provider=payload.provider,
-            meeting_url=payload.meeting_url,
+            meeting_url=raw_url,
             tenant_slug=tenant.slug,
-            room_key=f"{course['code']}-{uuid4().hex[:8]}",
+            room_key=room_code,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    controls = {**DEFAULT_HOST_CONTROLS, **(payload.host_controls_json or {})}
+    initial_status = "LIVE" if payload.start_now else "SCHEDULED"
 
     row = (
         await db.execute(
             text(
                 """
                 INSERT INTO lms_live_sessions (
-                    campus_id, course_id, module_id, host_teacher_id,
-                    title_ar, title_en, provider, meeting_url,
-                    scheduled_start, scheduled_end, status, attendance_auto_sync
+                    campus_id, course_id, module_id, grade_id, section_id, subject_id,
+                    host_teacher_id, teacher_id, title_ar, title_en, provider,
+                    room_code, meeting_url, join_url, host_controls_json,
+                    scheduled_start, scheduled_end, started_at, status,
+                    attendance_auto_sync, notes
                 )
                 VALUES (
                     CAST(:campus_id AS uuid), CAST(:cid AS uuid), CAST(:mid AS uuid),
-                    CAST(:uid AS uuid), :t_ar, :t_en, :prov, :murl,
-                    :s_start, :s_end, 'SCHEDULED', :auto_sync
+                    CAST(:gid AS uuid), CAST(:sec_id AS uuid), CAST(:sub_id AS uuid),
+                    CAST(:host_tid AS uuid), CAST(:tid AS uuid), :t_ar, :t_en, :prov,
+                    :room_code, :murl, :murl, CAST(:controls AS jsonb),
+                    :s_start, :s_end, CASE WHEN :st = 'LIVE' THEN NOW() ELSE NULL END, :st,
+                    :auto_sync, :notes
                 )
-                RETURNING id::text AS id, campus_id::text AS campus_id, course_id::text AS course_id,
-                          title_ar, title_en, provider, meeting_url,
-                          scheduled_start, scheduled_end, status, attendance_auto_sync
+                RETURNING id::text AS id, campus_id::text AS campus_id,
+                          course_id::text AS course_id, grade_id::text AS grade_id,
+                          section_id::text AS section_id, subject_id::text AS subject_id,
+                          teacher_id::text AS teacher_id,
+                          title_ar, title_en, provider, room_code,
+                          meeting_url, join_url, host_controls_json,
+                          scheduled_start, scheduled_end, started_at, ended_at,
+                          status, attendance_auto_sync, recording_video_id::text AS recording_video_id,
+                          recording_url, notes
                 """
             ),
             {
-                "campus_id": course["campus_id"],
-                "cid": str(payload.course_id),
+                "campus_id": campus_id,
+                "cid": str(payload.course_id) if payload.course_id else None,
                 "mid": str(payload.module_id) if payload.module_id else None,
-                "uid": current_user.user_id,
+                "gid": grade_id,
+                "sec_id": section_id,
+                "sub_id": subject_id,
+                "host_tid": current_user.user_id,
+                "tid": teacher_id,
                 "t_ar": payload.title_ar.strip(),
                 "t_en": payload.title_en.strip(),
                 "prov": payload.provider,
+                "room_code": room_code,
                 "murl": resolved_url,
-                "s_start": payload.scheduled_start,
-                "s_end": payload.scheduled_end,
+                "controls": json.dumps(controls),
+                "s_start": sched_start,
+                "s_end": sched_end,
+                "st": initial_status,
                 "auto_sync": payload.attendance_auto_sync,
+                "notes": payload.notes,
             },
         )
     ).mappings().one()
@@ -2499,6 +2777,11 @@ async def create_live_session(
 @lms_router.get("/live-sessions")
 async def list_live_sessions(
     course_id: UUID | None = Query(default=None),
+    grade_id: UUID | None = Query(default=None),
+    section_id: UUID | None = Query(default=None),
+    subject_id: UUID | None = Query(default=None),
+    teacher_id: UUID | None = Query(default=None),
+    session_status: Literal["SCHEDULED", "LIVE", "ENDED", "CANCELLED"] | None = Query(default=None, alias="status"),
     current_user: AuthenticatedUser = Depends(require_permission("lms.live.join")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
@@ -2507,6 +2790,21 @@ async def list_live_sessions(
     if course_id:
         where.append("ls.course_id = CAST(:cid AS uuid)")
         params["cid"] = str(course_id)
+    if grade_id:
+        where.append("COALESCE(ls.grade_id, c.program_grade_id) = CAST(:gid AS uuid)")
+        params["gid"] = str(grade_id)
+    if section_id:
+        where.append("COALESCE(ls.section_id, c.section_id) = CAST(:sec_id AS uuid)")
+        params["sec_id"] = str(section_id)
+    if subject_id:
+        where.append("COALESCE(ls.subject_id, c.subject_id) = CAST(:sub_id AS uuid)")
+        params["sub_id"] = str(subject_id)
+    if teacher_id:
+        where.append("COALESCE(ls.teacher_id, ls.host_teacher_id) = CAST(:tid AS uuid)")
+        params["tid"] = str(teacher_id)
+    if session_status:
+        where.append("ls.status = :st")
+        params["st"] = session_status
     if not current_user.has_all_campus_access:
         if not current_user.campus_ids:
             return []
@@ -2517,15 +2815,36 @@ async def list_live_sessions(
         await db.execute(
             text(
                 f"""
-                SELECT ls.id::text AS id, ls.course_id::text AS course_id,
-                       ls.title_ar, ls.title_en, ls.provider, ls.scheduled_start,
-                       ls.scheduled_end, ls.status, ls.attendance_auto_sync
+                SELECT ls.id::text AS id, ls.campus_id::text AS campus_id,
+                       ls.course_id::text AS course_id, c.code AS course_code,
+                       c.title_en AS course_title_en, c.title_ar AS course_title_ar,
+                       COALESCE(ls.grade_id, c.program_grade_id)::text AS grade_id,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       COALESCE(ls.section_id, c.section_id)::text AS section_id,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       COALESCE(ls.subject_id, c.subject_id)::text AS subject_id,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                       COALESCE(ls.teacher_id, ls.host_teacher_id)::text AS teacher_id,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
+                       ls.title_ar, ls.title_en, ls.provider, ls.room_code,
+                       ls.meeting_url, COALESCE(ls.join_url, ls.meeting_url) AS join_url,
+                       ls.host_controls_json, ls.scheduled_start, ls.scheduled_end,
+                       ls.started_at, ls.ended_at, ls.status, ls.attendance_auto_sync,
+                       ls.recording_video_id::text AS recording_video_id, ls.recording_url,
+                       ls.notes,
+                       (SELECT COUNT(*) FROM lms_live_attendance la WHERE la.live_session_id = ls.id) AS attendee_count,
+                       (SELECT COUNT(*) FROM lms_live_attendance la WHERE la.live_session_id = ls.id AND la.is_online = TRUE) AS online_count
                 FROM lms_live_sessions ls
-                JOIN lms_courses c ON c.id = ls.course_id
-                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                LEFT JOIN lms_courses c ON c.id = ls.course_id
+                LEFT JOIN programs_or_grades pg ON pg.id = COALESCE(ls.grade_id, c.program_grade_id)
+                LEFT JOIN sections sec ON sec.id = COALESCE(ls.section_id, c.section_id)
+                LEFT JOIN subjects_courses sc ON sc.id = COALESCE(ls.subject_id, c.subject_id)
+                LEFT JOIN users u ON u.id = COALESCE(ls.teacher_id, ls.host_teacher_id)
                 WHERE {" AND ".join(where)}
-                ORDER BY ls.scheduled_start DESC
-                LIMIT 100
+                ORDER BY CASE WHEN ls.status = 'LIVE' THEN 0 WHEN ls.status = 'SCHEDULED' THEN 1 ELSE 2 END,
+                         ls.scheduled_start DESC
+                LIMIT 150
                 """
             ),
             params,
@@ -2541,7 +2860,7 @@ async def join_live_session(
     current_user: AuthenticatedUser = Depends(require_permission("lms.live.join")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Returns dual-mode launch payload (EMBED for JITSI_SELF_HOSTED or EXTERNAL_LINK) with RBAC/campus ABAC."""
+    """Returns dual-mode launch payload (EMBED for JITSI_SELF_HOSTED/JITSI_EMBED or EXTERNAL_LINK) with RBAC/campus ABAC."""
     sess = (
         await db.execute(
             text(
@@ -2549,11 +2868,14 @@ async def join_live_session(
                 SELECT ls.id::text AS id,
                        COALESCE(ls.campus_id, c.campus_id, pg.campus_id)::text AS campus_id,
                        ls.course_id::text AS course_id, ls.host_teacher_id::text AS host_teacher_id,
-                       ls.title_ar, ls.title_en, ls.provider, ls.meeting_url,
+                       ls.teacher_id::text AS teacher_id,
+                       ls.title_ar, ls.title_en, ls.provider, ls.room_code,
+                       COALESCE(ls.join_url, ls.meeting_url) AS meeting_url,
+                       ls.host_controls_json,
                        ls.scheduled_start, ls.scheduled_end, ls.status, ls.attendance_auto_sync
                 FROM lms_live_sessions ls
-                JOIN lms_courses c ON c.id = ls.course_id
-                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                LEFT JOIN lms_courses c ON c.id = ls.course_id
+                LEFT JOIN programs_or_grades pg ON pg.id = COALESCE(ls.grade_id, c.program_grade_id)
                 WHERE ls.id = CAST(:sid AS uuid)
                 LIMIT 1
                 """
@@ -2569,7 +2891,7 @@ async def join_live_session(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Live session has been cancelled.")
 
     is_moderator = (
-        current_user.user_id == sess["host_teacher_id"]
+        current_user.user_id in {sess["host_teacher_id"], sess["teacher_id"]}
         or can_moderate_discussion(current_user.permissions)
     )
     try:
@@ -2580,8 +2902,9 @@ async def join_live_session(
             session_id=sess["id"],
             title_en=sess["title_en"],
             title_ar=sess["title_ar"],
-            user_display_name=current_user.email or current_user.user_id,
+            user_display_name=current_user.full_name_en or current_user.email or current_user.user_id,
             is_moderator=is_moderator,
+            host_controls=sess["host_controls_json"] or {},
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -2589,11 +2912,13 @@ async def join_live_session(
     return {
         "session_id": sess["id"],
         "course_id": sess["course_id"],
+        "room_code": sess["room_code"],
         "status": sess["status"],
         "mode": join_payload.mode,
         "provider": join_payload.provider,
         "launch_url": join_payload.launch_url,
         "embed_config": join_payload.embed_config,
+        "host_controls": sess["host_controls_json"] or DEFAULT_HOST_CONTROLS,
         "attendance_auto_sync": sess["attendance_auto_sync"],
     }
 
@@ -2612,10 +2937,11 @@ async def record_live_session_attendance(
                 """
                 SELECT ls.id::text AS id,
                        COALESCE(ls.campus_id, c.campus_id, pg.campus_id)::text AS campus_id,
-                       c.section_id::text AS section_id, ls.scheduled_start, ls.attendance_auto_sync
+                       COALESCE(ls.section_id, c.section_id)::text AS section_id,
+                       ls.scheduled_start, ls.attendance_auto_sync
                 FROM lms_live_sessions ls
-                JOIN lms_courses c ON c.id = ls.course_id
-                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                LEFT JOIN lms_courses c ON c.id = ls.course_id
+                LEFT JOIN programs_or_grades pg ON pg.id = COALESCE(ls.grade_id, c.program_grade_id)
                 WHERE ls.id = CAST(:sid AS uuid)
                 LIMIT 1
                 """
@@ -2904,28 +3230,60 @@ async def moderate_discussion(
 @lms_router.get("/courses/{course_id}/discussions")
 async def list_course_discussions(
     course_id: UUID,
+    lesson_id: UUID | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(require_permission("lms.courses.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
     course = await _resolve_course_with_campus(db, str(course_id))
     assert_campus_access(current_user, course["campus_id"])
+    where = ["d.course_id = CAST(:cid AS uuid)"]
+    params: dict[str, Any] = {"cid": str(course_id)}
+    if lesson_id:
+        where.append("d.lesson_id = CAST(:lid AS uuid)")
+        params["lid"] = str(lesson_id)
     rows = (
         await db.execute(
             text(
-                """
-                SELECT id::text AS id, course_id::text AS course_id, lesson_id::text AS lesson_id,
-                       author_user_id::text AS author_user_id, title_ar, title_en, body,
-                       is_pinned, is_resolved, is_locked, created_at
-                FROM lms_discussions
-                WHERE course_id = CAST(:cid AS uuid)
-                ORDER BY is_pinned DESC, created_at DESC
+                f"""
+                SELECT d.id::text AS id, d.course_id::text AS course_id, d.lesson_id::text AS lesson_id,
+                       d.author_user_id::text AS author_user_id,
+                       u.full_name_en AS author_name_en, u.full_name_ar AS author_name_ar,
+                       d.title_ar, d.title_en, d.body,
+                       d.is_pinned, d.is_resolved, d.is_locked, d.created_at
+                FROM lms_discussions d
+                LEFT JOIN users u ON u.id = d.author_user_id
+                WHERE {" AND ".join(where)}
+                ORDER BY d.is_pinned DESC, d.created_at DESC
                 LIMIT 100
                 """
             ),
-            {"cid": str(course_id)},
+            params,
         )
     ).mappings().all()
-    return [dict(r) for r in rows]
+    disc_ids = [r["id"] for r in rows]
+    replies_by_disc: dict[str, list[dict[str, Any]]] = {}
+    if disc_ids:
+        rep_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT r.id::text AS id, r.discussion_id::text AS discussion_id,
+                           r.parent_reply_id::text AS parent_reply_id,
+                           r.author_user_id::text AS author_user_id,
+                           u.full_name_en AS author_name_en, u.full_name_ar AS author_name_ar,
+                           r.body, r.is_teacher_endorsed, r.created_at
+                    FROM lms_discussion_replies r
+                    LEFT JOIN users u ON u.id = r.author_user_id
+                    WHERE r.discussion_id = ANY(CAST(:dids AS uuid[]))
+                    ORDER BY r.created_at ASC
+                    """
+                ),
+                {"dids": disc_ids},
+            )
+        ).mappings().all()
+        for rr in rep_rows:
+            replies_by_disc.setdefault(rr["discussion_id"], []).append(dict(rr))
+    return [{**dict(r), "replies": replies_by_disc.get(r["id"], [])} for r in rows]
 
 
 @lms_router.post("/courses/{course_id}/certificates/issue", status_code=status.HTTP_201_CREATED)
@@ -3041,3 +3399,2756 @@ async def delete_lms_live_session(
     await db.commit()
     return {"status": "deleted", "session_id": str(session_id)}
 
+
+
+# ==============================================================================
+# 5. EDUCATION UPGRADE PHASE 2 (Migration 0024)
+#    Rich Course Builder, Assignments & Grading Queue, Course Analytics,
+#    Live Video Classroom Host Control Panel & Attendance Heartbeats,
+#    Video Media Studio (Magic-Byte Validation + HTTP 206 Byte-Range Streaming)
+# ==============================================================================
+
+MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB per lecture video
+MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024       # 8 MB cover/thumbnail
+MAX_SUBTITLE_BYTES = 2 * 1024 * 1024        # 2 MB VTT/SRT subtitle
+
+_BLOCKED_ACTIVE_EXTS: frozenset[str] = frozenset(
+    {
+        ".php", ".phtml", ".phar", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
+        ".html", ".htm", ".xhtml", ".svg", ".xml", ".sh", ".bash", ".py", ".rb",
+        ".pl", ".cgi", ".exe", ".dll", ".bat", ".cmd", ".msi", ".ps1", ".vbs",
+        ".jar", ".jsp", ".asp", ".aspx", ".htaccess",
+    }
+)
+_DISALLOWED_UPLOAD_MIMES: frozenset[str] = frozenset(
+    {
+        "text/html",
+        "application/xhtml+xml",
+        "application/javascript",
+        "text/javascript",
+        "application/x-httpd-php",
+        "text/x-php",
+        "image/svg+xml",
+        "application/x-msdownload",
+        "application/x-sh",
+    }
+)
+_SCRIPT_SNIPPET_RE = re.compile(r"<\s*/?\s*(script|iframe|object|embed|svg)\b", re.IGNORECASE)
+_RANGE_HEADER_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _safe_tenant_slug(slug: str) -> str:
+    cleaned = "".join(ch for ch in (slug or "").strip().lower() if ch.isalnum() or ch in {"-", "_"})
+    if not cleaned or cleaned in {".", ".."}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tenant slug.")
+    return cleaned
+
+
+def _is_student_or_parent_only(user: AuthenticatedUser) -> bool:
+    roles = {r.strip().upper() for r in (user.roles or [])}
+    return bool(roles) and roles.issubset({"STUDENT", "PARENT", "GUARDIAN"})
+
+
+def _is_teacher_only(user: AuthenticatedUser) -> bool:
+    roles = {r.strip().upper() for r in (user.roles or [])}
+    return bool(roles) and roles.issubset({"TEACHER", "INSTRUCTOR", "FACULTY"})
+
+
+def _require_lms_access(*permission_codes: str):
+    async def _guard(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+        for perm in permission_codes:
+            if has_permission(user.permissions, perm):
+                return user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Missing required LMS permission ({' or '.join(permission_codes)}).",
+        )
+
+    return _guard
+
+
+def _check_filename_safety(filename: str | None) -> tuple[str, str]:
+    orig = Path(filename or "").name
+    if not orig or "\x00" in orig or "/" in orig or "\\" in orig:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename.")
+    suffixes = [s.lower() for s in Path(orig).suffixes]
+    if not suffixes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Filename must include an extension.")
+    for suf in suffixes:
+        if suf in _BLOCKED_ACTIVE_EXTS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Dangerous or double file extension '{suf}' is forbidden.",
+            )
+    return orig, suffixes[-1]
+
+
+def _validate_video_magic(filename: str | None, content_type: str | None, raw: bytes) -> tuple[str, str, str]:
+    orig, ext = _check_filename_safety(filename)
+    claimed_mime = (content_type or "").split(";")[0].strip().lower()
+    if claimed_mime in _DISALLOWED_UPLOAD_MIMES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Disallowed video MIME type.")
+    if ext not in {".mp4", ".webm"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only MP4 (.mp4) and WebM (.webm) video files are permitted.",
+        )
+    if len(raw) < 12:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Video file is empty or truncated.")
+    if len(raw) > MAX_VIDEO_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Video file exceeds the 500 MB upload limit.",
+        )
+
+    if ext == ".mp4":
+        # ISO Base Media File Format: 4-byte size + 'ftyp' box header
+        if raw[4:8] != b"ftyp":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid MP4 file signature (missing ISO BMFF 'ftyp' magic bytes).",
+            )
+        return orig, ".mp4", "video/mp4"
+
+    # WebM / Matroska EBML magic bytes: 0x1A 0x45 0xDF 0xA3
+    if not raw.startswith(b"\x1a\x45\xdf\xa3"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid WebM file signature (missing EBML magic bytes).",
+        )
+    return orig, ".webm", "video/webm"
+
+
+def _validate_image_magic(filename: str | None, content_type: str | None, raw: bytes) -> tuple[str, str, str]:
+    orig, ext = _check_filename_safety(filename)
+    claimed_mime = (content_type or "").split(";")[0].strip().lower()
+    if claimed_mime in _DISALLOWED_UPLOAD_MIMES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Disallowed image MIME type.")
+    if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only PNG, JPEG, and WebP images are permitted.",
+        )
+    if len(raw) < 12 or len(raw) > MAX_THUMBNAIL_BYTES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid image file size.")
+    if ext == ".png" and raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return orig, ".png", "image/png"
+    if ext in {".jpg", ".jpeg"} and raw.startswith(b"\xff\xd8\xff"):
+        return orig, ".jpg", "image/jpeg"
+    if ext == ".webp" and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return orig, ".webp", "image/webp"
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Image file signature does not match its declared extension.",
+    )
+
+
+def _validate_subtitle_bytes(filename: str | None, raw: bytes) -> tuple[str, str, bytes]:
+    orig, ext = _check_filename_safety(filename)
+    if ext not in {".vtt", ".srt"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Subtitles must be .vtt or .srt.")
+    if not raw or len(raw) > MAX_SUBTITLE_BYTES or b"\x00" in raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid subtitle file.")
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Subtitles must be UTF-8 text.") from exc
+    if _SCRIPT_SNIPPET_RE.search(decoded):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Active HTML/script tags forbidden in subtitles.")
+    if ext == ".vtt":
+        if not decoded.lstrip().startswith("WEBVTT"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid WebVTT file (must start with WEBVTT).")
+        return orig, ".vtt", decoded.encode("utf-8")
+    # Convert SRT timestamps (00:00:01,000 -> 00:00:01.000) to valid WebVTT on storage
+    vtt_body = "WEBVTT\n\n" + re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", decoded.replace("\r\n", "\n"))
+    return orig, ".vtt", vtt_body.encode("utf-8")
+
+
+def _validate_submission_magic(filename: str | None, content_type: str | None, raw: bytes) -> tuple[str, str, str]:
+    orig, ext = _check_filename_safety(filename)
+    claimed_mime = (content_type or "").split(";")[0].strip().lower()
+    if claimed_mime in _DISALLOWED_UPLOAD_MIMES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Disallowed submission MIME type.")
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file extension '{ext}'.",
+        )
+    if not raw or len(raw) > MAX_SUBMISSION_BYTES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Submission file is empty or exceeds 15 MB.")
+    if ext == ".pdf":
+        if not raw.startswith(b"%PDF-"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid PDF signature.")
+        return orig, ext, "application/pdf"
+    if ext in {".png", ".jpg", ".jpeg", ".webp"}:
+        return _validate_image_magic(orig, content_type, raw)
+    if ext in {".docx", ".xlsx", ".pptx", ".zip"}:
+        if not raw.startswith(b"PK\x03\x04"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid archive/OOXML signature for {ext}.")
+        mime_map = {
+            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".zip": "application/zip",
+        }
+        return orig, ext, mime_map[ext]
+    if ext == ".txt":
+        if b"\x00" in raw:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Binary content rejected in .txt upload.")
+        try:
+            txt = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Text submission must be UTF-8.") from exc
+        if _SCRIPT_SNIPPET_RE.search(txt):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Script tags forbidden in text submission.")
+        return orig, ".txt", "text/plain; charset=utf-8"
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported extension '{ext}'.")
+
+
+def _validate_video_external_url(source_type: str, raw_url: str) -> str:
+    url = VideoProviderAdapter.validate_external_url("CUSTOM_URL", raw_url)
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    if source_type == "YOUTUBE":
+        allowed = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+        if not any(host == d or host.endswith(f".{d}") for d in allowed):
+            raise ValueError("YOUTUBE source_type requires a youtube.com or youtu.be HTTPS URL.")
+    elif source_type == "VIMEO":
+        allowed = ("vimeo.com", "player.vimeo.com")
+        if not any(host == d or host.endswith(f".{d}") for d in allowed):
+            raise ValueError("VIMEO source_type requires a vimeo.com HTTPS URL.")
+    return url
+
+
+def _store_tenant_media_file(tenant_slug: str, subdir_parts: tuple[str, ...], ext: str, raw: bytes) -> tuple[str, str]:
+    safe_slug = _safe_tenant_slug(tenant_slug)
+    root = MEDIA_ROOT.resolve()
+    base_dir = root.joinpath(safe_slug, *subdir_parts).resolve()
+    if not base_dir.is_relative_to(root):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media directory.")
+    base_dir.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid4().hex}{ext}"
+    dest = (base_dir / stored_name).resolve()
+    if not dest.is_relative_to(base_dir):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Path escape detected.")
+    dest.write_bytes(raw)
+    checksum = hashlib.sha256(raw).hexdigest()
+    public_url = "/media/" + "/".join((safe_slug, *subdir_parts, stored_name))
+    return public_url, checksum
+
+
+def _resolve_tenant_media_file(storage_path: str | None, tenant_slug: str) -> Path:
+    if not storage_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found.")
+    safe_slug = _safe_tenant_slug(tenant_slug)
+    prefix = f"/media/{safe_slug}/"
+    if not storage_path.startswith(prefix) or ".." in storage_path or "\\" in storage_path:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant media access forbidden.")
+    rel = storage_path[len("/media/"):]
+    root = MEDIA_ROOT.resolve()
+    tenant_root = (root / safe_slug).resolve()
+    full_path = (root / rel).resolve()
+    if not full_path.is_relative_to(tenant_root) or not full_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found on storage.")
+    return full_path
+
+
+async def _sync_live_attendance_to_daily(
+    db: AsyncSession,
+    *,
+    live_attendance_id: str,
+    student_id: str,
+    section_id: str | None,
+    scheduled_start: datetime,
+    joined_at: datetime,
+    left_at: datetime | None,
+    updated_at: datetime,
+    actor_user_id: str,
+    attendance_auto_sync: bool,
+) -> str | None:
+    if not attendance_auto_sync or not section_id:
+        return None
+    _, derived_status = compute_live_attendance_metrics(
+        joined_at=joined_at,
+        left_at=left_at,
+        scheduled_start=scheduled_start,
+    )
+    sa_row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO student_attendance (
+                    student_id, section_id, timetable_slot_id, attendance_date,
+                    status, check_in_method, check_in_time, recorded_by, updated_at
+                )
+                VALUES (
+                    CAST(:sid AS uuid), CAST(:sec_id AS uuid), NULL, :att_date,
+                    :st, 'MOBILE', :chk_ts, CAST(:uid AS uuid), :upd_ts
+                )
+                ON CONFLICT (student_id, attendance_date, timetable_slot_id) DO UPDATE
+                SET status = EXCLUDED.status,
+                    check_in_time = LEAST(COALESCE(student_attendance.check_in_time, EXCLUDED.check_in_time), EXCLUDED.check_in_time),
+                    updated_at = GREATEST(student_attendance.updated_at, EXCLUDED.updated_at)
+                WHERE EXCLUDED.updated_at >= student_attendance.updated_at
+                RETURNING id::text AS id
+                """
+            ),
+            {
+                "sid": student_id,
+                "sec_id": section_id,
+                "att_date": scheduled_start.date(),
+                "st": derived_status,
+                "chk_ts": joined_at,
+                "uid": actor_user_id,
+                "upd_ts": updated_at,
+            },
+        )
+    ).mappings().first()
+    if not sa_row:
+        return None
+    await db.execute(
+        text(
+            "UPDATE lms_live_attendance SET synced_attendance_id = CAST(:sa_id AS uuid) WHERE id = CAST(:la_id AS uuid)"
+        ),
+        {"sa_id": sa_row["id"], "la_id": live_attendance_id},
+    )
+    return sa_row["id"]
+
+
+# ------------------------------------------------------------------
+# 5.1 Rich LMS Course Detail, Cover Image, Reordering, Assignments, Grading Queue & Analytics
+# ------------------------------------------------------------------
+@lms_router.get("/courses/{course_id}")
+async def get_lms_course_detail(
+    course_id: UUID,
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns full course structure: metadata, ordered modules & lessons (with linked video/doc/live/assignment), assignments, discussions, and student progress."""
+    course = (
+        await db.execute(
+            text(
+                """
+                SELECT c.id::text AS id, COALESCE(c.campus_id, pg.campus_id)::text AS campus_id,
+                       c.program_grade_id::text AS program_grade_id, pg.code AS grade_code,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       c.section_id::text AS section_id,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       c.subject_id::text AS subject_id, sc.code AS subject_code,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                       c.teacher_id::text AS teacher_id,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
+                       c.academic_year_id::text AS academic_year_id,
+                       c.academic_term_id::text AS academic_term_id,
+                       c.code, c.title_ar, c.title_en, c.description_ar, c.description_en,
+                       c.cover_image_url, c.is_published, c.completion_rule,
+                       c.prerequisite_course_id::text AS prerequisite_course_id,
+                       c.offline_bundle_enabled, c.created_at
+                FROM lms_courses c
+                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                JOIN subjects_courses sc ON sc.id = c.subject_id
+                LEFT JOIN sections sec ON sec.id = c.section_id
+                LEFT JOIN users u ON u.id = c.teacher_id
+                WHERE c.id = CAST(:cid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"cid": str(course_id)},
+        )
+    ).mappings().first()
+    if not course:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found.")
+    if course["campus_id"] and not _is_student_or_parent_only(current_user):
+        assert_campus_access(current_user, course["campus_id"])
+    if _is_student_or_parent_only(current_user) and not course["is_published"]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Course is not published.")
+
+    student_id = (
+        await db.execute(
+            text("SELECT id::text FROM students WHERE user_id = CAST(:uid AS uuid) LIMIT 1"),
+            {"uid": current_user.user_id},
+        )
+    ).scalar_one_or_none()
+
+    modules = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, course_id::text AS course_id, sequence_order,
+                       title_ar, title_en, summary_ar, summary_en, unlock_at,
+                       prerequisite_module_id::text AS prerequisite_module_id, is_published
+                FROM lms_modules
+                WHERE course_id = CAST(:cid AS uuid)
+                ORDER BY sequence_order ASC
+                """
+            ),
+            {"cid": str(course_id)},
+        )
+    ).mappings().all()
+
+    lessons = (
+        await db.execute(
+            text(
+                """
+                SELECT l.id::text AS id, l.module_id::text AS module_id, l.sequence_order,
+                       l.title_ar, l.title_en, l.lesson_type, l.content_media_url, l.external_url,
+                       l.body_html_ar, l.body_html_en, l.duration_seconds, l.is_downloadable,
+                       l.transcript_ar, l.transcript_en, l.is_mandatory, l.is_published,
+                       l.media_video_id::text AS media_video_id,
+                       l.vault_doc_id::text AS vault_doc_id,
+                       l.curriculum_resource_id::text AS curriculum_resource_id,
+                       l.live_session_id::text AS live_session_id,
+                       l.assignment_id::text AS assignment_id,
+                       l.assessment_id::text AS assessment_id,
+                       mv.title_en AS video_title_en, mv.title_ar AS video_title_ar,
+                       mv.source_type AS video_source_type, mv.external_url AS video_external_url,
+                       mv.duration_seconds AS video_duration_seconds, mv.chapters_json AS video_chapters_json,
+                       mv.subtitle_path AS video_subtitle_path, mv.thumbnail_url AS video_thumbnail_url,
+                       cr.title_en AS curriculum_resource_title_en, cr.title_ar AS curriculum_resource_title_ar,
+                       cr.mime_type AS curriculum_resource_mime, cr.original_filename AS curriculum_resource_filename,
+                       cr.page_count AS curriculum_resource_pages, cr.is_downloadable AS curriculum_resource_downloadable,
+                       vd.title AS vault_doc_title_en, vd.title AS vault_doc_title_ar,
+                       vd.mime_type AS vault_doc_mime, vd.original_filename AS vault_doc_filename,
+                       ls.title_en AS live_title_en, ls.title_ar AS live_title_ar, ls.status AS live_status,
+                       ls.provider AS live_provider, ls.scheduled_start AS live_scheduled_start
+                FROM lms_lessons l
+                LEFT JOIN media_studio_videos mv ON mv.id = l.media_video_id
+                LEFT JOIN curriculum_resources cr ON cr.id = l.curriculum_resource_id
+                LEFT JOIN vault_documents vd ON vd.id = l.vault_doc_id
+                LEFT JOIN lms_live_sessions ls ON ls.id = l.live_session_id
+                WHERE l.course_id = CAST(:cid AS uuid)
+                ORDER BY l.sequence_order ASC
+                """
+            ),
+            {"cid": str(course_id)},
+        )
+    ).mappings().all()
+
+    progress_by_lesson: dict[str, dict[str, Any]] = {}
+    if student_id:
+        p_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT lesson_id::text AS lesson_id, status, watched_seconds,
+                           last_position_seconds, completion_pct::float AS completion_pct,
+                           completed_at, updated_at
+                    FROM lms_lesson_progress
+                    WHERE course_id = CAST(:cid AS uuid) AND student_id = CAST(:sid AS uuid)
+                    """
+                ),
+                {"cid": str(course_id), "sid": student_id},
+            )
+        ).mappings().all()
+        progress_by_lesson = {p["lesson_id"]: dict(p) for p in p_rows}
+
+    by_mod: dict[str, list[dict[str, Any]]] = {}
+    for l in lessons:
+        ld = dict(l)
+        if ld["media_video_id"]:
+            ld["video_stream_url"] = (
+                f"/api/v1/lms/videos/{ld['media_video_id']}/stream"
+                if ld.get("video_source_type") == "UPLOAD_MP4"
+                else None
+            )
+            ld["video_subtitle_url"] = (
+                f"/api/v1/lms/videos/{ld['media_video_id']}/subtitles"
+                if ld.get("video_subtitle_path")
+                else None
+            )
+        if ld["curriculum_resource_id"]:
+            ld["document_stream_url"] = f"/api/v1/curricula/resources/{ld['curriculum_resource_id']}/stream"
+        elif ld["vault_doc_id"]:
+            ld["document_stream_url"] = f"/api/v1/documents/vault/{ld['vault_doc_id']}/download?inline=true"
+        ld["progress"] = progress_by_lesson.get(ld["id"])
+        by_mod.setdefault(ld["module_id"], []).append(ld)
+
+    assignments = (
+        await db.execute(
+            text(
+                """
+                SELECT a.id::text AS id, a.course_id::text AS course_id,
+                       a.module_id::text AS module_id, a.lesson_id::text AS lesson_id,
+                       a.title_ar, a.title_en, a.instructions_ar, a.instructions_en,
+                       a.rubric_criteria_json, a.max_score::float AS max_score,
+                       a.due_at, a.late_policy, a.late_penalty_pct_per_day::float AS late_penalty_pct_per_day,
+                       a.max_late_days, a.allow_resubmission, a.is_published, a.created_at,
+                       (SELECT COUNT(*) FROM lms_assignment_submissions s WHERE s.assignment_id = a.id) AS submission_count,
+                       (SELECT COUNT(*) FROM lms_assignment_submissions s WHERE s.assignment_id = a.id AND s.status IN ('SUBMITTED', 'RESUBMITTED')) AS pending_grading_count
+                FROM lms_assignments a
+                WHERE a.course_id = CAST(:cid AS uuid)
+                ORDER BY a.due_at ASC
+                """
+            ),
+            {"cid": str(course_id)},
+        )
+    ).mappings().all()
+
+    my_subs_by_asgn: dict[str, dict[str, Any]] = {}
+    if student_id:
+        s_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT DISTINCT ON (assignment_id)
+                           id::text AS id, assignment_id::text AS assignment_id,
+                           version_number, status, submission_text, file_media_url,
+                           original_filename, raw_score::float AS raw_score,
+                           final_score::float AS final_score, instructor_feedback,
+                           is_late, submitted_at, graded_at
+                    FROM lms_assignment_submissions
+                    WHERE student_id = CAST(:sid AS uuid)
+                      AND assignment_id IN (SELECT id FROM lms_assignments WHERE course_id = CAST(:cid AS uuid))
+                    ORDER BY assignment_id, version_number DESC
+                    """
+                ),
+                {"sid": student_id, "cid": str(course_id)},
+            )
+        ).mappings().all()
+        my_subs_by_asgn = {s["assignment_id"]: dict(s) for s in s_rows}
+
+    total_mandatory = sum(1 for l in lessons if l["is_mandatory"] and l["is_published"])
+    done_mandatory = sum(
+        1
+        for l in lessons
+        if l["is_mandatory"]
+        and l["is_published"]
+        and (progress_by_lesson.get(l["id"], {}).get("status") == "COMPLETED")
+    )
+    completion_pct = float(
+        compute_course_progress_percentage(
+            total_mandatory_lessons=total_mandatory,
+            completed_mandatory_lessons=done_mandatory,
+        )
+    )
+
+    return {
+        **dict(course),
+        "modules": [{**dict(m), "lessons": by_mod.get(m["id"], [])} for m in modules],
+        "assignments": [{**dict(a), "my_submission": my_subs_by_asgn.get(a["id"])} for a in assignments],
+        "student_completion_pct": completion_pct,
+    }
+
+
+@lms_router.post("/courses/{course_id}/cover")
+async def upload_course_cover_image(
+    course_id: UUID,
+    file: UploadFile = File(...),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    course = await _resolve_course_with_campus(db, str(course_id))
+    assert_campus_access(current_user, course["campus_id"])
+    raw = await file.read()
+    _, ext, mime = _validate_image_magic(file.filename, file.content_type, raw)
+    public_url, sha = _store_tenant_media_file(tenant.slug, ("lms", "covers"), ext, raw)
+    await db.execute(
+        text("UPDATE lms_courses SET cover_image_url = :u, updated_at = NOW() WHERE id = CAST(:cid AS uuid)"),
+        {"u": public_url, "cid": str(course_id)},
+    )
+    await db.commit()
+    return {"course_id": str(course_id), "cover_image_url": public_url, "mime_type": mime, "sha256_hash": sha}
+
+
+@lms_router.post("/courses/{course_id}/modules/reorder")
+async def reorder_course_modules(
+    course_id: UUID,
+    payload: ReorderIdsPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    course = await _resolve_course_with_campus(db, str(course_id))
+    assert_campus_access(current_user, course["campus_id"])
+    # Two-phase update avoids UNIQUE(course_id, sequence_order) collisions (with CHECK >= 1 -> offset +10000)
+    ids = [str(x) for x in payload.ordered_ids]
+    for idx, mid in enumerate(ids, start=1):
+        await db.execute(
+            text(
+                "UPDATE lms_modules SET sequence_order = :tmp, updated_at = NOW() WHERE id = CAST(:mid AS uuid) AND course_id = CAST(:cid AS uuid)"
+            ),
+            {"tmp": 10000 + idx, "mid": mid, "cid": str(course_id)},
+        )
+    for idx, mid in enumerate(ids, start=1):
+        await db.execute(
+            text(
+                "UPDATE lms_modules SET sequence_order = :seq, updated_at = NOW() WHERE id = CAST(:mid AS uuid) AND course_id = CAST(:cid AS uuid)"
+            ),
+            {"seq": idx, "mid": mid, "cid": str(course_id)},
+        )
+    await db.commit()
+    return {"course_id": str(course_id), "reordered_count": len(ids)}
+
+
+@lms_router.post("/modules/{module_id}/lessons/reorder")
+async def reorder_module_lessons(
+    module_id: UUID,
+    payload: ReorderIdsPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    mod = (
+        await db.execute(
+            text("SELECT course_id::text AS course_id FROM lms_modules WHERE id = CAST(:mid AS uuid)"),
+            {"mid": str(module_id)},
+        )
+    ).mappings().first()
+    if not mod:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Module not found.")
+    course = await _resolve_course_with_campus(db, mod["course_id"])
+    assert_campus_access(current_user, course["campus_id"])
+    ids = [str(x) for x in payload.ordered_ids]
+    for idx, lid in enumerate(ids, start=1):
+        await db.execute(
+            text(
+                "UPDATE lms_lessons SET sequence_order = :tmp, updated_at = NOW() WHERE id = CAST(:lid AS uuid) AND module_id = CAST(:mid AS uuid)"
+            ),
+            {"tmp": 10000 + idx, "lid": lid, "mid": str(module_id)},
+        )
+    for idx, lid in enumerate(ids, start=1):
+        await db.execute(
+            text(
+                "UPDATE lms_lessons SET sequence_order = :seq, updated_at = NOW() WHERE id = CAST(:lid AS uuid) AND module_id = CAST(:mid AS uuid)"
+            ),
+            {"seq": idx, "lid": lid, "mid": str(module_id)},
+        )
+    await db.commit()
+    return {"module_id": str(module_id), "reordered_count": len(ids)}
+
+
+@lms_router.get("/assignments")
+async def list_lms_assignments(
+    course_id: UUID | None = Query(default=None),
+    overdue_only: bool = Query(default=False),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    where = ["1=1"]
+    params: dict[str, Any] = {}
+    if course_id:
+        where.append("a.course_id = CAST(:cid AS uuid)")
+        params["cid"] = str(course_id)
+    if overdue_only:
+        where.append("a.due_at < NOW()")
+    if _is_student_or_parent_only(current_user):
+        where.append("a.is_published = TRUE AND c.is_published = TRUE")
+    elif not current_user.has_all_campus_access:
+        if not current_user.campus_ids:
+            return []
+        where.append("COALESCE(c.campus_id, pg.campus_id) = ANY(CAST(:allowed AS uuid[]))")
+        params["allowed"] = current_user.campus_ids
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT a.id::text AS id, a.course_id::text AS course_id,
+                       c.code AS course_code, c.title_en AS course_title_en, c.title_ar AS course_title_ar,
+                       a.module_id::text AS module_id, a.lesson_id::text AS lesson_id,
+                       a.title_ar, a.title_en, a.instructions_ar, a.instructions_en,
+                       a.rubric_criteria_json, a.max_score::float AS max_score,
+                       a.due_at, a.late_policy, a.late_penalty_pct_per_day::float AS late_penalty_pct_per_day,
+                       a.max_late_days, a.allow_resubmission, a.is_published, a.created_at,
+                       (SELECT COUNT(*) FROM lms_assignment_submissions s WHERE s.assignment_id = a.id) AS submission_count,
+                       (SELECT COUNT(*) FROM lms_assignment_submissions s WHERE s.assignment_id = a.id AND s.status IN ('SUBMITTED', 'RESUBMITTED')) AS pending_grading_count
+                FROM lms_assignments a
+                JOIN lms_courses c ON c.id = a.course_id
+                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                WHERE {" AND ".join(where)}
+                ORDER BY a.due_at DESC
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@lms_router.patch("/assignments/{assignment_id}")
+async def update_lms_assignment(
+    assignment_id: UUID,
+    payload: AssignmentUpdate,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = (
+        await db.execute(
+            text("SELECT course_id::text AS course_id FROM lms_assignments WHERE id = CAST(:aid AS uuid)"),
+            {"aid": str(assignment_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+    course = await _resolve_course_with_campus(db, existing["course_id"])
+    assert_campus_access(current_user, course["campus_id"])
+    upd = payload.model_dump(exclude_unset=True)
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE lms_assignments
+                SET title_ar = COALESCE(:t_ar, title_ar),
+                    title_en = COALESCE(:t_en, title_en),
+                    instructions_ar = COALESCE(:i_ar, instructions_ar),
+                    instructions_en = COALESCE(:i_en, instructions_en),
+                    rubric_criteria_json = COALESCE(CAST(:rub AS jsonb), rubric_criteria_json),
+                    max_score = COALESCE(:max_sc, max_score),
+                    due_at = COALESCE(:due_at, due_at),
+                    late_policy = COALESCE(:lpol, late_policy),
+                    late_penalty_pct_per_day = COALESCE(:lpen, late_penalty_pct_per_day),
+                    max_late_days = COALESCE(:max_ld, max_late_days),
+                    allow_resubmission = COALESCE(:resub, allow_resubmission),
+                    is_published = COALESCE(:pub, is_published),
+                    vault_doc_id = COALESCE(CAST(:vd_id AS uuid), vault_doc_id),
+                    updated_at = NOW()
+                WHERE id = CAST(:aid AS uuid)
+                RETURNING id::text AS id, course_id::text AS course_id, title_ar, title_en,
+                          max_score::float AS max_score, due_at, late_policy, is_published, updated_at
+                """
+            ),
+            {
+                "aid": str(assignment_id),
+                "t_ar": upd.get("title_ar"),
+                "t_en": upd.get("title_en"),
+                "i_ar": upd.get("instructions_ar"),
+                "i_en": upd.get("instructions_en"),
+                "rub": json.dumps(upd["rubric_criteria_json"], ensure_ascii=False) if "rubric_criteria_json" in upd else None,
+                "max_sc": str(upd["max_score"]) if upd.get("max_score") is not None else None,
+                "due_at": upd.get("due_at"),
+                "lpol": upd.get("late_policy"),
+                "lpen": str(upd["late_penalty_pct_per_day"]) if upd.get("late_penalty_pct_per_day") is not None else None,
+                "max_ld": upd.get("max_late_days"),
+                "resub": upd.get("allow_resubmission"),
+                "pub": upd.get("is_published"),
+                "vd_id": str(upd["vault_doc_id"]) if upd.get("vault_doc_id") else None,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@lms_router.delete("/assignments/{assignment_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_lms_assignment(
+    assignment_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    existing = (
+        await db.execute(
+            text("SELECT course_id::text AS course_id FROM lms_assignments WHERE id = CAST(:aid AS uuid)"),
+            {"aid": str(assignment_id)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+    course = await _resolve_course_with_campus(db, existing["course_id"])
+    assert_campus_access(current_user, course["campus_id"])
+    await db.execute(text("DELETE FROM lms_assignments WHERE id = CAST(:aid AS uuid)"), {"aid": str(assignment_id)})
+    await db.commit()
+
+
+@lms_router.post("/assignments/{assignment_id}/submissions/upload", status_code=status.HTTP_201_CREATED)
+async def upload_assignment_submission_file(
+    assignment_id: UUID,
+    file: UploadFile = File(...),
+    submission_text: str | None = Form(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.assignments.submit")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Uploads a magic-byte validated assignment submission file into tenant-confined /media/<slug>/lms/submissions/."""
+    asgn = (
+        await db.execute(
+            text(
+                "SELECT id::text AS id, due_at, late_policy, max_late_days, allow_resubmission FROM lms_assignments WHERE id = CAST(:aid AS uuid)"
+            ),
+            {"aid": str(assignment_id)},
+        )
+    ).mappings().first()
+    if not asgn:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+
+    student_id = await _resolve_student_id_for_user(db, current_user.user_id)
+    raw = await file.read()
+    orig_name, ext, canonical_mime = _validate_submission_magic(file.filename, file.content_type, raw)
+
+    prev = (
+        await db.execute(
+            text(
+                """
+                SELECT version_number, status FROM lms_assignment_submissions
+                WHERE assignment_id = CAST(:aid AS uuid) AND student_id = CAST(:sid AS uuid)
+                ORDER BY version_number DESC LIMIT 1
+                """
+            ),
+            {"aid": str(assignment_id), "sid": student_id},
+        )
+    ).mappings().first()
+    next_status = "RESUBMITTED" if prev and prev["status"] in {"SUBMITTED", "GRADED"} else "SUBMITTED"
+    if prev:
+        if not asgn["allow_resubmission"] and prev["status"] in {"SUBMITTED", "GRADED"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Resubmission is disabled.")
+        try:
+            validate_assignment_submission_transition(prev["status"], next_status)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    now_utc = datetime.now(_tz.utc)
+    is_late = now_utc > asgn["due_at"]
+    if is_late and asgn["late_policy"] == "REJECT_LATE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Late submissions are rejected.")
+
+    public_url, checksum = _store_tenant_media_file(tenant.slug, ("lms", "submissions"), ext, raw)
+    ver = int(prev["version_number"]) + 1 if prev else 1
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO lms_assignment_submissions (
+                    assignment_id, student_id, version_number, status,
+                    submission_text, file_media_url, original_filename, mime_type,
+                    size_bytes, sha256_hash, is_late, submitted_at
+                )
+                VALUES (
+                    CAST(:aid AS uuid), CAST(:sid AS uuid), :ver, :st,
+                    :txt, :murl, :orig, :mime, :sz, :sha, :late, :now_ts
+                )
+                RETURNING id::text AS id, assignment_id::text AS assignment_id,
+                          student_id::text AS student_id, version_number, status,
+                          submission_text, file_media_url, original_filename,
+                          mime_type, size_bytes, sha256_hash, is_late, submitted_at
+                """
+            ),
+            {
+                "aid": str(assignment_id),
+                "sid": student_id,
+                "ver": ver,
+                "st": next_status,
+                "txt": submission_text,
+                "murl": public_url,
+                "orig": orig_name[:255],
+                "mime": canonical_mime[:128],
+                "sz": len(raw),
+                "sha": checksum,
+                "late": is_late,
+                "now_ts": now_utc,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@lms_router.get("/assignments/{assignment_id}/submissions")
+async def list_lms_assignment_submissions(
+    assignment_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.submissions.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    asgn = (
+        await db.execute(
+            text("SELECT course_id::text AS course_id FROM lms_assignments WHERE id = CAST(:aid AS uuid)"),
+            {"aid": str(assignment_id)},
+        )
+    ).mappings().first()
+    if not asgn:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+    course = await _resolve_course_with_campus(db, asgn["course_id"])
+    assert_campus_access(current_user, course["campus_id"])
+
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, s.assignment_id::text AS assignment_id,
+                       s.student_id::text AS student_id,
+                       st.admission_no, st.full_name_en, st.full_name_ar,
+                       s.version_number, s.status, s.submission_text, s.file_media_url,
+                       s.original_filename, s.mime_type, s.size_bytes,
+                       s.rubric_scores_json, s.is_late, s.late_days,
+                       s.raw_score::float AS raw_score, s.final_score::float AS final_score,
+                       s.instructor_feedback, s.submitted_at, s.graded_at
+                FROM lms_assignment_submissions s
+                JOIN students st ON st.id = s.student_id
+                WHERE s.assignment_id = CAST(:aid AS uuid)
+                ORDER BY s.submitted_at DESC NULLS LAST, s.created_at DESC
+                """
+            ),
+            {"aid": str(assignment_id)},
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@lms_router.get("/assignment-submissions/{submission_id}/download")
+async def download_assignment_submission_file(
+    submission_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.submissions.read", "lms.assignments.submit", "portal.self.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, s.student_id::text AS student_id,
+                       st.user_id::text AS student_user_id,
+                       s.file_media_url, s.original_filename, s.mime_type,
+                       COALESCE(c.campus_id, pg.campus_id)::text AS campus_id
+                FROM lms_assignment_submissions s
+                JOIN students st ON st.id = s.student_id
+                JOIN lms_assignments a ON a.id = s.assignment_id
+                JOIN lms_courses c ON c.id = a.course_id
+                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                WHERE s.id = CAST(:sub_id AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"sub_id": str(submission_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found.")
+    if _is_student_or_parent_only(current_user):
+        if row["student_user_id"] != current_user.user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot access another student's submission.")
+    elif row["campus_id"]:
+        assert_campus_access(current_user, row["campus_id"])
+    file_path = _resolve_tenant_media_file(row["file_media_url"], tenant.slug)
+    return Response(
+        content=file_path.read_bytes(),
+        media_type=row["mime_type"] or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'inline; filename="{row["original_filename"] or file_path.name}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@lms_router.get("/grading-queue")
+async def get_lms_grading_queue(
+    course_id: UUID | None = Query(default=None),
+    status_filter: Literal["PENDING", "GRADED", "ALL"] = Query(default="PENDING"),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.submissions.grade")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    where = ["1=1"]
+    params: dict[str, Any] = {}
+    if course_id:
+        where.append("a.course_id = CAST(:cid AS uuid)")
+        params["cid"] = str(course_id)
+    if status_filter == "PENDING":
+        where.append("s.status IN ('SUBMITTED', 'RESUBMITTED')")
+    elif status_filter == "GRADED":
+        where.append("s.status = 'GRADED'")
+    if not current_user.has_all_campus_access:
+        if not current_user.campus_ids:
+            return []
+        where.append("COALESCE(c.campus_id, pg.campus_id) = ANY(CAST(:allowed AS uuid[]))")
+        params["allowed"] = current_user.campus_ids
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT s.id::text AS id, s.assignment_id::text AS assignment_id,
+                       a.course_id::text AS course_id, c.code AS course_code,
+                       c.title_en AS course_title_en, c.title_ar AS course_title_ar,
+                       a.title_en AS assignment_title_en, a.title_ar AS assignment_title_ar,
+                       a.max_score::float AS max_score, a.due_at, a.rubric_criteria_json,
+                       s.student_id::text AS student_id,
+                       st.admission_no, st.full_name_en AS student_name_en, st.full_name_ar AS student_name_ar,
+                       s.version_number, s.status, s.submission_text, s.file_media_url,
+                       s.original_filename, s.mime_type, s.is_late, s.late_days,
+                       s.raw_score::float AS raw_score, s.final_score::float AS final_score,
+                       s.instructor_feedback, s.submitted_at, s.graded_at
+                FROM lms_assignment_submissions s
+                JOIN lms_assignments a ON a.id = s.assignment_id
+                JOIN lms_courses c ON c.id = a.course_id
+                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                JOIN students st ON st.id = s.student_id
+                WHERE {" AND ".join(where)}
+                ORDER BY CASE WHEN s.status IN ('SUBMITTED', 'RESUBMITTED') THEN 0 ELSE 1 END,
+                         s.submitted_at ASC NULLS LAST
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@lms_router.get("/courses/{course_id}/analytics")
+async def get_course_analytics(
+    course_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    course = await _resolve_course_with_campus(db, str(course_id))
+    assert_campus_access(current_user, course["campus_id"])
+
+    summary = (
+        await db.execute(
+            text(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM lms_modules WHERE course_id = CAST(:cid AS uuid)) AS modules_count,
+                    (SELECT COUNT(*) FROM lms_lessons WHERE course_id = CAST(:cid AS uuid)) AS lessons_count,
+                    (SELECT COUNT(*) FROM lms_lessons WHERE course_id = CAST(:cid AS uuid) AND is_mandatory = TRUE) AS mandatory_lessons_count,
+                    (SELECT COUNT(DISTINCT student_id) FROM lms_lesson_progress WHERE course_id = CAST(:cid AS uuid)) AS active_students,
+                    (SELECT COALESCE(SUM(watched_seconds), 0) FROM lms_lesson_progress WHERE course_id = CAST(:cid AS uuid)) AS total_watch_seconds,
+                    (SELECT COALESCE(AVG(completion_pct), 0) FROM lms_lesson_progress WHERE course_id = CAST(:cid AS uuid)) AS avg_lesson_completion_pct,
+                    (SELECT COUNT(*) FROM lms_assignments WHERE course_id = CAST(:cid AS uuid)) AS assignments_count,
+                    (SELECT COUNT(*) FROM lms_assignments WHERE course_id = CAST(:cid AS uuid) AND due_at < NOW()) AS overdue_assignments_count,
+                    (SELECT COUNT(*) FROM lms_assignment_submissions s JOIN lms_assignments a ON a.id = s.assignment_id WHERE a.course_id = CAST(:cid AS uuid) AND s.status IN ('SUBMITTED', 'RESUBMITTED')) AS pending_grading_count
+                """
+            ),
+            {"cid": str(course_id)},
+        )
+    ).mappings().one()
+
+    lesson_heatmap = (
+        await db.execute(
+            text(
+                """
+                SELECT l.id::text AS lesson_id, l.title_en, l.title_ar, l.lesson_type,
+                       COUNT(p.id) AS learners_started,
+                       COUNT(p.id) FILTER (WHERE p.status = 'COMPLETED') AS learners_completed,
+                       COALESCE(SUM(p.watched_seconds), 0) AS total_watch_seconds,
+                       ROUND(COALESCE(AVG(p.completion_pct), 0)::numeric, 1)::float AS avg_completion_pct
+                FROM lms_lessons l
+                LEFT JOIN lms_lesson_progress p ON p.lesson_id = l.id
+                WHERE l.course_id = CAST(:cid AS uuid)
+                GROUP BY l.id, l.title_en, l.title_ar, l.lesson_type, l.sequence_order
+                ORDER BY l.sequence_order ASC
+                """
+            ),
+            {"cid": str(course_id)},
+        )
+    ).mappings().all()
+
+    student_progress = (
+        await db.execute(
+            text(
+                """
+                SELECT st.id::text AS student_id, st.admission_no, st.full_name_en, st.full_name_ar,
+                       COUNT(p.id) FILTER (WHERE p.status = 'COMPLETED') AS completed_lessons,
+                       COALESCE(SUM(p.watched_seconds), 0) AS watch_seconds,
+                       ROUND(COALESCE(AVG(p.completion_pct), 0)::numeric, 1)::float AS avg_completion_pct,
+                       MAX(p.updated_at) AS last_activity_at
+                FROM lms_lesson_progress p
+                JOIN students st ON st.id = p.student_id
+                WHERE p.course_id = CAST(:cid AS uuid)
+                GROUP BY st.id, st.admission_no, st.full_name_en, st.full_name_ar
+                ORDER BY avg_completion_pct DESC, watch_seconds DESC
+                LIMIT 100
+                """
+            ),
+            {"cid": str(course_id)},
+        )
+    ).mappings().all()
+
+    return {
+        "course_id": str(course_id),
+        "course_code": course["code"],
+        "title_en": course["title_en"],
+        "title_ar": course["title_ar"],
+        "modules_count": int(summary["modules_count"] or 0),
+        "lessons_count": int(summary["lessons_count"] or 0),
+        "mandatory_lessons_count": int(summary["mandatory_lessons_count"] or 0),
+        "active_students": int(summary["active_students"] or 0),
+        "total_watch_seconds": int(summary["total_watch_seconds"] or 0),
+        "avg_lesson_completion_pct": round(float(summary["avg_lesson_completion_pct"] or 0.0), 1),
+        "assignments_count": int(summary["assignments_count"] or 0),
+        "overdue_assignments_count": int(summary["overdue_assignments_count"] or 0),
+        "pending_grading_count": int(summary["pending_grading_count"] or 0),
+        "lesson_heatmap": [dict(r) for r in lesson_heatmap],
+        "student_progress": [dict(r) for r in student_progress],
+    }
+
+
+@lms_router.get("/analytics/overview")
+async def get_lms_analytics_overview(
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Rich LMS analytics overview: completion %, watch-time, overdue assignments, pending grading & subject heatmap."""
+    campus_filter = ""
+    params: dict[str, Any] = {}
+    if not current_user.has_all_campus_access:
+        if not current_user.campus_ids:
+            return {
+                "total_courses": 0,
+                "published_courses": 0,
+                "total_lessons": 0,
+                "active_learners": 0,
+                "completion_rate_pct": 0.0,
+                "total_watch_seconds": 0,
+                "video_studio_count": 0,
+                "live_sessions_count": 0,
+                "live_now_count": 0,
+                "overdue_assignments_count": 0,
+                "pending_grading_count": 0,
+                "subject_heatmap": [],
+            }
+        campus_filter = "AND COALESCE(c.campus_id, pg.campus_id) = ANY(CAST(:allowed AS uuid[]))"
+        params["allowed"] = current_user.campus_ids
+
+    kpis = (
+        await db.execute(
+            text(
+                f"""
+                SELECT
+                    COUNT(DISTINCT c.id) AS total_courses,
+                    COUNT(DISTINCT c.id) FILTER (WHERE c.is_published = TRUE) AS published_courses,
+                    (SELECT COUNT(*) FROM lms_lessons l JOIN lms_courses c2 ON c2.id = l.course_id JOIN programs_or_grades pg2 ON pg2.id = c2.program_grade_id WHERE 1=1 {campus_filter.replace('c.', 'c2.').replace('pg.', 'pg2.')}) AS total_lessons,
+                    (SELECT COUNT(DISTINCT p.student_id) FROM lms_lesson_progress p JOIN lms_courses c2 ON c2.id = p.course_id JOIN programs_or_grades pg2 ON pg2.id = c2.program_grade_id WHERE 1=1 {campus_filter.replace('c.', 'c2.').replace('pg.', 'pg2.')}) AS active_learners,
+                    (SELECT COALESCE(AVG(p.completion_pct), 0) FROM lms_lesson_progress p JOIN lms_courses c2 ON c2.id = p.course_id JOIN programs_or_grades pg2 ON pg2.id = c2.program_grade_id WHERE 1=1 {campus_filter.replace('c.', 'c2.').replace('pg.', 'pg2.')}) AS avg_completion_pct,
+                    (SELECT COALESCE(SUM(p.watched_seconds), 0) FROM lms_lesson_progress p JOIN lms_courses c2 ON c2.id = p.course_id JOIN programs_or_grades pg2 ON pg2.id = c2.program_grade_id WHERE 1=1 {campus_filter.replace('c.', 'c2.').replace('pg.', 'pg2.')}) AS total_watch_seconds,
+                    (SELECT COUNT(*) FROM media_studio_videos) AS video_studio_count,
+                    (SELECT COUNT(*) FROM lms_live_sessions) AS live_sessions_count,
+                    (SELECT COUNT(*) FROM lms_live_sessions WHERE status = 'LIVE') AS live_now_count,
+                    (SELECT COUNT(*) FROM lms_assignments a JOIN lms_courses c2 ON c2.id = a.course_id JOIN programs_or_grades pg2 ON pg2.id = c2.program_grade_id WHERE a.due_at < NOW() {campus_filter.replace('c.', 'c2.').replace('pg.', 'pg2.')}) AS overdue_assignments_count,
+                    (SELECT COUNT(*) FROM lms_assignment_submissions s JOIN lms_assignments a ON a.id = s.assignment_id JOIN lms_courses c2 ON c2.id = a.course_id JOIN programs_or_grades pg2 ON pg2.id = c2.program_grade_id WHERE s.status IN ('SUBMITTED', 'RESUBMITTED') {campus_filter.replace('c.', 'c2.').replace('pg.', 'pg2.')}) AS pending_grading_count
+                FROM lms_courses c
+                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                WHERE 1=1 {campus_filter}
+                """
+            ),
+            params,
+        )
+    ).mappings().one()
+
+    heatmap = (
+        await db.execute(
+            text(
+                f"""
+                SELECT sc.id::text AS subject_id, sc.code AS subject_code,
+                       sc.name_en AS subject_en, sc.name_ar AS subject_ar,
+                       COALESCE(sc.color_hex, '#4F46E5') AS color_hex,
+                       COUNT(DISTINCT c.id) AS courses_count,
+                       COUNT(DISTINCT l.id) AS lessons_count,
+                       COUNT(DISTINCT p.student_id) AS active_students,
+                       COALESCE(SUM(p.watched_seconds), 0) AS watch_seconds,
+                       ROUND(COALESCE(AVG(p.completion_pct), 0)::numeric, 1)::float AS completion_pct
+                FROM lms_courses c
+                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                JOIN subjects_courses sc ON sc.id = c.subject_id
+                LEFT JOIN lms_lessons l ON l.course_id = c.id
+                LEFT JOIN lms_lesson_progress p ON p.lesson_id = l.id
+                WHERE 1=1 {campus_filter}
+                GROUP BY sc.id, sc.code, sc.name_en, sc.name_ar, sc.color_hex
+                ORDER BY watch_seconds DESC, courses_count DESC
+                LIMIT 20
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+
+    return {
+        "total_courses": int(kpis["total_courses"] or 0),
+        "published_courses": int(kpis["published_courses"] or 0),
+        "total_lessons": int(kpis["total_lessons"] or 0),
+        "active_learners": int(kpis["active_learners"] or 0),
+        "completion_rate_pct": round(float(kpis["avg_completion_pct"] or 0.0), 1),
+        "total_watch_seconds": int(kpis["total_watch_seconds"] or 0),
+        "video_studio_count": int(kpis["video_studio_count"] or 0),
+        "live_sessions_count": int(kpis["live_sessions_count"] or 0),
+        "live_now_count": int(kpis["live_now_count"] or 0),
+        "overdue_assignments_count": int(kpis["overdue_assignments_count"] or 0),
+        "pending_grading_count": int(kpis["pending_grading_count"] or 0),
+        "subject_heatmap": [dict(r) for r in heatmap],
+    }
+
+
+@lms_router.get("/portal/my-courses")
+async def get_portal_my_courses(
+    student_id: UUID | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Portal endpoint returning scoped published courses, resume progress, and live/upcoming classrooms."""
+    roles = {r.strip().upper() for r in (current_user.roles or [])}
+    target_student_id: str | None = None
+    grade_ids: list[str] = []
+    section_ids: list[str] = []
+
+    if "STUDENT" in roles:
+        st = (
+            await db.execute(
+                text(
+                    """
+                    SELECT s.id::text AS id, se.program_grade_id::text AS gid, se.section_id::text AS sec_id
+                    FROM students s
+                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status IN ('ENROLLED', 'PROMOTED')
+                    WHERE s.user_id = CAST(:uid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().first()
+        if st:
+            target_student_id = st["id"]
+            if st["gid"]:
+                grade_ids.append(st["gid"])
+            if st["sec_id"]:
+                section_ids.append(st["sec_id"])
+    elif "PARENT" in roles:
+        kids = (
+            await db.execute(
+                text(
+                    """
+                    SELECT s.id::text AS id, se.program_grade_id::text AS gid, se.section_id::text AS sec_id
+                    FROM students s
+                    JOIN student_guardians sg ON sg.student_id = s.id
+                    JOIN guardians g ON g.id = sg.guardian_id
+                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status IN ('ENROLLED', 'PROMOTED')
+                    WHERE g.user_id = CAST(:uid AS uuid)
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().all()
+        valid_ids = {k["id"] for k in kids}
+        if student_id and str(student_id) in valid_ids:
+            target_student_id = str(student_id)
+            for k in kids:
+                if k["id"] == target_student_id:
+                    if k["gid"]:
+                        grade_ids.append(k["gid"])
+                    if k["sec_id"]:
+                        section_ids.append(k["sec_id"])
+        elif kids:
+            target_student_id = kids[0]["id"]
+            for k in kids:
+                if k["gid"]:
+                    grade_ids.append(k["gid"])
+                if k["sec_id"]:
+                    section_ids.append(k["sec_id"])
+
+    where_c = ["c.is_published = TRUE"]
+    params_c: dict[str, Any] = {"sid": target_student_id}
+    if grade_ids and _is_student_or_parent_only(current_user):
+        where_c.append("c.program_grade_id = ANY(CAST(:gids AS uuid[]))")
+        params_c["gids"] = grade_ids
+    if section_ids and _is_student_or_parent_only(current_user):
+        where_c.append("(c.section_id IS NULL OR c.section_id = ANY(CAST(:sec_ids AS uuid[])))")
+        params_c["sec_ids"] = section_ids
+
+    course_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT c.id::text AS id, c.code, c.title_en, c.title_ar,
+                       c.description_en, c.description_ar, c.cover_image_url,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
+                       (SELECT COUNT(*) FROM lms_lessons l WHERE l.course_id = c.id AND l.is_published = TRUE) AS lesson_count,
+                       (SELECT COUNT(*) FROM lms_lesson_progress p WHERE p.course_id = c.id AND p.student_id = CAST(:sid AS uuid) AND p.status = 'COMPLETED') AS completed_lessons,
+                       (SELECT COALESCE(SUM(p.watched_seconds), 0) FROM lms_lesson_progress p WHERE p.course_id = c.id AND p.student_id = CAST(:sid AS uuid)) AS watched_seconds
+                FROM lms_courses c
+                JOIN programs_or_grades pg ON pg.id = c.program_grade_id
+                JOIN subjects_courses sc ON sc.id = c.subject_id
+                LEFT JOIN sections sec ON sec.id = c.section_id
+                LEFT JOIN users u ON u.id = c.teacher_id
+                WHERE {" AND ".join(where_c)}
+                ORDER BY c.created_at DESC
+                LIMIT 50
+                """
+            ),
+            params_c,
+        )
+    ).mappings().all()
+
+    courses_out = []
+    for r in course_rows:
+        lc = int(r["lesson_count"] or 0)
+        cc = int(r["completed_lessons"] or 0)
+        pct = round((cc / lc) * 100.0, 1) if lc > 0 else 0.0
+        courses_out.append({**dict(r), "completion_pct": pct})
+
+    where_ls = ["ls.status IN ('LIVE', 'SCHEDULED')"]
+    params_ls: dict[str, Any] = {}
+    if _is_student_or_parent_only(current_user) and (grade_ids or section_ids):
+        scope_parts = []
+        if section_ids:
+            scope_parts.append("COALESCE(ls.section_id, c.section_id) = ANY(CAST(:sec_ids AS uuid[]))")
+            params_ls["sec_ids"] = section_ids
+        if grade_ids:
+            scope_parts.append(
+                "(COALESCE(ls.section_id, c.section_id) IS NULL AND COALESCE(ls.grade_id, c.program_grade_id) = ANY(CAST(:gids AS uuid[])))"
+            )
+            params_ls["gids"] = grade_ids
+        scope_parts.append("(ls.grade_id IS NULL AND ls.section_id IS NULL AND ls.course_id IS NULL)")
+        where_ls.append("(" + " OR ".join(scope_parts) + ")")
+
+    live_rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT ls.id::text AS id, ls.course_id::text AS course_id,
+                       ls.title_en, ls.title_ar, ls.provider, ls.room_code,
+                       COALESCE(ls.join_url, ls.meeting_url) AS join_url,
+                       ls.status, ls.scheduled_start, ls.scheduled_end, ls.started_at,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar
+                FROM lms_live_sessions ls
+                LEFT JOIN lms_courses c ON c.id = ls.course_id
+                LEFT JOIN programs_or_grades pg ON pg.id = COALESCE(ls.grade_id, c.program_grade_id)
+                LEFT JOIN sections sec ON sec.id = COALESCE(ls.section_id, c.section_id)
+                LEFT JOIN subjects_courses sc ON sc.id = COALESCE(ls.subject_id, c.subject_id)
+                LEFT JOIN users u ON u.id = COALESCE(ls.teacher_id, ls.host_teacher_id)
+                WHERE {" AND ".join(where_ls)}
+                ORDER BY CASE WHEN ls.status = 'LIVE' THEN 0 ELSE 1 END, ls.scheduled_start ASC
+                LIMIT 20
+                """
+            ),
+            params_ls,
+        )
+    ).mappings().all()
+
+    return {
+        "student_id": target_student_id,
+        "courses": courses_out,
+        "live_sessions": [dict(r) for r in live_rows],
+    }
+
+
+# ------------------------------------------------------------------
+# 5.2 Live Video Classroom Control Panel APIs
+# ------------------------------------------------------------------
+async def _load_live_session_with_campus(db: AsyncSession, session_id: str) -> dict[str, Any]:
+    sess = (
+        await db.execute(
+            text(
+                """
+                SELECT ls.id::text AS id,
+                       COALESCE(ls.campus_id, c.campus_id, pg.campus_id)::text AS campus_id,
+                       ls.course_id::text AS course_id,
+                       ls.module_id::text AS module_id,
+                       COALESCE(ls.grade_id, c.program_grade_id)::text AS grade_id,
+                       COALESCE(ls.section_id, c.section_id)::text AS section_id,
+                       COALESCE(ls.subject_id, c.subject_id)::text AS subject_id,
+                       ls.host_teacher_id::text AS host_teacher_id,
+                       COALESCE(ls.teacher_id, ls.host_teacher_id)::text AS teacher_id,
+                       ls.title_ar, ls.title_en, ls.provider, ls.room_code,
+                       ls.meeting_url, COALESCE(ls.join_url, ls.meeting_url) AS join_url,
+                       ls.host_controls_json, ls.scheduled_start, ls.scheduled_end,
+                       ls.started_at, ls.ended_at, ls.status, ls.attendance_auto_sync,
+                       ls.recording_video_id::text AS recording_video_id, ls.recording_url, ls.notes,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar
+                FROM lms_live_sessions ls
+                LEFT JOIN lms_courses c ON c.id = ls.course_id
+                LEFT JOIN programs_or_grades pg ON pg.id = COALESCE(ls.grade_id, c.program_grade_id)
+                LEFT JOIN sections sec ON sec.id = COALESCE(ls.section_id, c.section_id)
+                LEFT JOIN subjects_courses sc ON sc.id = COALESCE(ls.subject_id, c.subject_id)
+                LEFT JOIN users u ON u.id = COALESCE(ls.teacher_id, ls.host_teacher_id)
+                WHERE ls.id = CAST(:sid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"sid": session_id},
+        )
+    ).mappings().first()
+    if not sess:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Live session not found.")
+    return dict(sess)
+
+
+@lms_router.get("/live-sessions/{session_id}")
+async def get_live_session_detail(
+    session_id: UUID,
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.live.join", "lms.live.write", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if sess["campus_id"] and not _is_student_or_parent_only(current_user):
+        assert_campus_access(current_user, sess["campus_id"])
+
+    attendees: list[dict[str, Any]] = []
+    if not _is_student_or_parent_only(current_user):
+        att_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT la.id::text AS id, la.student_id::text AS student_id,
+                           s.admission_no, s.full_name_en AS student_name_en, s.full_name_ar AS student_name_ar,
+                           la.joined_at, la.left_at, la.duration_seconds,
+                           la.is_online, la.last_heartbeat_at, la.heartbeat_count,
+                           la.synced_attendance_id::text AS synced_attendance_id
+                    FROM lms_live_attendance la
+                    JOIN students s ON s.id = la.student_id
+                    WHERE la.live_session_id = CAST(:sid AS uuid)
+                    ORDER BY la.is_online DESC, la.joined_at ASC
+                    """
+                ),
+                {"sid": str(session_id)},
+            )
+        ).mappings().all()
+        attendees = [dict(r) for r in att_rows]
+
+    return {**sess, "attendees": attendees}
+
+
+@lms_router.post("/live-sessions/{session_id}/start")
+async def start_live_session(
+    session_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.live.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if sess["campus_id"]:
+        assert_campus_access(current_user, sess["campus_id"])
+    if sess["status"] != "LIVE":
+        try:
+            validate_live_session_transition(sess["status"], "LIVE")
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE lms_live_sessions
+                SET status = 'LIVE',
+                    started_at = COALESCE(started_at, NOW()),
+                    updated_at = NOW()
+                WHERE id = CAST(:sid AS uuid)
+                RETURNING id::text AS id, status, started_at, room_code,
+                          COALESCE(join_url, meeting_url) AS join_url, host_controls_json
+                """
+            ),
+            {"sid": str(session_id)},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@lms_router.post("/live-sessions/{session_id}/end")
+async def end_live_session(
+    session_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.live.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if sess["campus_id"]:
+        assert_campus_access(current_user, sess["campus_id"])
+    if sess["status"] != "ENDED":
+        try:
+            validate_live_session_transition(sess["status"], "ENDED")
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    now_utc = datetime.now(_tz.utc)
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE lms_live_sessions
+                SET status = 'ENDED',
+                    ended_at = :now_ts,
+                    updated_at = :now_ts
+                WHERE id = CAST(:sid AS uuid)
+                RETURNING id::text AS id, status, started_at, ended_at
+                """
+            ),
+            {"sid": str(session_id), "now_ts": now_utc},
+        )
+    ).mappings().one()
+
+    # Close any open student attendance entries and sync daily attendance
+    open_atts = (
+        await db.execute(
+            text(
+                """
+                UPDATE lms_live_attendance
+                SET left_at = COALESCE(left_at, :now_ts),
+                    duration_seconds = GREATEST(
+                        duration_seconds,
+                        GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(left_at, :now_ts) - joined_at))::int)
+                    ),
+                    is_online = FALSE,
+                    updated_at = :now_ts
+                WHERE live_session_id = CAST(:sid AS uuid) AND (left_at IS NULL OR is_online = TRUE)
+                RETURNING id::text AS id, student_id::text AS student_id, joined_at, left_at, duration_seconds, updated_at
+                """
+            ),
+            {"sid": str(session_id), "now_ts": now_utc},
+        )
+    ).mappings().all()
+
+    synced_count = 0
+    for att in open_atts:
+        synced_id = await _sync_live_attendance_to_daily(
+            db,
+            live_attendance_id=att["id"],
+            student_id=att["student_id"],
+            section_id=sess["section_id"],
+            scheduled_start=sess["scheduled_start"],
+            joined_at=att["joined_at"],
+            left_at=att["left_at"],
+            updated_at=att["updated_at"],
+            actor_user_id=current_user.user_id,
+            attendance_auto_sync=bool(sess["attendance_auto_sync"]),
+        )
+        if synced_id:
+            synced_count += 1
+
+    await db.commit()
+    return {**dict(row), "closed_attendees": len(open_atts), "synced_daily_attendance": synced_count}
+
+
+@lms_router.post("/live-sessions/{session_id}/cancel")
+async def cancel_live_session(
+    session_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.live.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if sess["campus_id"]:
+        assert_campus_access(current_user, sess["campus_id"])
+    try:
+        validate_live_session_transition(sess["status"], "CANCELLED")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    row = (
+        await db.execute(
+            text(
+                "UPDATE lms_live_sessions SET status = 'CANCELLED', updated_at = NOW() WHERE id = CAST(:sid AS uuid) RETURNING id::text AS id, status"
+            ),
+            {"sid": str(session_id)},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@lms_router.post("/live-sessions/{session_id}/toggle-control")
+async def toggle_live_session_control(
+    session_id: UUID,
+    payload: LiveSessionToggleControlPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.live.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if sess["campus_id"]:
+        assert_campus_access(current_user, sess["campus_id"])
+    controls = {**DEFAULT_HOST_CONTROLS, **(sess.get("host_controls_json") or {})}
+    if payload.enabled is None:
+        controls[payload.control] = not bool(controls.get(payload.control, False))
+    else:
+        controls[payload.control] = bool(payload.enabled)
+
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE lms_live_sessions
+                SET host_controls_json = CAST(:ctrl AS jsonb), updated_at = NOW()
+                WHERE id = CAST(:sid AS uuid)
+                RETURNING id::text AS id, host_controls_json, updated_at
+                """
+            ),
+            {"sid": str(session_id), "ctrl": json.dumps(controls)},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@lms_router.post("/live-sessions/{session_id}/attach-recording")
+async def attach_live_session_recording(
+    session_id: UUID,
+    payload: LiveSessionAttachRecordingPayload,
+    current_user: AuthenticatedUser = Depends(require_permission("lms.live.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Links an existing or newly registered Video Media Studio recording to a Live Session and optionally adds a Course Lesson."""
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if sess["campus_id"]:
+        assert_campus_access(current_user, sess["campus_id"])
+
+    video_id: str | None = str(payload.recording_video_id) if payload.recording_video_id else None
+    recording_url: str | None = None
+
+    if video_id:
+        vid = (
+            await db.execute(
+                text(
+                    "SELECT id::text AS id, storage_path, external_url, title_en, title_ar, duration_seconds FROM media_studio_videos WHERE id = CAST(:vid AS uuid)"
+                ),
+                {"vid": video_id},
+            )
+        ).mappings().first()
+        if not vid:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recording video not found in Video Media Studio.")
+        recording_url = vid["storage_path"] or vid["external_url"]
+        vid_title_en = vid["title_en"]
+        vid_title_ar = vid["title_ar"]
+        vid_dur = int(vid["duration_seconds"] or 0)
+    else:
+        if not payload.external_url:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Provide either recording_video_id or external_url to save a recording into Video Media Studio.",
+            )
+        try:
+            validated_url = _validate_video_external_url(payload.source_type, payload.external_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        vid_title_en = (payload.title_en or f"{sess['title_en']} (Recording)").strip()
+        vid_title_ar = (payload.title_ar or f"{sess['title_ar']} (تسجيل الحصة)").strip()
+        vid_dur = payload.duration_seconds
+        vid_row = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO media_studio_videos (
+                        campus_id, subject_id, grade_id, teacher_id,
+                        title_en, title_ar, source_type, external_url,
+                        duration_seconds, visibility, is_published, uploaded_by
+                    )
+                    VALUES (
+                        CAST(:cid AS uuid), CAST(:sub_id AS uuid), CAST(:gid AS uuid), CAST(:tid AS uuid),
+                        :t_en, :t_ar, :stype, :eurl, :dur, 'STUDENT_PARENT', TRUE, CAST(:uid AS uuid)
+                    )
+                    RETURNING id::text AS id
+                    """
+                ),
+                {
+                    "cid": sess["campus_id"],
+                    "sub_id": sess["subject_id"],
+                    "gid": sess["grade_id"],
+                    "tid": sess["teacher_id"],
+                    "t_en": vid_title_en,
+                    "t_ar": vid_title_ar,
+                    "stype": payload.source_type,
+                    "eurl": validated_url,
+                    "dur": vid_dur,
+                    "uid": current_user.user_id,
+                },
+            )
+        ).mappings().one()
+        video_id = vid_row["id"]
+        recording_url = validated_url
+
+    await db.execute(
+        text(
+            """
+            UPDATE lms_live_sessions
+            SET recording_video_id = CAST(:vid AS uuid),
+                recording_url = :rurl,
+                updated_at = NOW()
+            WHERE id = CAST(:sid AS uuid)
+            """
+        ),
+        {"vid": video_id, "rurl": recording_url, "sid": str(session_id)},
+    )
+
+    created_lesson_id: str | None = None
+    target_course_id = str(payload.attach_to_course_id) if payload.attach_to_course_id else sess["course_id"]
+    target_module_id = str(payload.attach_to_module_id) if payload.attach_to_module_id else sess["module_id"]
+    if target_course_id and not target_module_id:
+        target_module_id = (
+            await db.execute(
+                text("SELECT id::text FROM lms_modules WHERE course_id = CAST(:cid AS uuid) ORDER BY sequence_order ASC LIMIT 1"),
+                {"cid": target_course_id},
+            )
+        ).scalar_one_or_none()
+    if target_course_id and target_module_id:
+        max_seq = int(
+            (
+                await db.execute(
+                    text("SELECT COALESCE(MAX(sequence_order), 0) FROM lms_lessons WHERE module_id = CAST(:mid AS uuid)"),
+                    {"mid": target_module_id},
+                )
+            ).scalar_one()
+            or 0
+        )
+        les = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO lms_lessons (
+                        module_id, course_id, sequence_order, title_ar, title_en,
+                        lesson_type, media_video_id, live_session_id, duration_seconds,
+                        is_mandatory, is_published
+                    )
+                    VALUES (
+                        CAST(:mid AS uuid), CAST(:cid AS uuid), :seq, :t_ar, :t_en,
+                        'VIDEO', CAST(:vid AS uuid), CAST(:lsid AS uuid), :dur, TRUE, TRUE
+                    )
+                    RETURNING id::text AS id
+                    """
+                ),
+                {
+                    "mid": target_module_id,
+                    "cid": target_course_id,
+                    "seq": max_seq + 1,
+                    "t_ar": (payload.lesson_title_ar or vid_title_ar)[:240],
+                    "t_en": (payload.lesson_title_en or vid_title_en)[:240],
+                    "vid": video_id,
+                    "lsid": str(session_id),
+                    "dur": vid_dur,
+                },
+            )
+        ).mappings().one()
+        created_lesson_id = les["id"]
+
+    await db.commit()
+    return {
+        "session_id": str(session_id),
+        "recording_video_id": video_id,
+        "recording_url": recording_url,
+        "created_lesson_id": created_lesson_id,
+    }
+
+
+@lms_router.post("/live-sessions/{session_id}/join")
+async def post_join_live_session(
+    session_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.live.join", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Joins a live classroom, auto-logging lms_live_attendance & daily attendance sync, and returns embed/launch config."""
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if sess["campus_id"] and not _is_student_or_parent_only(current_user):
+        assert_campus_access(current_user, sess["campus_id"])
+    if sess["status"] == "CANCELLED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Live session has been cancelled.")
+
+    is_moderator = (
+        current_user.user_id in {sess["host_teacher_id"], sess["teacher_id"]}
+        or can_moderate_discussion(current_user.permissions)
+    )
+    try:
+        join_payload = VideoProviderAdapter.build_join_payload(
+            provider=sess["provider"],
+            meeting_url=sess["join_url"],
+            tenant_slug=tenant.slug,
+            session_id=sess["id"],
+            title_en=sess["title_en"],
+            title_ar=sess["title_ar"],
+            user_display_name=current_user.full_name_en or current_user.email or current_user.user_id,
+            is_moderator=is_moderator,
+            host_controls=sess.get("host_controls_json") or {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    attendance_record: dict[str, Any] | None = None
+    student_id = (
+        await db.execute(
+            text("SELECT id::text FROM students WHERE user_id = CAST(:uid AS uuid) LIMIT 1"),
+            {"uid": current_user.user_id},
+        )
+    ).scalar_one_or_none()
+    if student_id:
+        now_utc = datetime.now(_tz.utc)
+        att_row = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO lms_live_attendance (
+                        live_session_id, student_id, user_id, joined_at,
+                        last_heartbeat_at, heartbeat_count, is_online, updated_at
+                    )
+                    VALUES (
+                        CAST(:lsid AS uuid), CAST(:sid AS uuid), CAST(:uid AS uuid),
+                        :now_ts, :now_ts, 1, TRUE, :now_ts
+                    )
+                    ON CONFLICT (live_session_id, student_id) DO UPDATE
+                    SET joined_at = LEAST(lms_live_attendance.joined_at, EXCLUDED.joined_at),
+                        last_heartbeat_at = EXCLUDED.last_heartbeat_at,
+                        heartbeat_count = lms_live_attendance.heartbeat_count + 1,
+                        is_online = TRUE,
+                        updated_at = GREATEST(lms_live_attendance.updated_at, EXCLUDED.updated_at)
+                    RETURNING id::text AS id, student_id::text AS student_id, joined_at, left_at,
+                              duration_seconds, is_online, heartbeat_count, updated_at
+                    """
+                ),
+                {"lsid": str(session_id), "sid": student_id, "uid": current_user.user_id, "now_ts": now_utc},
+            )
+        ).mappings().one()
+        synced_id = await _sync_live_attendance_to_daily(
+            db,
+            live_attendance_id=att_row["id"],
+            student_id=student_id,
+            section_id=sess["section_id"],
+            scheduled_start=sess["scheduled_start"],
+            joined_at=att_row["joined_at"],
+            left_at=att_row["left_at"],
+            updated_at=att_row["updated_at"],
+            actor_user_id=current_user.user_id,
+            attendance_auto_sync=bool(sess["attendance_auto_sync"]),
+        )
+        attendance_record = {**dict(att_row), "synced_attendance_id": synced_id}
+        await db.commit()
+
+    return {
+        "session_id": sess["id"],
+        "course_id": sess["course_id"],
+        "room_code": sess["room_code"],
+        "status": sess["status"],
+        "mode": join_payload.mode,
+        "provider": join_payload.provider,
+        "launch_url": join_payload.launch_url,
+        "embed_config": join_payload.embed_config,
+        "host_controls": sess.get("host_controls_json") or DEFAULT_HOST_CONTROLS,
+        "attendance_auto_sync": sess["attendance_auto_sync"],
+        "attendance": attendance_record,
+    }
+
+
+@lms_router.post("/live-sessions/{session_id}/heartbeat")
+async def heartbeat_live_session(
+    session_id: UUID,
+    payload: LiveSessionHeartbeatPayload | None = None,
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.live.join", "portal.self.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if payload and payload.student_id and can_moderate_discussion(current_user.permissions):
+        student_id = str(payload.student_id)
+    else:
+        student_id = await _resolve_student_id_for_user(db, current_user.user_id)
+
+    now_utc = datetime.now(_tz.utc)
+    att_row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO lms_live_attendance (
+                    live_session_id, student_id, user_id, joined_at,
+                    last_heartbeat_at, heartbeat_count, is_online, duration_seconds, updated_at
+                )
+                VALUES (
+                    CAST(:lsid AS uuid), CAST(:sid AS uuid), CAST(:uid AS uuid),
+                    :now_ts, :now_ts, 1, TRUE, 0, :now_ts
+                )
+                ON CONFLICT (live_session_id, student_id) DO UPDATE
+                SET last_heartbeat_at = EXCLUDED.last_heartbeat_at,
+                    heartbeat_count = lms_live_attendance.heartbeat_count + 1,
+                    is_online = TRUE,
+                    duration_seconds = GREATEST(
+                        lms_live_attendance.duration_seconds,
+                        GREATEST(0, EXTRACT(EPOCH FROM (:now_ts - lms_live_attendance.joined_at))::int)
+                    ),
+                    updated_at = :now_ts
+                RETURNING id::text AS id, student_id::text AS student_id, joined_at,
+                          last_heartbeat_at, heartbeat_count, is_online, duration_seconds
+                """
+            ),
+            {"lsid": sess["id"], "sid": student_id, "uid": current_user.user_id, "now_ts": now_utc},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(att_row)
+
+
+@lms_router.post("/live-sessions/{session_id}/leave")
+async def leave_live_session(
+    session_id: UUID,
+    payload: LiveSessionHeartbeatPayload | None = None,
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.live.join", "portal.self.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    sess = await _load_live_session_with_campus(db, str(session_id))
+    if payload and payload.student_id and can_moderate_discussion(current_user.permissions):
+        student_id = str(payload.student_id)
+    else:
+        student_id = await _resolve_student_id_for_user(db, current_user.user_id)
+
+    now_utc = datetime.now(_tz.utc)
+    existing = (
+        await db.execute(
+            text(
+                "SELECT joined_at FROM lms_live_attendance WHERE live_session_id = CAST(:lsid AS uuid) AND student_id = CAST(:sid AS uuid)"
+            ),
+            {"lsid": sess["id"], "sid": student_id},
+        )
+    ).mappings().first()
+    joined_at = existing["joined_at"] if existing else now_utc
+    duration_sec, _ = compute_live_attendance_metrics(
+        joined_at=joined_at,
+        left_at=now_utc,
+        scheduled_start=sess["scheduled_start"],
+    )
+
+    att_row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO lms_live_attendance (
+                    live_session_id, student_id, user_id, joined_at, left_at,
+                    duration_seconds, is_online, updated_at
+                )
+                VALUES (
+                    CAST(:lsid AS uuid), CAST(:sid AS uuid), CAST(:uid AS uuid),
+                    :j_ts, :l_ts, :dur, FALSE, :l_ts
+                )
+                ON CONFLICT (live_session_id, student_id) DO UPDATE
+                SET left_at = GREATEST(COALESCE(lms_live_attendance.left_at, EXCLUDED.left_at), EXCLUDED.left_at),
+                    duration_seconds = GREATEST(lms_live_attendance.duration_seconds, EXCLUDED.duration_seconds),
+                    is_online = FALSE,
+                    updated_at = :l_ts
+                RETURNING id::text AS id, student_id::text AS student_id, joined_at, left_at,
+                          duration_seconds, is_online, updated_at
+                """
+            ),
+            {
+                "lsid": sess["id"],
+                "sid": student_id,
+                "uid": current_user.user_id,
+                "j_ts": joined_at,
+                "l_ts": now_utc,
+                "dur": duration_sec,
+            },
+        )
+    ).mappings().one()
+
+    synced_id = await _sync_live_attendance_to_daily(
+        db,
+        live_attendance_id=att_row["id"],
+        student_id=student_id,
+        section_id=sess["section_id"],
+        scheduled_start=sess["scheduled_start"],
+        joined_at=att_row["joined_at"],
+        left_at=att_row["left_at"],
+        updated_at=att_row["updated_at"],
+        actor_user_id=current_user.user_id,
+        attendance_auto_sync=bool(sess["attendance_auto_sync"]),
+    )
+    await db.commit()
+    return {**dict(att_row), "synced_attendance_id": synced_id}
+
+
+# ------------------------------------------------------------------
+# 5.3 Video Media Studio APIs (Upload + Magic Bytes + HTTP 206 Byte-Range Streaming)
+# ------------------------------------------------------------------
+def _format_video_row(row: dict[str, Any]) -> dict[str, Any]:
+    vid = row["id"]
+    return {
+        **row,
+        "stream_url": f"/api/v1/lms/videos/{vid}/stream" if row.get("storage_path") else None,
+        "subtitle_url": f"/api/v1/lms/videos/{vid}/subtitles" if row.get("subtitle_path") else None,
+        "thumbnail_stream_url": (
+            f"/api/v1/lms/videos/{vid}/thumbnail"
+            if (row.get("thumbnail_url") or "").startswith("/media/")
+            else row.get("thumbnail_url")
+        ),
+    }
+
+
+async def _load_video_for_access(
+    db: AsyncSession,
+    video_id: str,
+    current_user: AuthenticatedUser,
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT v.id::text AS id, v.campus_id::text AS campus_id,
+                       v.subject_id::text AS subject_id, sc.code AS subject_code,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                       v.grade_id::text AS grade_id,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       v.teacher_id::text AS teacher_id,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
+                       v.title_en, v.title_ar, v.description_en, v.description_ar,
+                       v.source_type, v.storage_path, v.external_url,
+                       v.original_filename, v.mime_type, v.size_bytes, v.sha256_hash,
+                       v.thumbnail_url, v.duration_seconds, v.chapters_json,
+                       v.subtitle_path, v.transcript_text, v.visibility,
+                       v.view_count, v.total_watch_seconds, v.is_published,
+                       v.created_at, v.updated_at
+                FROM media_studio_videos v
+                LEFT JOIN subjects_courses sc ON sc.id = v.subject_id
+                LEFT JOIN programs_or_grades pg ON pg.id = v.grade_id
+                LEFT JOIN users u ON u.id = v.teacher_id
+                WHERE v.id = CAST(:vid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"vid": video_id},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found.")
+    if _is_student_or_parent_only(current_user):
+        if not row["is_published"] or row["visibility"] not in {"STUDENT_PARENT", "PUBLIC"}:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Video is not accessible to students/parents.")
+    elif _is_teacher_only(current_user):
+        if row["visibility"] == "ADMIN_ONLY":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Video is restricted to administrators.")
+        if row["campus_id"]:
+            assert_campus_access(current_user, row["campus_id"])
+    else:
+        if row["campus_id"]:
+            assert_campus_access(current_user, row["campus_id"])
+    return dict(row)
+
+
+@lms_router.post("/videos/upload", status_code=status.HTTP_201_CREATED)
+async def upload_media_studio_video(
+    file: UploadFile = File(...),
+    title_en: str = Form(...),
+    title_ar: str = Form(...),
+    description_en: str | None = Form(default=None),
+    description_ar: str | None = Form(default=None),
+    subject_id: UUID | None = Form(default=None),
+    grade_id: UUID | None = Form(default=None),
+    teacher_id: UUID | None = Form(default=None),
+    campus_id: UUID | None = Form(default=None),
+    duration_seconds: int = Form(default=0),
+    chapters_json: str = Form(default="[]"),
+    transcript_text: str | None = Form(default=None),
+    visibility: Literal["ADMIN_ONLY", "TEACHER_ONLY", "STUDENT_PARENT", "PUBLIC"] = Form(default="STUDENT_PARENT"),
+    is_published: bool = Form(default=True),
+    thumbnail: UploadFile | None = File(default=None),
+    subtitle: UploadFile | None = File(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Uploads an MP4/WebM video with strict magic-byte validation under /media/{tenant_slug}/videos/."""
+    eff_campus_id = str(campus_id) if campus_id else None
+    if not eff_campus_id and grade_id:
+        eff_campus_id = (
+            await db.execute(
+                text("SELECT campus_id::text FROM programs_or_grades WHERE id = CAST(:gid AS uuid)"),
+                {"gid": str(grade_id)},
+            )
+        ).scalar_one_or_none()
+    if eff_campus_id:
+        assert_campus_access(current_user, eff_campus_id)
+
+    try:
+        parsed_chapters = json.loads(chapters_json) if chapters_json else []
+        if not isinstance(parsed_chapters, list):
+            raise ValueError("chapters_json must be a JSON array.")
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid chapters_json: {exc}") from exc
+
+    raw_video = await file.read()
+    orig_name, ext, canonical_mime = _validate_video_magic(file.filename, file.content_type, raw_video)
+    video_storage_path, video_sha = _store_tenant_media_file(tenant.slug, ("videos",), ext, raw_video)
+
+    thumb_url: str | None = None
+    if thumbnail is not None and thumbnail.filename:
+        raw_thumb = await thumbnail.read()
+        _, t_ext, _ = _validate_image_magic(thumbnail.filename, thumbnail.content_type, raw_thumb)
+        thumb_url, _ = _store_tenant_media_file(tenant.slug, ("videos", "thumbnails"), t_ext, raw_thumb)
+
+    sub_path: str | None = None
+    if subtitle is not None and subtitle.filename:
+        raw_sub = await subtitle.read()
+        _, s_ext, clean_vtt = _validate_subtitle_bytes(subtitle.filename, raw_sub)
+        sub_path, _ = _store_tenant_media_file(tenant.slug, ("videos", "subtitles"), s_ext, clean_vtt)
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO media_studio_videos (
+                    campus_id, subject_id, grade_id, teacher_id,
+                    title_en, title_ar, description_en, description_ar,
+                    source_type, storage_path, original_filename, mime_type,
+                    size_bytes, sha256_hash, thumbnail_url, duration_seconds,
+                    chapters_json, subtitle_path, transcript_text,
+                    visibility, is_published, uploaded_by
+                )
+                VALUES (
+                    CAST(:cid AS uuid), CAST(:sub_id AS uuid), CAST(:gid AS uuid), CAST(:tid AS uuid),
+                    :t_en, :t_ar, :d_en, :d_ar,
+                    'UPLOAD_MP4', :spath, :orig, :mime,
+                    :sz, :sha, :turl, :dur,
+                    CAST(:ch AS jsonb), :sub_path, :transcript,
+                    :vis, :pub, CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, campus_id::text AS campus_id,
+                          subject_id::text AS subject_id, grade_id::text AS grade_id,
+                          teacher_id::text AS teacher_id, title_en, title_ar,
+                          description_en, description_ar, source_type, storage_path,
+                          external_url, original_filename, mime_type, size_bytes,
+                          sha256_hash, thumbnail_url, duration_seconds, chapters_json,
+                          subtitle_path, transcript_text, visibility, view_count,
+                          total_watch_seconds, is_published, created_at
+                """
+            ),
+            {
+                "cid": eff_campus_id,
+                "sub_id": str(subject_id) if subject_id else None,
+                "gid": str(grade_id) if grade_id else None,
+                "tid": str(teacher_id) if teacher_id else current_user.user_id,
+                "t_en": title_en.strip(),
+                "t_ar": title_ar.strip(),
+                "d_en": description_en,
+                "d_ar": description_ar,
+                "spath": video_storage_path,
+                "orig": orig_name[:255],
+                "mime": canonical_mime,
+                "sz": len(raw_video),
+                "sha": video_sha,
+                "turl": thumb_url,
+                "dur": max(0, int(duration_seconds)),
+                "ch": json.dumps(parsed_chapters, ensure_ascii=False),
+                "sub_path": sub_path,
+                "transcript": transcript_text,
+                "vis": visibility,
+                "pub": is_published,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return _format_video_row(dict(row))
+
+
+@lms_router.post("/videos", status_code=status.HTTP_201_CREATED)
+async def register_external_media_video(
+    payload: MediaVideoCreate,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Registers an external YouTube, Vimeo, or HLS stream in Video Media Studio with strict HTTPS validation."""
+    eff_campus_id = str(payload.campus_id) if payload.campus_id else None
+    if not eff_campus_id and payload.grade_id:
+        eff_campus_id = (
+            await db.execute(
+                text("SELECT campus_id::text FROM programs_or_grades WHERE id = CAST(:gid AS uuid)"),
+                {"gid": str(payload.grade_id)},
+            )
+        ).scalar_one_or_none()
+    if eff_campus_id:
+        assert_campus_access(current_user, eff_campus_id)
+
+    try:
+        validated_url = _validate_video_external_url(payload.source_type, payload.external_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    thumb_url = payload.thumbnail_url
+    if thumb_url:
+        if thumb_url.startswith("/media/"):
+            try:
+                thumb_url = validate_lms_media_url(thumb_url, tenant.slug)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        else:
+            try:
+                thumb_url = VideoProviderAdapter.validate_external_url("CUSTOM_URL", thumb_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO media_studio_videos (
+                    campus_id, subject_id, grade_id, teacher_id,
+                    title_en, title_ar, description_en, description_ar,
+                    source_type, external_url, thumbnail_url, duration_seconds,
+                    chapters_json, transcript_text, visibility, is_published, uploaded_by
+                )
+                VALUES (
+                    CAST(:cid AS uuid), CAST(:sub_id AS uuid), CAST(:gid AS uuid), CAST(:tid AS uuid),
+                    :t_en, :t_ar, :d_en, :d_ar,
+                    :stype, :eurl, :turl, :dur,
+                    CAST(:ch AS jsonb), :transcript, :vis, :pub, CAST(:uid AS uuid)
+                )
+                RETURNING id::text AS id, campus_id::text AS campus_id,
+                          subject_id::text AS subject_id, grade_id::text AS grade_id,
+                          teacher_id::text AS teacher_id, title_en, title_ar,
+                          description_en, description_ar, source_type, storage_path,
+                          external_url, original_filename, mime_type, size_bytes,
+                          sha256_hash, thumbnail_url, duration_seconds, chapters_json,
+                          subtitle_path, transcript_text, visibility, view_count,
+                          total_watch_seconds, is_published, created_at
+                """
+            ),
+            {
+                "cid": eff_campus_id,
+                "sub_id": str(payload.subject_id) if payload.subject_id else None,
+                "gid": str(payload.grade_id) if payload.grade_id else None,
+                "tid": str(payload.teacher_id) if payload.teacher_id else current_user.user_id,
+                "t_en": payload.title_en.strip(),
+                "t_ar": payload.title_ar.strip(),
+                "d_en": payload.description_en,
+                "d_ar": payload.description_ar,
+                "stype": payload.source_type,
+                "eurl": validated_url,
+                "turl": thumb_url,
+                "dur": payload.duration_seconds,
+                "ch": json.dumps([c.model_dump() for c in payload.chapters_json], ensure_ascii=False),
+                "transcript": payload.transcript_text,
+                "vis": payload.visibility,
+                "pub": payload.is_published,
+                "uid": current_user.user_id,
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return _format_video_row(dict(row))
+
+
+@lms_router.get("/videos")
+async def list_media_studio_videos(
+    subject_id: UUID | None = Query(default=None),
+    grade_id: UUID | None = Query(default=None),
+    teacher_id: UUID | None = Query(default=None),
+    source_type: Literal["UPLOAD_MP4", "HLS_STREAM", "YOUTUBE", "VIMEO"] | None = Query(default=None),
+    visibility: Literal["ADMIN_ONLY", "TEACHER_ONLY", "STUDENT_PARENT", "PUBLIC"] | None = Query(default=None),
+    search: str | None = Query(default=None),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.videos.read", "lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    where = ["1=1"]
+    params: dict[str, Any] = {}
+    if subject_id:
+        where.append("v.subject_id = CAST(:sub_id AS uuid)")
+        params["sub_id"] = str(subject_id)
+    if grade_id:
+        where.append("v.grade_id = CAST(:gid AS uuid)")
+        params["gid"] = str(grade_id)
+    if teacher_id:
+        where.append("v.teacher_id = CAST(:tid AS uuid)")
+        params["tid"] = str(teacher_id)
+    if source_type:
+        where.append("v.source_type = :stype")
+        params["stype"] = source_type
+    if visibility:
+        where.append("v.visibility = :vis")
+        params["vis"] = visibility
+    if search and search.strip():
+        where.append("(v.title_en ILIKE :q OR v.title_ar ILIKE :q OR v.description_en ILIKE :q)")
+        params["q"] = f"%{search.strip()}%"
+
+    if _is_student_or_parent_only(current_user):
+        where.append("v.is_published = TRUE AND v.visibility IN ('STUDENT_PARENT', 'PUBLIC')")
+    elif _is_teacher_only(current_user):
+        where.append("v.visibility <> 'ADMIN_ONLY'")
+        if not current_user.has_all_campus_access and current_user.campus_ids:
+            where.append("(v.campus_id IS NULL OR v.campus_id = ANY(CAST(:allowed AS uuid[])))")
+            params["allowed"] = current_user.campus_ids
+    elif not current_user.has_all_campus_access:
+        if not current_user.campus_ids:
+            return []
+        where.append("(v.campus_id IS NULL OR v.campus_id = ANY(CAST(:allowed AS uuid[])))")
+        params["allowed"] = current_user.campus_ids
+
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT v.id::text AS id, v.campus_id::text AS campus_id,
+                       v.subject_id::text AS subject_id, sc.code AS subject_code,
+                       sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
+                       COALESCE(sc.color_hex, '#4F46E5') AS subject_color_hex,
+                       v.grade_id::text AS grade_id,
+                       pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
+                       v.teacher_id::text AS teacher_id,
+                       u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
+                       v.title_en, v.title_ar, v.description_en, v.description_ar,
+                       v.source_type, v.storage_path, v.external_url,
+                       v.original_filename, v.mime_type, v.size_bytes,
+                       v.thumbnail_url, v.duration_seconds, v.chapters_json,
+                       v.subtitle_path, v.transcript_text, v.visibility,
+                       v.view_count, v.total_watch_seconds, v.is_published,
+                       v.created_at, v.updated_at
+                FROM media_studio_videos v
+                LEFT JOIN subjects_courses sc ON sc.id = v.subject_id
+                LEFT JOIN programs_or_grades pg ON pg.id = v.grade_id
+                LEFT JOIN users u ON u.id = v.teacher_id
+                WHERE {" AND ".join(where)}
+                ORDER BY v.created_at DESC
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [_format_video_row(dict(r)) for r in rows]
+
+
+@lms_router.get("/videos/{video_id}")
+async def get_media_studio_video(
+    video_id: UUID,
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.videos.read", "lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    vid = await _load_video_for_access(db, str(video_id), current_user)
+    watch = (
+        await db.execute(
+            text(
+                """
+                SELECT watched_seconds, last_position_seconds, completion_pct::float AS completion_pct,
+                       completed_at, updated_at
+                FROM media_studio_watch_logs
+                WHERE video_id = CAST(:vid AS uuid) AND user_id = CAST(:uid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"vid": str(video_id), "uid": current_user.user_id},
+        )
+    ).mappings().first()
+    return {**_format_video_row(vid), "my_watch_progress": dict(watch) if watch else None}
+
+
+@lms_router.patch("/videos/{video_id}")
+async def update_media_studio_video(
+    video_id: UUID,
+    payload: MediaVideoUpdate,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    existing = await _load_video_for_access(db, str(video_id), current_user)
+    upd = payload.model_dump(exclude_unset=True)
+    if upd.get("external_url"):
+        try:
+            upd["external_url"] = _validate_video_external_url(existing["source_type"], upd["external_url"])
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if upd.get("thumbnail_url"):
+        if upd["thumbnail_url"].startswith("/media/"):
+            try:
+                upd["thumbnail_url"] = validate_lms_media_url(upd["thumbnail_url"], tenant.slug)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        else:
+            try:
+                upd["thumbnail_url"] = VideoProviderAdapter.validate_external_url("CUSTOM_URL", upd["thumbnail_url"])
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE media_studio_videos
+                SET subject_id = CASE WHEN :sub_set THEN CAST(:sub_id AS uuid) ELSE subject_id END,
+                    grade_id = CASE WHEN :g_set THEN CAST(:gid AS uuid) ELSE grade_id END,
+                    teacher_id = COALESCE(CAST(:tid AS uuid), teacher_id),
+                    title_en = COALESCE(:t_en, title_en),
+                    title_ar = COALESCE(:t_ar, title_ar),
+                    description_en = COALESCE(:d_en, description_en),
+                    description_ar = COALESCE(:d_ar, description_ar),
+                    external_url = COALESCE(:eurl, external_url),
+                    thumbnail_url = COALESCE(:turl, thumbnail_url),
+                    duration_seconds = COALESCE(:dur, duration_seconds),
+                    chapters_json = COALESCE(CAST(:ch AS jsonb), chapters_json),
+                    transcript_text = COALESCE(:tr, transcript_text),
+                    visibility = COALESCE(:vis, visibility),
+                    is_published = COALESCE(:pub, is_published),
+                    updated_at = NOW()
+                WHERE id = CAST(:vid AS uuid)
+                RETURNING id::text AS id, campus_id::text AS campus_id,
+                          subject_id::text AS subject_id, grade_id::text AS grade_id,
+                          teacher_id::text AS teacher_id, title_en, title_ar,
+                          description_en, description_ar, source_type, storage_path,
+                          external_url, original_filename, mime_type, size_bytes,
+                          thumbnail_url, duration_seconds, chapters_json,
+                          subtitle_path, transcript_text, visibility, view_count,
+                          total_watch_seconds, is_published, updated_at
+                """
+            ),
+            {
+                "vid": str(video_id),
+                "sub_set": "subject_id" in upd,
+                "sub_id": str(upd["subject_id"]) if upd.get("subject_id") else None,
+                "g_set": "grade_id" in upd,
+                "gid": str(upd["grade_id"]) if upd.get("grade_id") else None,
+                "tid": str(upd["teacher_id"]) if upd.get("teacher_id") else None,
+                "t_en": upd.get("title_en"),
+                "t_ar": upd.get("title_ar"),
+                "d_en": upd.get("description_en"),
+                "d_ar": upd.get("description_ar"),
+                "eurl": upd.get("external_url"),
+                "turl": upd.get("thumbnail_url"),
+                "dur": upd.get("duration_seconds"),
+                "ch": json.dumps(upd["chapters_json"], ensure_ascii=False) if "chapters_json" in upd else None,
+                "tr": upd.get("transcript_text"),
+                "vis": upd.get("visibility"),
+                "pub": upd.get("is_published"),
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return _format_video_row(dict(row))
+
+
+@lms_router.post("/videos/{video_id}/assets")
+async def upload_media_video_assets(
+    video_id: UUID,
+    thumbnail: UploadFile | None = File(default=None),
+    subtitle: UploadFile | None = File(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    await _load_video_for_access(db, str(video_id), current_user)
+    if thumbnail is None and subtitle is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide thumbnail and/or subtitle file.")
+
+    thumb_url: str | None = None
+    sub_path: str | None = None
+    if thumbnail is not None and thumbnail.filename:
+        raw_t = await thumbnail.read()
+        _, t_ext, _ = _validate_image_magic(thumbnail.filename, thumbnail.content_type, raw_t)
+        thumb_url, _ = _store_tenant_media_file(tenant.slug, ("videos", "thumbnails"), t_ext, raw_t)
+    if subtitle is not None and subtitle.filename:
+        raw_s = await subtitle.read()
+        _, s_ext, clean_vtt = _validate_subtitle_bytes(subtitle.filename, raw_s)
+        sub_path, _ = _store_tenant_media_file(tenant.slug, ("videos", "subtitles"), s_ext, clean_vtt)
+
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE media_studio_videos
+                SET thumbnail_url = COALESCE(:turl, thumbnail_url),
+                    subtitle_path = COALESCE(:spath, subtitle_path),
+                    updated_at = NOW()
+                WHERE id = CAST(:vid AS uuid)
+                RETURNING id::text AS id, storage_path, thumbnail_url, subtitle_path, updated_at
+                """
+            ),
+            {"vid": str(video_id), "turl": thumb_url, "spath": sub_path},
+        )
+    ).mappings().one()
+    await db.commit()
+    return _format_video_row(dict(row))
+
+
+@lms_router.delete("/videos/{video_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_media_studio_video(
+    video_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    existing = await _load_video_for_access(db, str(video_id), current_user)
+    await db.execute(text("DELETE FROM media_studio_videos WHERE id = CAST(:vid AS uuid)"), {"vid": str(video_id)})
+    await db.commit()
+    # Best-effort cleanup of tenant-confined files
+    for path_key in ("storage_path", "subtitle_path", "thumbnail_url"):
+        p_val = existing.get(path_key)
+        if p_val and str(p_val).startswith(f"/media/{_safe_tenant_slug(tenant.slug)}/"):
+            try:
+                fp = _resolve_tenant_media_file(p_val, tenant.slug)
+                fp.unlink(missing_ok=True)
+            except HTTPException:
+                pass
+
+
+@lms_router.get("/videos/{video_id}/stream")
+async def stream_media_studio_video(
+    video_id: UUID,
+    request: Request,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.videos.read", "lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    """Streams uploaded MP4/WebM videos with full HTTP Range (`206 Partial Content`) byte-range support."""
+    vid = await _load_video_for_access(db, str(video_id), current_user)
+    file_path = _resolve_tenant_media_file(vid.get("storage_path"), tenant.slug)
+    file_size = file_path.stat().st_size
+    media_type = vid.get("mime_type") or ("video/webm" if file_path.suffix.lower() == ".webm" else "video/mp4")
+
+    range_header = request.headers.get("range")
+    base_headers = {
+        "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=3600",
+    }
+
+    if not range_header:
+        def _iter_full():
+            with file_path.open("rb") as f:
+                while chunk := f.read(256 * 1024):
+                    yield chunk
+
+        return StreamingResponse(
+            _iter_full(),
+            status_code=status.HTTP_200_OK,
+            media_type=media_type,
+            headers={**base_headers, "Content-Length": str(file_size)},
+        )
+
+    m = _RANGE_HEADER_RE.match(range_header.strip())
+    if not m:
+        raise HTTPException(
+            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+            detail="Invalid Range header.",
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+    start_str, end_str = m.group(1), m.group(2)
+    if start_str == "" and end_str == "":
+        raise HTTPException(
+            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+            detail="Empty byte range.",
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+    if start_str == "":
+        suffix_len = int(end_str)
+        start = max(0, file_size - suffix_len)
+        end = file_size - 1
+    else:
+        start = int(start_str)
+        # Default chunk up to 2 MB when end is open-ended for responsive scrubbing
+        end = int(end_str) if end_str != "" else min(file_size - 1, start + (2 * 1024 * 1024) - 1)
+
+    if start >= file_size or end < start:
+        raise HTTPException(
+            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+            detail="Requested range not satisfiable.",
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+    end = min(end, file_size - 1)
+    content_length = end - start + 1
+
+    def _iter_range():
+        remaining = content_length
+        with file_path.open("rb") as f:
+            f.seek(start)
+            while remaining > 0:
+                chunk = f.read(min(256 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(
+        _iter_range(),
+        status_code=status.HTTP_206_PARTIAL_CONTENT,
+        media_type=media_type,
+        headers={
+            **base_headers,
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Content-Length": str(content_length),
+        },
+    )
+
+
+@lms_router.get("/videos/{video_id}/subtitles")
+async def get_media_video_subtitles(
+    video_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.videos.read", "lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    vid = await _load_video_for_access(db, str(video_id), current_user)
+    fp = _resolve_tenant_media_file(vid.get("subtitle_path"), tenant.slug)
+    return Response(
+        content=fp.read_bytes(),
+        media_type="text/vtt; charset=utf-8",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@lms_router.get("/videos/{video_id}/thumbnail")
+async def get_media_video_thumbnail(
+    video_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.videos.read", "lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    vid = await _load_video_for_access(db, str(video_id), current_user)
+    fp = _resolve_tenant_media_file(vid.get("thumbnail_url"), tenant.slug)
+    ext = fp.suffix.lower()
+    mime = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+    return Response(
+        content=fp.read_bytes(),
+        media_type=mime,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"},
+    )
+
+
+@lms_router.post("/videos/{video_id}/heartbeat")
+async def record_video_watch_heartbeat(
+    video_id: UUID,
+    payload: VideoWatchHeartbeatPayload,
+    current_user: AuthenticatedUser = Depends(
+        _require_lms_access("lms.videos.read", "lms.courses.read", "portal.self.read", "portal.children.read")
+    ),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Tracks video watch-time heartbeats, increments view_count on first watch, and syncs linked lesson progress."""
+    vid = await _load_video_for_access(db, str(video_id), current_user)
+    student_id = (
+        await db.execute(
+            text("SELECT id::text FROM students WHERE user_id = CAST(:uid AS uuid) LIMIT 1"),
+            {"uid": current_user.user_id},
+        )
+    ).scalar_one_or_none()
+
+    prev = (
+        await db.execute(
+            text(
+                "SELECT id::text AS id, watched_seconds FROM media_studio_watch_logs WHERE video_id = CAST(:vid AS uuid) AND user_id = CAST(:uid AS uuid)"
+            ),
+            {"vid": str(video_id), "uid": current_user.user_id},
+        )
+    ).mappings().first()
+
+    eff_duration = payload.duration_seconds or int(vid.get("duration_seconds") or 0)
+    if payload.completed:
+        comp_pct = 100.0
+    elif eff_duration > 0:
+        comp_pct = round(min(100.0, (payload.watched_seconds / eff_duration) * 100.0), 2)
+    else:
+        comp_pct = 100.0 if payload.completed else min(99.0, round(payload.watched_seconds / 6.0, 2))
+
+    is_first_view = prev is None
+    delta_watch = max(0, payload.watched_seconds - (int(prev["watched_seconds"]) if prev else 0))
+    now_utc = datetime.now(_tz.utc)
+
+    is_completed_watch = bool(payload.completed or comp_pct >= 90.0)
+    completed_ts = now_utc if is_completed_watch else None
+    log_row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO media_studio_watch_logs (
+                    video_id, user_id, student_id, watched_seconds, last_position_seconds,
+                    completion_pct, completed_at, updated_at
+                )
+                VALUES (
+                    CAST(:vid AS uuid), CAST(:uid AS uuid), CAST(:sid AS uuid),
+                    :watched, :pos, CAST(:pct AS numeric),
+                    :comp_ts, :now_ts
+                )
+                ON CONFLICT (video_id, user_id) DO UPDATE
+                SET watched_seconds = GREATEST(media_studio_watch_logs.watched_seconds, EXCLUDED.watched_seconds),
+                    last_position_seconds = EXCLUDED.last_position_seconds,
+                    completion_pct = GREATEST(media_studio_watch_logs.completion_pct, EXCLUDED.completion_pct),
+                    completed_at = COALESCE(media_studio_watch_logs.completed_at, EXCLUDED.completed_at),
+                    updated_at = EXCLUDED.updated_at
+                RETURNING id::text AS id, watched_seconds, last_position_seconds,
+                          completion_pct::float AS completion_pct, completed_at
+                """
+            ),
+            {
+                "vid": str(video_id),
+                "uid": current_user.user_id,
+                "sid": student_id,
+                "watched": payload.watched_seconds,
+                "pos": payload.last_position_seconds,
+                "pct": comp_pct,
+                "comp_ts": completed_ts,
+                "now_ts": now_utc,
+            },
+        )
+    ).mappings().one()
+
+    await db.execute(
+        text(
+            """
+            UPDATE media_studio_videos
+            SET view_count = view_count + :vinc,
+                total_watch_seconds = total_watch_seconds + :winc,
+                duration_seconds = CASE WHEN duration_seconds = 0 AND :dur > 0 THEN :dur ELSE duration_seconds END,
+                updated_at = NOW()
+            WHERE id = CAST(:vid AS uuid)
+            """
+        ),
+        {"vid": str(video_id), "vinc": 1 if is_first_view else 0, "winc": delta_watch, "dur": eff_duration},
+    )
+
+    # Also sync lms_lesson_progress if student & lesson_id supplied (or linked lesson exists)
+    if student_id:
+        target_lesson_id = str(payload.lesson_id) if payload.lesson_id else None
+        if target_lesson_id:
+            les = (
+                await db.execute(
+                    text("SELECT id::text AS id, course_id::text AS course_id FROM lms_lessons WHERE id = CAST(:lid AS uuid)"),
+                    {"lid": target_lesson_id},
+                )
+            ).mappings().first()
+            if les:
+                next_st = "COMPLETED" if is_completed_watch else "IN_PROGRESS"
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO lms_lesson_progress (
+                            lesson_id, course_id, student_id, status, watched_seconds,
+                            last_position_seconds, completion_pct, completed_at, updated_at
+                        )
+                        VALUES (
+                            CAST(:lid AS uuid), CAST(:cid AS uuid), CAST(:sid AS uuid),
+                            :st, :watched, :pos, CAST(:pct AS numeric),
+                            :comp_ts, :now_ts
+                        )
+                        ON CONFLICT (lesson_id, student_id) DO UPDATE
+                        SET status = CASE WHEN lms_lesson_progress.status = 'COMPLETED' THEN 'COMPLETED' ELSE EXCLUDED.status END,
+                            watched_seconds = GREATEST(lms_lesson_progress.watched_seconds, EXCLUDED.watched_seconds),
+                            last_position_seconds = EXCLUDED.last_position_seconds,
+                            completion_pct = GREATEST(lms_lesson_progress.completion_pct, EXCLUDED.completion_pct),
+                            completed_at = COALESCE(lms_lesson_progress.completed_at, EXCLUDED.completed_at),
+                            updated_at = EXCLUDED.updated_at
+                        """
+                    ),
+                    {
+                        "lid": les["id"],
+                        "cid": les["course_id"],
+                        "sid": student_id,
+                        "st": next_st,
+                        "watched": payload.watched_seconds,
+                        "pos": payload.last_position_seconds,
+                        "pct": comp_pct,
+                        "comp_ts": completed_ts,
+                        "now_ts": now_utc,
+                    },
+                )
+
+    await db.commit()
+    return {
+        "video_id": str(video_id),
+        **dict(log_row),
+        "view_count_incremented": is_first_view,
+    }

@@ -21,6 +21,9 @@ import DocumentVaultPanel, {
   TenantTemplatePacksCard,
 } from "@/components/dashboard/DocumentVaultPanel";
 import SubjectsStudioPanel from "@/components/dashboard/SubjectsStudioPanel";
+import LmsCourseStudioPanel from "@/components/dashboard/LmsCourseStudioPanel";
+import LiveClassroomStudioPanel from "@/components/dashboard/LiveClassroomStudioPanel";
+import VideoMediaStudioPanel from "@/components/dashboard/VideoMediaStudioPanel";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -39,7 +42,6 @@ import {
   LiveGradebookPanel,
   LiveHrPayrollPanel,
   LiveLibraryInventoryPanel,
-  LiveLmsPanel,
   LiveRemoteExamsPanel,
   LiveStudentsPanel,
   LiveTimetablePanel,
@@ -59,6 +61,8 @@ type ModuleId =
   | "curricula"
   | "remote_exams"
   | "online_learning"
+  | "live_classrooms"
+  | "video_studio"
   | "lms_insights"
   | "approvals"
   | "approval_workflows"
@@ -97,7 +101,9 @@ const MODULE_NAV: Array<{
   { id: "gradebook", group: "academic", label_en: "Gradebook", label_ar: "سجل الدرجات" },
   { id: "curricula", group: "academic", label_en: "Curriculum Studio", label_ar: "استوديو المناهج العلمية" },
   { id: "remote_exams", group: "academic", label_en: "Online Exams & Proctoring", label_ar: "الاختبارات عن بُعد والمراقبة" },
-  { id: "online_learning", group: "academic", label_en: "E-Learning / LMS", label_ar: "التعليم الإلكتروني" },
+  { id: "online_learning", group: "academic", label_en: "LMS Course Studio", label_ar: "استوديو المقررات (LMS)" },
+  { id: "live_classrooms", group: "academic", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة" },
+  { id: "video_studio", group: "academic", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط" },
   { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني" },
   { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
   { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
@@ -1115,8 +1121,10 @@ export default function SchoolAdminDashboard({
           {activeModule === "gradebook" && <LiveGradebookPanel />}
           {activeModule === "curricula" && <LiveCurriculaPanel />}
           {activeModule === "remote_exams" && <LiveRemoteExamsPanel />}
-          {activeModule === "online_learning" && <LiveLmsPanel mode="studio" campusId={activeCampusId} />}
-          {activeModule === "lms_insights" && <LiveLmsPanel mode="insights" />}
+          {activeModule === "online_learning" && <LmsCourseStudioPanel campusId={activeCampusId} initialTab="catalog" />}
+          {activeModule === "live_classrooms" && <LiveClassroomStudioPanel campusId={activeCampusId} />}
+          {activeModule === "video_studio" && <VideoMediaStudioPanel campusId={activeCampusId} />}
+          {activeModule === "lms_insights" && <LmsCourseStudioPanel campusId={activeCampusId} initialTab="analytics" />}
           {activeModule === "approvals" && <LiveApprovalsPanel mode="inbox" onApprovalsChanged={refreshApprovalsCount} />}
           {activeModule === "approval_workflows" && <LiveApprovalsPanel mode="workflows" />}
 
