@@ -24,12 +24,13 @@ Exposes:
 from __future__ import annotations
 
 import base64
+import os
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -297,6 +298,57 @@ async def put_platform_payment_gateway_by_provider(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
+@super_admin_payment_gateways_router.get("/bank-slips")
+async def list_platform_bank_slips(
+    slip_status: str | None = Query(default=None, alias="status"),
+    _admin: str = Depends(require_platform_super_admin),
+) -> list[dict[str, Any]]:
+    conds = ["p.payment_method = 'BANK_TRANSFER'"]
+    params: dict[str, Any] = {}
+    if slip_status:
+        conds.append("p.status = :st")
+        params["st"] = slip_status.strip().upper()
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    SELECT p.id::text AS payment_id,
+                           p.tenant_id::text AS tenant_id,
+                           t.slug AS tenant_slug,
+                           t.name_en AS tenant_name_en,
+                           t.name_ar AS tenant_name_ar,
+                           p.invoice_id::text AS invoice_id,
+                           i.invoice_number,
+                           p.amount,
+                           p.currency_code,
+                           COALESCE(p.provider_reference, '') AS bank_reference,
+                           COALESCE(p.proof_attachment_url, '') AS proof_attachment_url,
+                           p.status,
+                           p.created_at
+                    FROM saas_payments p
+                    JOIN tenants t ON t.id = p.tenant_id
+                    LEFT JOIN saas_invoices i ON i.id = p.invoice_id
+                    WHERE {' AND '.join(conds)}
+                    ORDER BY p.created_at DESC
+                    LIMIT 100
+                    """
+                ),
+                params,
+            )
+        ).mappings().all()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        if item.get("amount") is not None:
+            item["amount"] = float(item["amount"])
+        if item.get("created_at") is not None and hasattr(item["created_at"], "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        item["slip_filename"] = os.path.basename(str(item.get("proof_attachment_url") or "")) or "bank_slip.pdf"
+        out.append(item)
+    return out
+
+
 @super_admin_payment_gateways_router.post("/bank-slips/{payment_id}/verify")
 async def verify_platform_bank_slip_endpoint(
     payment_id: UUID,
@@ -479,25 +531,32 @@ async def _assert_staff_campus_access(
     *,
     staff_id: UUID,
     current_user: AuthenticatedUser,
-) -> None:
+    allow_self: bool = False,
+) -> bool:
     row = (
         await db.execute(
-            text("SELECT campus_id FROM staff_profiles WHERE id = :sid LIMIT 1"),
+            text("SELECT campus_id, user_id::text AS user_id FROM staff_profiles WHERE id = :sid LIMIT 1"),
             {"sid": staff_id},
         )
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff profile not found.")
+    is_self = bool(row["user_id"] and row["user_id"] == current_user.user_id)
+    if allow_self and is_self:
+        return True
     assert_campus_access(current_user, row["campus_id"])
+    return is_self
 
 
 @hr_payouts_router.get("/staff/{staff_id}/payout-method")
 async def get_staff_payout_method_endpoint(
     staff_id: UUID,
-    current_user: AuthenticatedUser = Depends(require_permission("hr.payroll.read")),
+    current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    await _assert_staff_campus_access(db, staff_id=staff_id, current_user=current_user)
+    is_self = await _assert_staff_campus_access(db, staff_id=staff_id, current_user=current_user, allow_self=True)
+    if not is_self and not has_permission(current_user.permissions, "hr.payroll.read"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing hr.payroll.read permission.")
     return await get_staff_payout_method(db, staff_id=str(staff_id))
 
 
@@ -505,10 +564,12 @@ async def get_staff_payout_method_endpoint(
 async def put_staff_payout_method_endpoint(
     staff_id: UUID,
     payload: StaffPayoutMethodUpsertRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("hr.payroll.write")),
+    current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    await _assert_staff_campus_access(db, staff_id=staff_id, current_user=current_user)
+    is_self = await _assert_staff_campus_access(db, staff_id=staff_id, current_user=current_user, allow_self=True)
+    if not is_self and not has_permission(current_user.permissions, "hr.payroll.write"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing hr.payroll.write permission.")
     return await upsert_staff_payout_method(
         db,
         staff_id=str(staff_id),
@@ -522,7 +583,7 @@ async def put_staff_payout_method_endpoint(
         wallet_provider=payload.wallet_provider,
         wallet_number=payload.wallet_number,
         national_id=payload.national_id,
-        is_verified=payload.is_verified,
+        is_verified=payload.is_verified if not is_self else False,
         updated_by_user_id=current_user.user_id,
     )
 

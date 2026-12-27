@@ -188,6 +188,73 @@ class TenantCustomDomainUpsertRequest(BaseModel):
 # ------------------------------------------------------------------
 # A. Public Tenant Self-Registration Endpoints
 # ------------------------------------------------------------------
+@public_onboarding_router.get("/plans")
+async def list_public_saas_plans(
+    sector: str | None = Query(default=None, pattern="^(PRIVATE|PUBLIC)$"),
+) -> list[dict[str, Any]]:
+    """Public unauthenticated active SaaS plans catalog for the landing page & registration wizard."""
+    conds = ["is_active = TRUE"]
+    params: dict[str, Any] = {}
+    if sector:
+        conds.append("sector_scope IN (:sector, 'BOTH')")
+        params["sector"] = sector
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    SELECT id::text AS id, code, name_en, name_ar, description_en, description_ar,
+                           billing_cycle, currency_code, base_price, price_per_student, price_per_teacher,
+                           included_students, included_teachers, allow_overage_billing,
+                           storage_quota_mb, ai_token_quota, trial_days, included_modules_json,
+                           allow_external_db, allow_custom_domain, hide_platform_branding,
+                           sector_scope, is_active, sort_order
+                    FROM saas_plans
+                    WHERE {' AND '.join(conds)}
+                    ORDER BY sort_order ASC, base_price ASC
+                    """
+                ),
+                params,
+            )
+        ).mappings().all()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        for dec_key in ("base_price", "price_per_student", "price_per_teacher"):
+            if item.get(dec_key) is not None:
+                item[dec_key] = float(item[dec_key])
+        out.append(item)
+    return out
+
+
+@public_onboarding_router.post("/probe-external-db")
+async def probe_public_external_db(
+    payload: ExternalPostgresConfigRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Rate-limited pre-registration TLS + PostgreSQL readiness probe for external DB onboarding."""
+    client_ip = _client_ip(request)
+    ip_ok, _, retry_after = register_rate_limiter.check_and_record(f"probe:{client_ip}")
+    if not ip_ok:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many database probe requests. Please try again later.",
+            headers={"Retry-After": str(max(retry_after, 60))},
+        )
+    try:
+        validated = validate_external_postgres_config(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    probe_result = await probe_external_postgres_readiness(validated)
+    if not probe_result.get("ok"):
+        raise HTTPException(
+            status_code=400,
+            detail=probe_result.get("error") or "External PostgreSQL TLS probe failed.",
+        )
+    return probe_result
+
+
 @public_onboarding_router.get("/check-slug")
 async def check_slug_availability(
     slug: str = Query(..., min_length=1, max_length=80),

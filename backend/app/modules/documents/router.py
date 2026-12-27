@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import AuthenticatedUser, get_current_user, require_permission
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
@@ -965,9 +965,100 @@ async def bulk_import_entities(
 async def bulk_export_entities(
     payload: BulkExportRequest,
     _user: AuthenticatedUser = Depends(require_permission("admin.import_export.read")),
+    db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Exports sanitized entity records in XLSX, CSV, JSON, or PDF with formula-injection protection."""
+    """Exports sanitized entity records directly from PostgreSQL in XLSX, CSV, JSON, or PDF."""
+    rows_to_export = list(payload.rows or [])
+    if not rows_to_export:
+        etype = (payload.entity_type or "").strip().lower()
+        query_map = {
+            "students": "SELECT admission_no, full_name_en, full_name_ar, gender, date_of_birth::text AS date_of_birth, status FROM students ORDER BY created_at DESC LIMIT 500",
+            "staff": "SELECT sp.employee_code, u.full_name_en, u.full_name_ar, sp.designation_en, sp.basic_salary::float AS basic_salary, sp.is_active FROM staff_profiles sp LEFT JOIN users u ON u.id = sp.user_id ORDER BY sp.employee_code LIMIT 500",
+            "admissions": "SELECT application_no, student_name_en, student_name_ar, status, submitted_at::text AS submitted_at FROM admission_applications ORDER BY submitted_at DESC LIMIT 500",
+            "fees": "SELECT invoice_no, net_amount::float AS net_amount, paid_amount::float AS paid_amount, currency_code, status, due_date::text AS due_date FROM student_invoices ORDER BY created_at DESC LIMIT 500",
+            "invoices": "SELECT invoice_no, net_amount::float AS net_amount, paid_amount::float AS paid_amount, currency_code, status, due_date::text AS due_date FROM student_invoices ORDER BY created_at DESC LIMIT 500",
+            "inventory": "SELECT sku, name_en, name_ar, quantity_on_hand, unit_price::float AS unit_price FROM inventory_items ORDER BY sku LIMIT 500",
+            "transport": "SELECT route_code, name_en, name_ar, vehicle_plate, seat_capacity, is_active FROM transport_routes ORDER BY route_code LIMIT 500",
+        }
+        sql = query_map.get(etype)
+        if sql:
+            db_rows = (await db.execute(text(sql))).mappings().all()
+            rows_to_export = [dict(r) for r in db_rows]
     try:
-        return export_entity_dataset(payload.entity_type, payload.rows, payload.export_format)
+        return export_entity_dataset(payload.entity_type, rows_to_export, payload.export_format)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@documents_router.get("/search")
+async def global_tenant_quick_search(
+    q: str = Query(..., min_length=1, max_length=100),
+    _user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Quick Search (Ctrl+K) across live tenant students, staff, admissions, invoices, and courses."""
+    like_q = f"%{q.strip()}%"
+    students = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, admission_no AS code, full_name_en AS label_en, full_name_ar AS label_ar
+                FROM students
+                WHERE full_name_en ILIKE :q OR full_name_ar ILIKE :q OR admission_no ILIKE :q
+                LIMIT 6
+                """
+            ),
+            {"q": like_q},
+        )
+    ).mappings().all()
+    admissions = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, application_no AS code, student_name_en AS label_en, student_name_ar AS label_ar, status
+                FROM admission_applications
+                WHERE student_name_en ILIKE :q OR student_name_ar ILIKE :q OR application_no ILIKE :q
+                LIMIT 6
+                """
+            ),
+            {"q": like_q},
+        )
+    ).mappings().all()
+    staff = (
+        await db.execute(
+            text(
+                """
+                SELECT sp.id::text AS id, sp.employee_code AS code,
+                       COALESCE(u.full_name_en, sp.employee_code) AS label_en,
+                       COALESCE(u.full_name_ar, sp.employee_code) AS label_ar
+                FROM staff_profiles sp
+                LEFT JOIN users u ON u.id = sp.user_id
+                WHERE sp.employee_code ILIKE :q OR u.full_name_en ILIKE :q OR u.full_name_ar ILIKE :q
+                LIMIT 6
+                """
+            ),
+            {"q": like_q},
+        )
+    ).mappings().all()
+    invoices = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, invoice_no AS code, status AS label_en, status AS label_ar
+                FROM student_invoices
+                WHERE invoice_no ILIKE :q
+                LIMIT 6
+                """
+            ),
+            {"q": like_q},
+        )
+    ).mappings().all()
+    return {
+        "query": q.strip(),
+        "results": [
+            *[{"module": "students", **dict(r)} for r in students],
+            *[{"module": "admissions", **dict(r)} for r in admissions],
+            *[{"module": "hr_payroll", **dict(r)} for r in staff],
+            *[{"module": "finance", **dict(r)} for r in invoices],
+        ],
+    }

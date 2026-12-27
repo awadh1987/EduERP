@@ -3002,3 +3002,26 @@ async def issue_course_certificate(
     await db.commit()
     return dict(row)
 
+
+@lms_router.get("/insights")
+async def get_lms_insights(
+    _user: AuthenticatedUser = Depends(require_permission("lms.courses.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Live LMS engagement & completion metrics aggregated directly from PostgreSQL."""
+    total_courses = int((await db.execute(text("SELECT COUNT(*) FROM lms_courses"))).scalar_one() or 0)
+    published_courses = int((await db.execute(text("SELECT COUNT(*) FROM lms_courses WHERE is_published = TRUE"))).scalar_one() or 0)
+    total_lessons = int((await db.execute(text("SELECT COUNT(*) FROM lms_lessons"))).scalar_one() or 0)
+    completed_progress = int((await db.execute(text("SELECT COUNT(*) FROM lms_lesson_progress WHERE status = 'COMPLETED'"))).scalar_one() or 0)
+    total_progress = int((await db.execute(text("SELECT COUNT(*) FROM lms_lesson_progress"))).scalar_one() or 0)
+    live_sessions_count = int((await db.execute(text("SELECT COUNT(*) FROM lms_live_sessions"))).scalar_one() or 0)
+    submissions_count = int((await db.execute(text("SELECT COUNT(*) FROM lms_assignment_submissions"))).scalar_one() or 0)
+    return {
+        "total_courses": total_courses,
+        "published_courses": published_courses,
+        "total_lessons": total_lessons,
+        "completion_rate_pct": round((completed_progress / total_progress) * 100.0, 1) if total_progress else 0.0,
+        "live_sessions_count": live_sessions_count,
+        "submissions_count": submissions_count,
+    }
+

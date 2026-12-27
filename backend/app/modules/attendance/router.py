@@ -664,3 +664,45 @@ async def list_behavior_logs(
         )
     ).mappings().all()
     return [dict(r) for r in rows]
+
+
+@attendance_router.get("/api/v1/attendance/daily")
+async def list_daily_attendance(
+    attendance_date: str | None = None,
+    section_id: UUID | None = None,
+    _user: AuthenticatedUser = Depends(require_permission("attendance.summary.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if attendance_date:
+        conds.append("sa.attendance_date = CAST(:dt AS date)")
+        params["dt"] = attendance_date
+    if section_id:
+        conds.append("sa.section_id = CAST(:sec AS uuid)")
+        params["sec"] = str(section_id)
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT sa.id::text AS id, sa.student_id::text AS student_id,
+                       s.admission_no, s.full_name_en, s.full_name_ar,
+                       sa.section_id::text AS section_id, sa.attendance_date::text AS attendance_date,
+                       sa.status, sa.check_in_method, sa.updated_at
+                FROM student_attendance sa
+                JOIN students s ON s.id = sa.student_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY sa.attendance_date DESC, s.admission_no
+                LIMIT 300
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("updated_at"), "isoformat"):
+            item["updated_at"] = item["updated_at"].isoformat()
+        out.append(item)
+    return out

@@ -740,3 +740,71 @@ async def record_inventory_transaction(
         else 0.0,
         "journal_entry": gl_entry,
     }
+
+
+@operations_router.get("/transport/assignments")
+async def list_transport_assignments(
+    _user: AuthenticatedUser = Depends(require_permission("operations.transport.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT a.id::text AS id, a.student_id::text AS student_id,
+                       s.admission_no, s.full_name_en, s.full_name_ar,
+                       a.route_id::text AS route_id, r.route_code, r.name_en AS route_name_en, r.name_ar AS route_name_ar,
+                       a.pickup_stop, a.dropoff_stop, a.is_active
+                FROM student_transport_assignments a
+                JOIN students s ON s.id = a.student_id
+                JOIN transport_routes r ON r.id = a.route_id
+                ORDER BY r.route_code, s.admission_no
+                LIMIT 200
+                """
+            )
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@operations_router.delete("/transport/routes/{route_id}")
+async def deactivate_transport_route(
+    route_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("operations.transport.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("UPDATE transport_routes SET is_active = FALSE WHERE id = CAST(:rid AS uuid) RETURNING id::text"),
+        {"rid": str(route_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Route not found.")
+    await db.commit()
+    return {"status": "deactivated", "route_id": str(route_id)}
+
+
+@operations_router.get("/library/loans")
+async def list_library_loans(
+    _user: AuthenticatedUser = Depends(require_permission("operations.library.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT l.id::text AS id, l.item_id::text AS item_id,
+                       l.borrower_user_id::text AS borrower_user_id,
+                       COALESCE(u.full_name_en, '') AS borrower_name_en,
+                       COALESCE(u.full_name_ar, '') AS borrower_name_ar,
+                       l.loan_type, l.issued_at::text AS issued_at,
+                       l.due_date::text AS due_date, l.returned_at::text AS returned_at,
+                       l.fine_amount::float AS fine_amount
+                FROM library_loans l
+                LEFT JOIN users u ON u.id = l.borrower_user_id
+                ORDER BY l.issued_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]

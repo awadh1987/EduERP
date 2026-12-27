@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
-from pydantic import BaseModel, Field
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import AliasChoices, BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,7 +91,13 @@ class LogoutRequest(BaseModel):
 
 
 class PasswordResetRequestPayload(BaseModel):
-    identifier: str = Field(..., min_length=3, max_length=255, description="Email, phone, or username")
+    identifier: str = Field(
+        ...,
+        min_length=3,
+        max_length=255,
+        validation_alias=AliasChoices("identifier", "email"),
+        description="Email, phone, or username",
+    )
     preferred_channel: Literal["EMAIL", "WHATSAPP", "SMS"] = "EMAIL"
 
 
@@ -100,10 +107,18 @@ class PasswordResetConfirmPayload(BaseModel):
 
 
 class ProfileUpdatePayload(BaseModel):
-    full_name_en: str | None = Field(default=None, min_length=2, max_length=255)
+    full_name_en: str | None = Field(
+        default=None,
+        min_length=2,
+        max_length=255,
+        validation_alias=AliasChoices("full_name_en", "display_name"),
+    )
     full_name_ar: str | None = Field(default=None, min_length=2, max_length=255)
     phone: str | None = Field(default=None, max_length=50)
-    preferred_locale: Literal["ar", "en"] | None = None
+    preferred_locale: Literal["ar", "en"] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("preferred_locale", "locale"),
+    )
     theme_preference: str | None = Field(default=None, min_length=3, max_length=40)
 
 
@@ -688,16 +703,66 @@ async def refresh_access_token(
     }
 
 
+async def _extract_platform_admin_claims(request: Request) -> dict[str, Any] | None:
+    """Returns decoded JWT claims if the request carries a valid PLATFORM_SUPER_ADMIN token."""
+    raw_token: str | None = None
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        raw_token = auth_hdr[7:].strip()
+    else:
+        raw_token = request.cookies.get(ACCESS_COOKIE_NAME)
+    if not raw_token:
+        return None
+    try:
+        claims = decode_jwt_token(raw_token, expected_type="access")
+    except HTTPException:
+        return None
+    roles = claims.get("roles") or []
+    is_plat = (
+        claims.get("scope") == "platform"
+        or claims.get("is_platform_admin") is True
+        or claims.get("tenant_id") == "platform"
+    )
+    if is_plat and "PLATFORM_SUPER_ADMIN" in roles:
+        jti = str(claims.get("jti") or "")
+        if jti and await is_token_revoked("platform", jti):
+            return None
+        return claims
+    return None
+
+
+async def _try_resolve_tenant(request: Request) -> TenantContext | None:
+    try:
+        return await resolve_tenant(request)
+    except HTTPException:
+        return None
+
+
 @auth_router.post("/logout")
 async def logout(
     request: Request,
     response: Response,
     payload: LogoutRequest | None = None,
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    tenant: TenantContext = Depends(resolve_tenant),
 ) -> dict[str, Any]:
-    """Revokes active access token (and optional refresh token) in Redis and clears HttpOnly cookies."""
-    await revoke_token_jti(tenant.tenant_id, current_user.token_jti, 3600)
+    """Revokes active access/refresh tokens (tenant or platform) in Redis and clears HttpOnly cookies."""
+    raw_access: str | None = None
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        raw_access = auth_hdr[7:].strip()
+    else:
+        raw_access = request.cookies.get(ACCESS_COOKIE_NAME)
+
+    if raw_access:
+        try:
+            claims = decode_jwt_token(raw_access, expected_type="access")
+            tid = str(claims.get("tenant_id") or "platform")
+            jti = str(claims.get("jti") or "")
+            if jti:
+                rem = max(int(claims.get("exp", 0)) - int(time.time()), 60)
+                await revoke_token_jti(tid, jti, min(rem, 3600))
+        except HTTPException:
+            pass
+
     refresh_to_revoke = (
         (payload.refresh_token if payload and payload.refresh_token else None)
         or request.cookies.get(REFRESH_COOKIE_NAME)
@@ -705,9 +770,9 @@ async def logout(
     if refresh_to_revoke:
         try:
             refresh_claims = decode_jwt_token(refresh_to_revoke, expected_type="refresh")
-            if refresh_claims.get("tenant_id") == tenant.tenant_id:
-                rem = max(int(refresh_claims.get("exp", 0)) - int(time.time()), 60)
-                await revoke_token_jti(tenant.tenant_id, str(refresh_claims["jti"]), rem)
+            tid = str(refresh_claims.get("tenant_id") or "platform")
+            rem = max(int(refresh_claims.get("exp", 0)) - int(time.time()), 60)
+            await revoke_token_jti(tid, str(refresh_claims["jti"]), rem)
         except HTTPException:
             pass
     _clear_auth_cookies(response, request)
@@ -856,123 +921,231 @@ async def confirm_password_reset(
 # Authenticated User Profile Endpoints
 # ------------------------------------------------------------------
 @auth_router.get("/me")
+@auth_router.get("/me/profile")
 async def get_my_profile(
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_tenant_db),
+    request: Request,
 ) -> dict[str, Any]:
-    """Returns authenticated user profile, assigned campuses, roles, and effective permissions."""
-    if current_user.has_all_campus_access:
-        campuses = (
-            await db.execute(
-                text(
-                    """
-                    SELECT id::text AS id, code, name_en, name_ar, is_active
-                    FROM campuses
-                    WHERE is_active = TRUE
-                    ORDER BY code
-                    """
+    """Returns authenticated user profile (tenant user OR Platform Super Admin)."""
+    plat_claims = await _extract_platform_admin_claims(request)
+    if plat_claims:
+        async with ControlSessionLocal() as ctrl_db:
+            row = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS user_id, email, full_name_en, full_name_ar,
+                               COALESCE(preferred_locale, 'ar') AS preferred_locale,
+                               avatar_url,
+                               COALESCE(theme_preference, 'obsidian-midnight') AS theme_preference,
+                               phone
+                        FROM platform_users
+                        WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
+                        LIMIT 1
+                        """
+                    ),
+                    {"uid": str(plat_claims["sub"])},
                 )
-            )
-        ).mappings().all()
-    elif current_user.campus_ids:
-        campuses = (
-            await db.execute(
-                text(
-                    """
-                    SELECT id::text AS id, code, name_en, name_ar, is_active
-                    FROM campuses
-                    WHERE id = ANY(CAST(:campus_ids AS uuid[])) AND is_active = TRUE
-                    ORDER BY code
-                    """
-                ),
-                {"campus_ids": current_user.campus_ids},
-            )
-        ).mappings().all()
-    else:
-        campuses = []
+            ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Platform user inactive.")
+        return {
+            **dict(row),
+            "tenant_id": "platform",
+            "username": row["email"],
+            "roles": ["PLATFORM_SUPER_ADMIN"],
+            "campus_ids": [],
+            "has_all_campus_access": True,
+            "permissions": ["*"],
+            "campuses": [],
+        }
 
-    profile = _serialize_user_summary(current_user)
-    profile["campuses"] = [dict(row) for row in campuses]
-    return profile
+    tenant = await resolve_tenant(request)
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    creds = (
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth_hdr[7:].strip())
+        if auth_hdr.lower().startswith("bearer ")
+        else None
+    )
+    maker = get_tenant_sessionmaker(tenant)
+    async with maker() as db:
+        current_user = await get_current_user(request=request, credentials=creds, tenant=tenant, db=db)
+        if current_user.has_all_campus_access:
+            campuses = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, name_en, name_ar, is_active
+                        FROM campuses
+                        WHERE is_active = TRUE
+                        ORDER BY code
+                        """
+                    )
+                )
+            ).mappings().all()
+        elif current_user.campus_ids:
+            campuses = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, name_en, name_ar, is_active
+                        FROM campuses
+                        WHERE id = ANY(CAST(:campus_ids AS uuid[])) AND is_active = TRUE
+                        ORDER BY code
+                        """
+                    ),
+                    {"campus_ids": current_user.campus_ids},
+                )
+            ).mappings().all()
+        else:
+            campuses = []
+
+        profile = _serialize_user_summary(current_user)
+        profile["campuses"] = [dict(row) for row in campuses]
+        return profile
 
 
 @auth_router.patch("/me")
 @auth_router.patch("/me/profile")
 async def update_my_profile(
     payload: ProfileUpdatePayload,
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_tenant_db),
+    request: Request,
 ) -> dict[str, Any]:
-    """Updates bilingual display info, phone, preferred locale, or theme_preference."""
-    updates: list[str] = []
-    params: dict[str, Any] = {"uid": current_user.user_id}
+    """Updates bilingual display info, phone, preferred locale, or theme_preference (tenant or platform)."""
+    plat_claims = await _extract_platform_admin_claims(request)
+    if plat_claims:
+        if not (request.headers.get("Authorization") or "").lower().startswith("bearer "):
+            verify_cookie_csrf(request)
+        updates: list[str] = []
+        params: dict[str, Any] = {"uid": str(plat_claims["sub"])}
+        if payload.full_name_en is not None:
+            updates.append("full_name_en = :full_name_en")
+            params["full_name_en"] = payload.full_name_en.strip()
+        if payload.full_name_ar is not None:
+            updates.append("full_name_ar = :full_name_ar")
+            params["full_name_ar"] = payload.full_name_ar.strip()
+        if payload.phone is not None:
+            updates.append("phone = :phone")
+            params["phone"] = payload.phone.strip() or None
+        if payload.preferred_locale is not None:
+            updates.append("preferred_locale = :preferred_locale")
+            params["preferred_locale"] = payload.preferred_locale
+        if payload.theme_preference is not None:
+            try:
+                validated_theme = validate_theme_preference(payload.theme_preference)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+            updates.append("theme_preference = :theme_preference")
+            params["theme_preference"] = validated_theme
 
-    if payload.full_name_en is not None:
-        updates.append("full_name_en = :full_name_en")
-        params["full_name_en"] = payload.full_name_en.strip()
-    if payload.full_name_ar is not None:
-        updates.append("full_name_ar = :full_name_ar")
-        params["full_name_ar"] = payload.full_name_ar.strip()
-    if payload.phone is not None:
-        updates.append("phone = :phone")
-        params["phone"] = payload.phone.strip() or None
-    if payload.preferred_locale is not None:
-        updates.append("preferred_locale = :preferred_locale")
-        params["preferred_locale"] = payload.preferred_locale
-    if payload.theme_preference is not None:
-        try:
-            validated_theme = validate_theme_preference(payload.theme_preference)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
-        updates.append("theme_preference = :theme_preference")
-        params["theme_preference"] = validated_theme
+        async with ControlSessionLocal() as ctrl_db:
+            if updates:
+                updates.append("updated_at = NOW()")
+                row = (
+                    await ctrl_db.execute(
+                        text(
+                            f"""
+                            UPDATE platform_users
+                            SET {", ".join(updates)}
+                            WHERE id = CAST(:uid AS uuid)
+                            RETURNING id::text AS user_id, email, phone, full_name_en, full_name_ar,
+                                      preferred_locale, avatar_url, theme_preference
+                            """
+                        ),
+                        params,
+                    )
+                ).mappings().first()
+                await ctrl_db.commit()
+            else:
+                row = (
+                    await ctrl_db.execute(
+                        text(
+                            """
+                            SELECT id::text AS user_id, email, phone, full_name_en, full_name_ar,
+                                   preferred_locale, avatar_url, theme_preference
+                            FROM platform_users WHERE id = CAST(:uid AS uuid)
+                            """
+                        ),
+                        {"uid": str(plat_claims["sub"])},
+                    )
+                ).mappings().first()
+        return {
+            **(dict(row) if row else {}),
+            "tenant_id": "platform",
+            "roles": ["PLATFORM_SUPER_ADMIN"],
+            "permissions": ["*"],
+        }
 
-    if not updates:
-        return _serialize_user_summary(current_user)
+    tenant = await resolve_tenant(request)
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    creds = (
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth_hdr[7:].strip())
+        if auth_hdr.lower().startswith("bearer ")
+        else None
+    )
+    maker = get_tenant_sessionmaker(tenant)
+    async with maker() as db:
+        current_user = await get_current_user(request=request, credentials=creds, tenant=tenant, db=db)
+        updates = []
+        params = {"uid": current_user.user_id}
 
-    updates.append("updated_at = NOW()")
-    updated = (
-        await db.execute(
-            text(
-                f"""
-                UPDATE users
-                SET {", ".join(updates)}
-                WHERE id = CAST(:uid AS uuid)
-                RETURNING id::text AS user_id, username, email, phone,
-                          full_name_en, full_name_ar, preferred_locale,
-                          avatar_url, theme_preference, password_changed_at
-                """
-            ),
-            params,
-        )
-    ).mappings().first()
+        if payload.full_name_en is not None:
+            updates.append("full_name_en = :full_name_en")
+            params["full_name_en"] = payload.full_name_en.strip()
+        if payload.full_name_ar is not None:
+            updates.append("full_name_ar = :full_name_ar")
+            params["full_name_ar"] = payload.full_name_ar.strip()
+        if payload.phone is not None:
+            updates.append("phone = :phone")
+            params["phone"] = payload.phone.strip() or None
+        if payload.preferred_locale is not None:
+            updates.append("preferred_locale = :preferred_locale")
+            params["preferred_locale"] = payload.preferred_locale
+        if payload.theme_preference is not None:
+            try:
+                validated_theme = validate_theme_preference(payload.theme_preference)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
+            updates.append("theme_preference = :theme_preference")
+            params["theme_preference"] = validated_theme
 
-    row_dict = dict(updated) if updated else {}
-    if row_dict.get("password_changed_at") is not None and hasattr(
-        row_dict["password_changed_at"], "isoformat"
-    ):
-        row_dict["password_changed_at"] = row_dict["password_changed_at"].isoformat()
+        if not updates:
+            return _serialize_user_summary(current_user)
 
-    return {
-        **row_dict,
-        "tenant_id": current_user.tenant_id,
-        "roles": current_user.roles,
-        "campus_ids": current_user.campus_ids,
-        "has_all_campus_access": current_user.has_all_campus_access,
-        "permissions": current_user.permissions,
-    }
+        updates.append("updated_at = NOW()")
+        updated = (
+            await db.execute(
+                text(
+                    f"""
+                    UPDATE users
+                    SET {", ".join(updates)}
+                    WHERE id = CAST(:uid AS uuid)
+                    RETURNING id::text AS user_id, username, email, phone,
+                              full_name_en, full_name_ar, preferred_locale,
+                              avatar_url, theme_preference, password_changed_at
+                    """
+                ),
+                params,
+            )
+        ).mappings().first()
+        await db.commit()
 
+        row_dict = dict(updated) if updated else {}
+        if row_dict.get("password_changed_at") is not None and hasattr(
+            row_dict["password_changed_at"], "isoformat"
+        ):
+            row_dict["password_changed_at"] = row_dict["password_changed_at"].isoformat()
 
-@auth_router.get("/me/profile")
-async def get_my_profile_v2(
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_tenant_db),
-) -> dict[str, Any]:
-    """Alias for GET /api/v1/auth/me returning user profile, theme_preference, avatar_url, and scopes."""
-    return await get_my_profile(current_user=current_user, db=db)
+        return {
+            **row_dict,
+            "tenant_id": current_user.tenant_id,
+            "roles": current_user.roles,
+            "campus_ids": current_user.campus_ids,
+            "has_all_campus_access": current_user.has_all_campus_access,
+            "permissions": current_user.permissions,
+        }
 
 
 @auth_router.post("/me/avatar")
@@ -1120,16 +1293,16 @@ async def change_password(
 async def forgot_password(
     payload: PasswordResetRequestPayload,
     request: Request,
-    tenant: TenantContext = Depends(resolve_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Rate-limited, anti-enumeration password reset trigger storing hashed single-use tokens (15m TTL)."""
+    """Rate-limited, anti-enumeration password reset trigger (supports both tenant & root platform hosts)."""
     client_ip = (
         request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
         or (request.client.host if request.client else "unknown")
     )
     ident = payload.identifier.strip()
-    rate_key = f"{tenant.tenant_id}:{client_ip}:{ident.lower()}"
+    tenant = await _try_resolve_tenant(request)
+    scope_id = tenant.tenant_id if tenant else "platform"
+    rate_key = f"{scope_id}:{client_ip}:{ident.lower()}"
     allowed, _remaining = _forgot_password_limiter.check_and_record(rate_key)
     if not allowed:
         raise HTTPException(
@@ -1137,87 +1310,197 @@ async def forgot_password(
             detail="Too many password reset requests. Please wait 15 minutes before trying again.",
         )
 
-    user_row = (
-        await db.execute(
-            text(
-                """
-                SELECT id::text AS id, email, phone, full_name_en, full_name_ar, preferred_locale
-                FROM users
-                WHERE is_active = TRUE
-                  AND (LOWER(username) = LOWER(:ident)
-                       OR LOWER(email) = LOWER(:ident)
-                       OR phone = :ident)
-                LIMIT 1
-                """
-            ),
-            {"ident": ident},
-        )
-    ).mappings().first()
+    req_locale = getattr(request.state, "locale", (tenant.default_locale if tenant else "ar") or "ar")
+    scheme = (request.headers.get("X-Forwarded-Proto") or "https").split(",")[0].strip()
+    base_domain = (settings.BASE_DOMAIN or "edu-ye.online").strip().lower().lstrip(".")
+    if base_domain == "erpdomain.com":
+        base_domain = "edu-ye.online"
 
-    if user_row:
-        raw_token, token_hash, raw_otp, otp_hash = generate_reset_token_and_otp()
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)
-
-        await db.execute(
-            text(
-                """
-                INSERT INTO password_reset_tokens (
-                    user_id, token_hash, otp_hash, channel, requested_ip, expires_at
+    if tenant is None:
+        # Root platform: check platform_users first, then global_user_directory
+        async with ControlSessionLocal() as ctrl_db:
+            plat_user = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, email, phone, full_name_en, full_name_ar,
+                               COALESCE(preferred_locale, 'ar') AS preferred_locale
+                        FROM platform_users
+                        WHERE is_active = TRUE AND LOWER(email) = LOWER(:ident)
+                        LIMIT 1
+                        """
+                    ),
+                    {"ident": ident},
                 )
-                VALUES (
-                    CAST(:uid AS uuid), :token_hash, :otp_hash, :channel, :ip, :expires_at
+            ).mappings().first()
+            if plat_user:
+                raw_token, token_hash, raw_otp, otp_hash = generate_reset_token_and_otp()
+                expires_at = datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)
+                await ctrl_db.execute(
+                    text(
+                        """
+                        INSERT INTO platform_password_reset_tokens (
+                            platform_user_id, token_hash, otp_hash, channel, requested_ip, expires_at
+                        )
+                        VALUES (CAST(:uid AS uuid), :th, :oh, :ch, :ip, :exp)
+                        """
+                    ),
+                    {
+                        "uid": plat_user["id"],
+                        "th": token_hash,
+                        "oh": otp_hash,
+                        "ch": payload.preferred_channel,
+                        "ip": client_ip[:64],
+                        "exp": expires_at,
+                    },
                 )
-                """
-            ),
-            {
-                "uid": user_row["id"],
-                "token_hash": token_hash,
-                "otp_hash": otp_hash,
-                "channel": payload.preferred_channel,
-                "ip": client_ip[:64],
-                "expires_at": expires_at,
-            },
-        )
+                subject, body = build_bilingual_reset_notification(
+                    locale=plat_user["preferred_locale"] or req_locale,
+                    full_name_en=plat_user["full_name_en"] or "Platform Admin",
+                    full_name_ar=plat_user["full_name_ar"] or "مدير المنصة",
+                    raw_token=raw_token,
+                    raw_otp=raw_otp,
+                    host_base_url=f"{scheme}://{base_domain}",
+                    expires_minutes=PASSWORD_RESET_TTL_MINUTES,
+                )
+                await ctrl_db.execute(
+                    text(
+                        """
+                        INSERT INTO notification_outbox (channel, recipient, subject, body, status)
+                        VALUES ('EMAIL', :recipient, :subject, :body, 'QUEUED')
+                        """
+                    ),
+                    {"recipient": plat_user["email"], "subject": subject, "body": body},
+                )
+                await ctrl_db.commit()
+                return build_generic_forgot_password_response(locale=req_locale)
 
-        locale = user_row["preferred_locale"] or tenant.default_locale or "ar"
-        channel = payload.preferred_channel
-        recipient = user_row["email"] if channel == "EMAIL" else user_row["phone"]
-        if not recipient:
-            if user_row["email"]:
-                channel = "EMAIL"
-                recipient = user_row["email"]
-            elif user_row["phone"]:
-                channel = "SMS"
-                recipient = user_row["phone"]
+            # Lookup tenant via global_user_directory
+            t_row = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT t.id::text AS id, t.slug, t.custom_domain, t.institution_type,
+                               t.institution_sector, t.status, t.db_host, t.db_port, t.db_name,
+                               t.db_user, t.db_password_encrypted,
+                               COALESCE(t.db_ssl_mode, 'prefer') AS db_ssl_mode,
+                               t.default_locale, t.currency_code, t.enabled_modules,
+                               COALESCE(t.branding_config, '{}'::jsonb) AS branding_config,
+                               COALESCE(t.hide_platform_branding, FALSE) AS hide_platform_branding
+                        FROM global_user_directory g
+                        JOIN tenants t ON t.id = g.tenant_id
+                        WHERE LOWER(g.identifier) = LOWER(:ident) AND t.status = 'ACTIVE'
+                        LIMIT 1
+                        """
+                    ),
+                    {"ident": ident},
+                )
+            ).mappings().first()
+            if t_row:
+                plain_pwd = decrypt_secret(t_row["db_password_encrypted"])
+                db_uri = (
+                    f"postgresql+asyncpg://{t_row['db_user']}:{plain_pwd}"
+                    f"@{t_row['db_host']}:{t_row['db_port']}/{t_row['db_name']}"
+                )
+                tenant = TenantContext(
+                    tenant_id=t_row["id"],
+                    slug=t_row["slug"],
+                    custom_domain=t_row["custom_domain"],
+                    institution_type=t_row["institution_type"],
+                    institution_sector=t_row["institution_sector"],
+                    status=t_row["status"],
+                    db_uri=db_uri,
+                    db_ssl_mode=t_row["db_ssl_mode"],
+                    default_locale=t_row["default_locale"],
+                    currency_code=t_row["currency_code"],
+                    enabled_modules=t_row["enabled_modules"] or {},
+                    branding_config=t_row["branding_config"] or {},
+                    hide_platform_branding=bool(t_row["hide_platform_branding"]),
+                )
 
-        if recipient:
-            host_hdr = request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or f"{tenant.slug}.edu-ye.online"
-            scheme = (request.headers.get("X-Forwarded-Proto") or "https").split(",")[0].strip()
-            subject, body = build_bilingual_reset_notification(
-                locale=locale,
-                full_name_en=user_row["full_name_en"],
-                full_name_ar=user_row["full_name_ar"],
-                raw_token=raw_token,
-                raw_otp=raw_otp,
-                host_base_url=f"{scheme}://{host_hdr}",
-                expires_minutes=PASSWORD_RESET_TTL_MINUTES,
-            )
-            await db.execute(
-                text(
-                    """
-                    INSERT INTO notification_outbox (channel, recipient, subject, body, status)
-                    VALUES (:channel, :recipient, :subject, :body, 'QUEUED')
-                    """
-                ),
-                {
-                    "channel": channel,
-                    "recipient": recipient,
-                    "subject": subject if channel == "EMAIL" else None,
-                    "body": body,
-                },
-            )
+    if tenant is not None:
+        maker = get_tenant_sessionmaker(tenant)
+        async with maker() as db:
+            user_row = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, email, phone, full_name_en, full_name_ar, preferred_locale
+                        FROM users
+                        WHERE is_active = TRUE
+                          AND (LOWER(username) = LOWER(:ident)
+                               OR LOWER(email) = LOWER(:ident)
+                               OR phone = :ident)
+                        LIMIT 1
+                        """
+                    ),
+                    {"ident": ident},
+                )
+            ).mappings().first()
 
-    req_locale = getattr(request.state, "locale", tenant.default_locale or "ar")
+            if user_row:
+                raw_token, token_hash, raw_otp, otp_hash = generate_reset_token_and_otp()
+                expires_at = datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)
+
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO password_reset_tokens (
+                            user_id, token_hash, otp_hash, channel, requested_ip, expires_at
+                        )
+                        VALUES (
+                            CAST(:uid AS uuid), :token_hash, :otp_hash, :channel, :ip, :expires_at
+                        )
+                        """
+                    ),
+                    {
+                        "uid": user_row["id"],
+                        "token_hash": token_hash,
+                        "otp_hash": otp_hash,
+                        "channel": payload.preferred_channel,
+                        "ip": client_ip[:64],
+                        "expires_at": expires_at,
+                    },
+                )
+
+                locale = user_row["preferred_locale"] or tenant.default_locale or "ar"
+                channel = payload.preferred_channel
+                recipient = user_row["email"] if channel == "EMAIL" else user_row["phone"]
+                if not recipient:
+                    if user_row["email"]:
+                        channel = "EMAIL"
+                        recipient = user_row["email"]
+                    elif user_row["phone"]:
+                        channel = "SMS"
+                        recipient = user_row["phone"]
+
+                if recipient:
+                    host_base = _tenant_public_base_url(tenant.slug, tenant.custom_domain)
+                    subject, body = build_bilingual_reset_notification(
+                        locale=locale,
+                        full_name_en=user_row["full_name_en"],
+                        full_name_ar=user_row["full_name_ar"],
+                        raw_token=raw_token,
+                        raw_otp=raw_otp,
+                        host_base_url=host_base,
+                        expires_minutes=PASSWORD_RESET_TTL_MINUTES,
+                    )
+                    await db.execute(
+                        text(
+                            """
+                            INSERT INTO notification_outbox (channel, recipient, subject, body, status)
+                            VALUES (:channel, :recipient, :subject, :body, 'QUEUED')
+                            """
+                        ),
+                        {
+                            "channel": channel,
+                            "recipient": recipient,
+                            "subject": subject if channel == "EMAIL" else None,
+                            "body": body,
+                        },
+                    )
+                await db.commit()
+
     return build_generic_forgot_password_response(locale=req_locale)
 
 
@@ -1225,98 +1508,158 @@ async def forgot_password(
 async def reset_password(
     payload: ResetPasswordPayload,
     request: Request,
-    tenant: TenantContext = Depends(resolve_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Consumes a hashed single-use reset token or OTP from `password_reset_tokens` and rotates password."""
+    """Consumes a hashed single-use reset token or OTP (tenant or platform) and rotates password."""
     try:
         validate_strong_password(payload.new_password)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    token_row = None
-    if payload.reset_token:
-        token_hash = hash_reset_secret(payload.reset_token)
-        token_row = (
-            await db.execute(
+    tenant = await _try_resolve_tenant(request)
+    if tenant is None:
+        # Root platform password reset via platform_password_reset_tokens
+        async with ControlSessionLocal() as ctrl_db:
+            token_row = None
+            if payload.reset_token:
+                th = hash_reset_secret(payload.reset_token)
+                token_row = (
+                    await ctrl_db.execute(
+                        text(
+                            """
+                            UPDATE platform_password_reset_tokens
+                            SET used_at = NOW()
+                            WHERE token_hash = :th AND used_at IS NULL AND expires_at > NOW()
+                            RETURNING id::text AS id, platform_user_id::text AS user_id
+                            """
+                        ),
+                        {"th": th},
+                    )
+                ).mappings().first()
+            elif payload.otp_code and payload.identifier:
+                oh = hash_reset_secret(payload.otp_code)
+                token_row = (
+                    await ctrl_db.execute(
+                        text(
+                            """
+                            UPDATE platform_password_reset_tokens prt
+                            SET used_at = NOW()
+                            FROM platform_users u
+                            WHERE prt.platform_user_id = u.id
+                              AND prt.otp_hash = :oh
+                              AND prt.used_at IS NULL
+                              AND prt.expires_at > NOW()
+                              AND LOWER(u.email) = LOWER(:ident)
+                            RETURNING prt.id::text AS id, prt.platform_user_id::text AS user_id
+                            """
+                        ),
+                        {"oh": oh, "ident": payload.identifier.strip()},
+                    )
+                ).mappings().first()
+            if not token_row:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid, already used, or expired password reset token.",
+                )
+            await ctrl_db.execute(
                 text(
                     """
-                    UPDATE password_reset_tokens
-                    SET used_at = NOW()
-                    WHERE token_hash = :th
-                      AND used_at IS NULL
-                      AND expires_at > NOW()
-                    RETURNING id::text AS id, user_id::text AS user_id
+                    UPDATE platform_users
+                    SET password_hash = :ph, password_changed_at = NOW(), updated_at = NOW()
+                    WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
                     """
                 ),
-                {"th": token_hash},
+                {"ph": hash_password(payload.new_password), "uid": token_row["user_id"]},
             )
-        ).mappings().first()
-    elif payload.otp_code and payload.identifier:
-        otp_hash = hash_reset_secret(payload.otp_code)
-        token_row = (
-            await db.execute(
-                text(
-                    """
-                    UPDATE password_reset_tokens prt
-                    SET used_at = NOW()
-                    FROM users u
-                    WHERE prt.user_id = u.id
-                      AND prt.otp_hash = :oh
-                      AND prt.used_at IS NULL
-                      AND prt.expires_at > NOW()
-                      AND (LOWER(u.username) = LOWER(:ident)
-                           OR LOWER(u.email) = LOWER(:ident)
-                           OR u.phone = :ident)
-                    RETURNING prt.id::text AS id, prt.user_id::text AS user_id
-                    """
-                ),
-                {"oh": otp_hash, "ident": payload.identifier.strip()},
-            )
-        ).mappings().first()
+            await ctrl_db.commit()
+            await revoke_all_user_refresh_tokens("platform", str(token_row["user_id"]))
+            return {"status": "password_reset_completed", "refresh_tokens_invalidated": True}
 
-    if not token_row:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid, already used, or expired password reset token.",
+    maker = get_tenant_sessionmaker(tenant)
+    async with maker() as db:
+        token_row = None
+        if payload.reset_token:
+            token_hash = hash_reset_secret(payload.reset_token)
+            token_row = (
+                await db.execute(
+                    text(
+                        """
+                        UPDATE password_reset_tokens
+                        SET used_at = NOW()
+                        WHERE token_hash = :th
+                          AND used_at IS NULL
+                          AND expires_at > NOW()
+                        RETURNING id::text AS id, user_id::text AS user_id
+                        """
+                    ),
+                    {"th": token_hash},
+                )
+            ).mappings().first()
+        elif payload.otp_code and payload.identifier:
+            otp_hash = hash_reset_secret(payload.otp_code)
+            token_row = (
+                await db.execute(
+                    text(
+                        """
+                        UPDATE password_reset_tokens prt
+                        SET used_at = NOW()
+                        FROM users u
+                        WHERE prt.user_id = u.id
+                          AND prt.otp_hash = :oh
+                          AND prt.used_at IS NULL
+                          AND prt.expires_at > NOW()
+                          AND (LOWER(u.username) = LOWER(:ident)
+                               OR LOWER(u.email) = LOWER(:ident)
+                               OR u.phone = :ident)
+                        RETURNING prt.id::text AS id, prt.user_id::text AS user_id
+                        """
+                    ),
+                    {"oh": otp_hash, "ident": payload.identifier.strip()},
+                )
+            ).mappings().first()
+
+        if not token_row:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid, already used, or expired password reset token.",
+            )
+
+        user_id = str(token_row["user_id"])
+        client_ip = (
+            request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            or (request.client.host if request.client else None)
         )
+        await set_pg_audit_actor(db, user_id, client_ip=client_ip)
 
-    user_id = str(token_row["user_id"])
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else None)
-    )
-    await set_pg_audit_actor(db, user_id, client_ip=client_ip)
+        await db.execute(
+            text(
+                """
+                UPDATE users
+                SET password_hash = :password_hash,
+                    password_changed_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
+                """
+            ),
+            {"password_hash": hash_password(payload.new_password), "uid": user_id},
+        )
+        await revoke_all_user_refresh_tokens(tenant.tenant_id, user_id)
 
-    await db.execute(
-        text(
-            """
-            UPDATE users
-            SET password_hash = :password_hash,
-                password_changed_at = NOW(),
-                updated_at = NOW()
-            WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
-            """
-        ),
-        {"password_hash": hash_password(payload.new_password), "uid": user_id},
-    )
-    await revoke_all_user_refresh_tokens(tenant.tenant_id, user_id)
-
-    await db.execute(
-        text(
-            """
-            INSERT INTO audit_logs (
-                actor_user_id, action, table_name, record_id, new_values
-            )
-            VALUES (
-                CAST(:uid AS uuid), 'PASSWORD_RESET_COMPLETED', 'users', CAST(:uid AS uuid),
-                CAST(:meta AS jsonb)
-            )
-            """
-        ),
-        {
-            "uid": user_id,
-            "meta": json.dumps({"token_id": token_row["id"], "refresh_tokens_invalidated": True}),
-        },
-    )
+        await db.execute(
+            text(
+                """
+                INSERT INTO audit_logs (
+                    actor_user_id, action, table_name, record_id, new_values
+                )
+                VALUES (
+                    CAST(:uid AS uuid), 'PASSWORD_RESET_COMPLETED', 'users', CAST(:uid AS uuid),
+                    CAST(:meta AS jsonb)
+                )
+                """
+            ),
+            {
+                "uid": user_id,
+                "meta": json.dumps({"token_id": token_row["id"], "refresh_tokens_invalidated": True}),
+            },
+        )
+        await db.commit()
     return {"status": "password_reset_completed", "refresh_tokens_invalidated": True}

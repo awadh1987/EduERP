@@ -21,6 +21,7 @@ from app.core.sector_rules import validate_admission_sector_rules
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
+    get_current_user,
     require_permission,
 )
 from app.core.state_machines import validate_admission_transition
@@ -160,6 +161,106 @@ async def _generate_certificate_no(db: AsyncSession, *, effective: date) -> str:
 # ------------------------------------------------------------------
 # 1. Public Online Admission Application (Unauthenticated)
 # ------------------------------------------------------------------
+@sis_router.get("/api/v1/public/admissions/catalog")
+async def get_public_admissions_catalog(
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Returns live campuses, academic years, and programs/grades for online admissions form."""
+    campuses = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, code, name_en, name_ar
+                FROM campuses
+                WHERE is_active = TRUE
+                ORDER BY code
+                """
+            )
+        )
+    ).mappings().all()
+    programs = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, campus_id::text AS campus_id, code, name_en, name_ar
+                FROM programs_or_grades
+                ORDER BY code
+                """
+            )
+        )
+    ).mappings().all()
+    years = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, code, name_en, name_ar, is_current
+                FROM academic_years
+                ORDER BY is_current DESC, start_date DESC
+                """
+            )
+        )
+    ).mappings().all()
+    landing = (
+        await db.execute(
+            text(
+                """
+                SELECT admissions_open
+                FROM school_landing_pages
+                WHERE campus_id IS NULL
+                LIMIT 1
+                """
+            )
+        )
+    ).mappings().first()
+    return {
+        "tenant_slug": tenant.slug,
+        "institution_sector": tenant.institution_sector,
+        "institution_type": tenant.institution_type,
+        "currency_code": tenant.currency_code,
+        "admissions_open": bool(landing["admissions_open"]) if landing is not None else True,
+        "campuses": [dict(r) for r in campuses],
+        "programs": [dict(r) for r in programs],
+        "academic_years": [dict(r) for r in years],
+    }
+
+
+@sis_router.get("/api/v1/campuses")
+async def list_tenant_campuses(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    """Returns active campuses accessible to the authenticated user."""
+    if current_user.has_all_campus_access or not current_user.campus_ids:
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, code, name_en, name_ar, is_active
+                    FROM campuses
+                    WHERE is_active = TRUE
+                    ORDER BY code
+                    """
+                )
+            )
+        ).mappings().all()
+    else:
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, code, name_en, name_ar, is_active
+                    FROM campuses
+                    WHERE is_active = TRUE AND id = ANY(CAST(:cids AS uuid[]))
+                    ORDER BY code
+                    """
+                ),
+                {"cids": current_user.campus_ids},
+            )
+        ).mappings().all()
+    return [dict(r) for r in rows]
+
+
 @sis_router.post("/api/v1/public/admissions", status_code=status.HTTP_201_CREATED)
 async def submit_public_admission(
     payload: PublicAdmissionPayload,
@@ -252,6 +353,7 @@ async def submit_public_admission(
 
     year_prefix = year_row["code"].split("-")[0][:4]
     application_no = f"APP-{year_prefix}-{secrets.token_hex(3).upper()}"
+    tracking_token = build_application_status_token(tenant.slug, application_no)
 
     inserted = (
         await db.execute(
@@ -260,14 +362,16 @@ async def submit_public_admission(
                 INSERT INTO admission_applications (
                     application_no, campus_id, target_academic_year_id, target_program_grade_id,
                     student_name_en, student_name_ar, date_of_birth, gender,
-                    guardian_info, documents_checklist, status, public_zoning_code
+                    guardian_info, documents_checklist, status, public_zoning_code,
+                    status_tracking_token
                 )
                 VALUES (
                     :application_no, CAST(:campus_id AS uuid), CAST(:year_id AS uuid), CAST(:pg_id AS uuid),
                     :student_name_en, :student_name_ar, :dob, :gender,
-                    CAST(:guardian_info AS jsonb), CAST(:docs AS jsonb), 'APPLIED', :zoning_code
+                    CAST(:guardian_info AS jsonb), CAST(:docs AS jsonb), 'APPLIED', :zoning_code,
+                    :tracking_token
                 )
-                RETURNING id::text AS id, application_no, status, submitted_at
+                RETURNING id::text AS id, application_no, status, submitted_at, status_tracking_token
                 """
             ),
             {
@@ -282,6 +386,7 @@ async def submit_public_admission(
                 "guardian_info": json.dumps(payload.guardian_info.model_dump()),
                 "docs": json.dumps([d.model_dump() for d in payload.documents_checklist]),
                 "zoning_code": payload.public_zoning_code.strip() if payload.public_zoning_code else None,
+                "tracking_token": tracking_token,
             },
         )
     ).mappings().first()
@@ -313,6 +418,7 @@ async def submit_public_admission(
     return {
         "application_id": inserted["id"],
         "application_no": inserted["application_no"],
+        "status_tracking_token": inserted["status_tracking_token"],
         "status": inserted["status"],
         "campus": dict(campus),
         "program_grade": dict(program),
@@ -1414,14 +1520,16 @@ async def public_track_admission_status(
         await db.execute(
             text(
                 """
-                SELECT aa.reference_no, aa.status, aa.waitlist_position,
+                SELECT aa.application_no AS reference_no, aa.status, aa.waitlist_position,
                        aa.interview_scheduled_at, aa.seat_deposit_status,
-                       aa.linked_sibling_student_id, aa.created_at,
-                       c.code AS campus_code, pg.name_en AS grade_label
+                       aa.linked_sibling_student_id, aa.submitted_at AS created_at,
+                       aa.updated_at, aa.status_tracking_token,
+                       c.code AS campus_code, pg.code AS grade_code, pg.name_en AS grade_label
                 FROM admission_applications aa
                 LEFT JOIN campuses c ON c.id = aa.campus_id
                 LEFT JOIN programs_or_grades pg ON pg.id = aa.target_program_grade_id
                 WHERE aa.status_tracking_token = :tok
+                   OR UPPER(aa.application_no) = UPPER(:tok)
                 LIMIT 1
                 """
             ),
@@ -1437,7 +1545,17 @@ async def public_track_admission_status(
 
     payload = dict(row)
     payload["institution_sector"] = tenant.institution_sector
-    return build_public_application_status_view(payload)
+    view = build_public_application_status_view(payload)
+    view["tracking_token"] = payload.get("status_tracking_token") or tracking_token.strip()
+    view["grade_code"] = payload.get("grade_code") or view.get("grade_label")
+    view["sector"] = tenant.institution_sector
+    updated_at = payload.get("updated_at")
+    view["updated_at"] = updated_at.isoformat() if hasattr(updated_at, "isoformat") else str(updated_at or "")
+    if hasattr(view.get("submitted_at"), "isoformat"):
+        view["submitted_at"] = view["submitted_at"].isoformat()
+    if hasattr(view.get("interview_scheduled_at"), "isoformat"):
+        view["interview_scheduled_at"] = view["interview_scheduled_at"].isoformat()
+    return view
 
 
 @sis_router.post("/api/v1/sis/admissions/{application_id}/waitlist")
@@ -1894,5 +2012,447 @@ async def render_student_id_card_pdf(
         locale=locale,
     )
     return HTMLResponse(content=rendered)
+
+
+# ------------------------------------------------------------------
+# Direct Student Create / Delete & Live Parent/Student/Teacher Portal API
+# ------------------------------------------------------------------
+class DirectStudentCreatePayload(BaseModel):
+    campus_id: UUID | None = None
+    full_name_en: str = Field(..., min_length=2, max_length=255)
+    full_name_ar: str = Field(..., min_length=2, max_length=255)
+    date_of_birth: date
+    gender: Literal["MALE", "FEMALE"]
+    national_id: str | None = Field(default=None, max_length=60)
+    blood_group: str | None = Field(default=None, max_length=10)
+    program_grade_id: UUID | None = None
+    section_id: UUID | None = None
+
+
+@sis_router.post("/api/v1/sis/students", status_code=status.HTTP_201_CREATED)
+async def create_student_direct(
+    payload: DirectStudentCreatePayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Creates a student record directly in PostgreSQL and optional active enrollment."""
+    campus_id = str(payload.campus_id) if payload.campus_id else None
+    if not campus_id:
+        row_c = (await db.execute(text("SELECT id::text FROM campuses WHERE is_active = TRUE ORDER BY code LIMIT 1"))).first()
+        if not row_c:
+            raise HTTPException(status_code=400, detail="No active campus found.")
+        campus_id = str(row_c[0])
+    assert_campus_access(current_user, campus_id)
+
+    admission_no = f"STU-{date.today().year}-{secrets.token_hex(3).upper()}"
+    qr_badge = f"QR-{secrets.token_hex(6).upper()}"
+    inserted = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO students (
+                    admission_no, full_name_en, full_name_ar, date_of_birth, gender,
+                    national_id, blood_group, qr_badge_token, status
+                )
+                VALUES (
+                    :adm, :fen, :far, :dob, :gender, :nid, :bg, :qr, 'ACTIVE'
+                )
+                RETURNING id::text AS id, admission_no, full_name_en, full_name_ar,
+                          date_of_birth, gender, status, created_at
+                """
+            ),
+            {
+                "adm": admission_no,
+                "fen": payload.full_name_en.strip(),
+                "far": payload.full_name_ar.strip(),
+                "dob": payload.date_of_birth,
+                "gender": payload.gender,
+                "nid": payload.national_id.strip() if payload.national_id else None,
+                "bg": payload.blood_group.strip() if payload.blood_group else None,
+                "qr": qr_badge,
+            },
+        )
+    ).mappings().one()
+
+    if payload.program_grade_id and payload.section_id:
+        yr = (await db.execute(text("SELECT id::text FROM academic_years WHERE is_current = TRUE LIMIT 1"))).scalar_one_or_none()
+        if yr:
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO student_enrollments (
+                        student_id, campus_id, academic_year_id, program_grade_id, section_id, enrollment_status
+                    )
+                    VALUES (
+                        CAST(:sid AS uuid), CAST(:cid AS uuid), CAST(:yid AS uuid),
+                        CAST(:pgid AS uuid), CAST(:secid AS uuid), 'ACTIVE'
+                    )
+                    """
+                ),
+                {
+                    "sid": inserted["id"],
+                    "cid": campus_id,
+                    "yid": yr,
+                    "pgid": str(payload.program_grade_id),
+                    "secid": str(payload.section_id),
+                },
+            )
+    await db.commit()
+    res = dict(inserted)
+    if hasattr(res.get("date_of_birth"), "isoformat"):
+        res["date_of_birth"] = res["date_of_birth"].isoformat()
+    if hasattr(res.get("created_at"), "isoformat"):
+        res["created_at"] = res["created_at"].isoformat()
+    return res
+
+
+@sis_router.delete("/api/v1/sis/students/{student_id}")
+async def archive_or_delete_student(
+    student_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    await _load_student_and_enforce_campus(db, student_id=student_id, current_user=current_user)
+    await db.execute(
+        text("UPDATE students SET status = 'WITHDRAWN', updated_at = NOW() WHERE id = CAST(:sid AS uuid)"),
+        {"sid": str(student_id)},
+    )
+    await db.commit()
+    return {"status": "withdrawn", "student_id": str(student_id)}
+
+
+@sis_router.get("/api/v1/portal/me/overview")
+async def get_portal_overview(
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Role-scoped live overview for Family/Student/Teacher Portal (zero mock data)."""
+    roles = set(current_user.roles or [])
+    is_parent = "PARENT" in roles
+    is_student = "STUDENT" in roles
+    is_staff = bool(roles - {"PARENT", "STUDENT"})
+
+    student_rows: list[dict[str, Any]] = []
+    if is_parent:
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT DISTINCT s.id::text AS id, s.admission_no, se.campus_id::text AS campus_id,
+                           s.full_name_en, s.full_name_ar,
+                           s.date_of_birth, s.gender, s.status, s.photo_url,
+                           c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                           pg.name_en AS grade_en, pg.name_ar AS grade_ar,
+                           sec.name_en AS section_name, sec.id::text AS section_id
+                    FROM students s
+                    JOIN student_guardians sg ON sg.student_id = s.id
+                    JOIN guardians g ON g.id = sg.guardian_id
+                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status = 'ACTIVE'
+                    LEFT JOIN campuses c ON c.id = se.campus_id
+                    LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
+                    LEFT JOIN sections sec ON sec.id = se.section_id
+                    WHERE g.user_id = CAST(:uid AS uuid)
+                    ORDER BY s.admission_no
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().all()
+        student_rows = [dict(r) for r in rows]
+    elif is_student:
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT s.id::text AS id, s.admission_no, se.campus_id::text AS campus_id,
+                           s.full_name_en, s.full_name_ar,
+                           s.date_of_birth, s.gender, s.status, s.photo_url,
+                           c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                           pg.name_en AS grade_en, pg.name_ar AS grade_ar,
+                           sec.name_en AS section_name, sec.id::text AS section_id
+                    FROM students s
+                    LEFT JOIN student_enrollments se ON se.student_id = s.id AND se.enrollment_status = 'ACTIVE'
+                    LEFT JOIN campuses c ON c.id = se.campus_id
+                    LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
+                    LEFT JOIN sections sec ON sec.id = se.section_id
+                    WHERE s.user_id = CAST(:uid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().all()
+        student_rows = [dict(r) for r in rows]
+
+    cur_term = (
+        await db.execute(
+            text("SELECT id::text AS id, name_en, name_ar FROM academic_terms ORDER BY start_date DESC LIMIT 1")
+        )
+    ).mappings().first()
+
+    children: list[dict[str, Any]] = []
+    for st in student_rows:
+        sid = st["id"]
+        att_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT attendance_date::text AS date, status, COALESCE(check_in_method, '') AS note
+                    FROM student_attendance
+                    WHERE student_id = CAST(:sid AS uuid)
+                    ORDER BY attendance_date DESC
+                    LIMIT 15
+                    """
+                ),
+                {"sid": sid},
+            )
+        ).mappings().all()
+        present_cnt = sum(1 for a in att_rows if a["status"] in {"PRESENT", "LATE"})
+        att_rate = round((present_cnt / len(att_rows)) * 100.0, 1) if att_rows else 100.0
+
+        grade_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT e.title_en AS exam_en, e.title_ar AS exam_ar,
+                           er.marks_obtained, e.max_marks, er.grade_letter
+                    FROM exam_results er
+                    JOIN exams e ON e.id = er.exam_id
+                    WHERE er.student_id = CAST(:sid AS uuid)
+                    ORDER BY er.updated_at DESC
+                    LIMIT 15
+                    """
+                ),
+                {"sid": sid},
+            )
+        ).mappings().all()
+        pct_vals = [
+            (float(g["marks_obtained"]) / float(g["max_marks"])) * 100.0
+            for g in grade_rows
+            if g.get("marks_obtained") is not None and g.get("max_marks") and float(g["max_marks"]) > 0
+        ]
+        gpa_pct = round(sum(pct_vals) / len(pct_vals), 1) if pct_vals else None
+
+        inv_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, invoice_no, status,
+                           net_amount::float AS total_amount,
+                           paid_amount::float AS paid_amount,
+                           currency_code, due_date::text AS due_date
+                    FROM student_invoices
+                    WHERE student_id = CAST(:sid AS uuid)
+                    ORDER BY created_at DESC
+                    LIMIT 20
+                    """
+                ),
+                {"sid": sid},
+            )
+        ).mappings().all()
+
+        wallet = (
+            await db.execute(
+                text(
+                    """
+                    SELECT balance_amount::float AS balance, daily_spend_cap::float AS daily_spend_limit, is_frozen
+                    FROM student_wallets
+                    WHERE student_id = CAST(:sid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"sid": sid},
+            )
+        ).mappings().first()
+
+        health = (
+            await db.execute(
+                text(
+                    """
+                    SELECT blood_group AS blood_type, allergies_json AS allergies, chronic_conditions_en AS chronic_conditions
+                    FROM student_health_profiles
+                    WHERE student_id = CAST(:sid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"sid": sid},
+            )
+        ).mappings().first()
+
+        timetable_rows: list[dict[str, Any]] = []
+        if st.get("section_id"):
+            t_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT ts.day_of_week, ts.start_time::text AS start_time,
+                               ts.end_time::text AS end_time, ts.room_code AS room_name,
+                               sc.name_en AS subject_en, sc.name_ar AS subject_ar
+                        FROM timetable_slots ts
+                        LEFT JOIN subjects_courses sc ON sc.id = ts.subject_id
+                        WHERE ts.section_id = CAST(:sec_id AS uuid)
+                        ORDER BY ts.day_of_week, ts.start_time
+                        """
+                    ),
+                    {"sec_id": st["section_id"]},
+                )
+            ).mappings().all()
+            timetable_rows = [
+                {**dict(r), "period_number": idx + 1} for idx, r in enumerate(t_rows)
+            ]
+
+        children.append(
+            {
+                "id": sid,
+                "admission_no": st["admission_no"],
+                "campus_id": st["campus_id"],
+                "name_en": st["full_name_en"],
+                "name_ar": st["full_name_ar"],
+                "grade_en": st.get("grade_en") or "",
+                "grade_ar": st.get("grade_ar") or "",
+                "section_name": st.get("section_name") or "",
+                "campus_name_en": st.get("campus_name_en") or "",
+                "campus_name_ar": st.get("campus_name_ar") or "",
+                "current_term_id": cur_term["id"] if cur_term else None,
+                "attendance_rate": att_rate,
+                "gpa_pct": gpa_pct,
+                "recent_attendance": [dict(a) for a in att_rows],
+                "grades": [
+                    {
+                        "exam_en": g["exam_en"],
+                        "exam_ar": g["exam_ar"],
+                        "marks_obtained": float(g["marks_obtained"]) if g["marks_obtained"] is not None else None,
+                        "max_marks": float(g["max_marks"]) if g["max_marks"] is not None else None,
+                        "grade_letter": g["grade_letter"],
+                    }
+                    for g in grade_rows
+                ],
+                "invoices": [dict(i) for i in inv_rows],
+                "wallet": dict(wallet) if wallet else None,
+                "health": dict(health) if health else None,
+                "timetable": timetable_rows,
+            }
+        )
+
+    teacher_profile = None
+    if is_staff:
+        staff = (
+            await db.execute(
+                text(
+                    """
+                    SELECT sp.id::text AS id, sp.employee_code AS employee_no,
+                           u.full_name_en, u.full_name_ar,
+                           sp.designation_en AS job_title_en, sp.designation_ar AS job_title_ar,
+                           sp.contract_type AS department_en, sp.contract_type AS department_ar,
+                           sp.basic_salary::float AS basic_salary
+                    FROM staff_profiles sp
+                    JOIN users u ON u.id = sp.user_id
+                    WHERE sp.user_id = CAST(:uid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().first()
+        if staff:
+            slips = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT pi.id::text AS id, pr.period_month AS month_year, pr.status AS run_status,
+                               (pi.basic_salary + pi.allowances_total + pi.overtime_amount)::float AS gross_salary,
+                               pi.deductions_total::float AS deductions,
+                               pi.net_salary::float AS net_salary
+                        FROM payroll_items pi
+                        JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
+                        WHERE pi.staff_id = CAST(:stid AS uuid)
+                        ORDER BY pr.period_month DESC
+                        LIMIT 12
+                        """
+                    ),
+                    {"stid": staff["id"]},
+                )
+            ).mappings().all()
+            payout = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT payout_method AS payout_type, bank_name, account_holder_name,
+                               masked_destination AS iban_or_account, wallet_provider, currency_code
+                        FROM staff_payout_methods
+                        WHERE staff_id = CAST(:stid AS uuid)
+                        ORDER BY updated_at DESC
+                        LIMIT 1
+                        """
+                    ),
+                    {"stid": staff["id"]},
+                )
+            ).mappings().first()
+            teacher_profile = {
+                **dict(staff),
+                "currency_code": tenant.currency_code,
+                "payslips": [dict(s) for s in slips],
+                "payout_method": dict(payout) if payout else None,
+            }
+
+    gateways = (
+        await db.execute(
+            text(
+                """
+                SELECT provider, adapter_type, display_name_en, display_name_ar,
+                       is_sandbox, supported_currencies
+                FROM tenant_payment_gateways
+                WHERE is_enabled = TRUE
+                ORDER BY provider
+                """
+            )
+        )
+    ).mappings().all()
+
+    courses = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, code, title_en, title_ar, description_en, description_ar,
+                       CASE WHEN is_published THEN 'PUBLISHED' ELSE 'DRAFT' END AS status
+                FROM lms_courses
+                WHERE is_published = TRUE
+                ORDER BY created_at DESC
+                LIMIT 20
+                """
+            )
+        )
+    ).mappings().all()
+    live_sessions = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, title_en, title_ar, provider, meeting_url,
+                       scheduled_start::text AS scheduled_start, status
+                FROM lms_live_sessions
+                ORDER BY scheduled_start DESC
+                LIMIT 10
+                """
+            )
+        )
+    ).mappings().all()
+
+    return {
+        "tenant_slug": tenant.slug,
+        "currency_code": tenant.currency_code,
+        "user": {
+            "user_id": current_user.user_id,
+            "email": current_user.email,
+            "full_name_en": current_user.full_name_en,
+            "full_name_ar": current_user.full_name_ar,
+            "roles": current_user.roles,
+        },
+        "children": children,
+        "teacher_profile": teacher_profile,
+        "payment_gateways": [dict(g) for g in gateways],
+        "courses": [dict(c) for c in courses],
+        "live_sessions": [dict(s) for s in live_sessions],
+    }
 
 

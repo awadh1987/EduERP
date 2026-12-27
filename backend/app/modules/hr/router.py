@@ -1306,3 +1306,63 @@ async def render_staff_id_badge_pdf(
     )
     return HTMLResponse(content=rendered)
 
+
+@hr_router.get("/leaves")
+async def list_staff_leaves(
+    _user: AuthenticatedUser = Depends(require_permission("hr.staff.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT l.id::text AS id, l.staff_id::text AS staff_id,
+                       sp.employee_code, u.full_name_en, u.full_name_ar,
+                       l.leave_type, l.start_date::text AS start_date,
+                       l.end_date::text AS end_date, l.reason, l.status, l.created_at
+                FROM staff_leaves l
+                JOIN staff_profiles sp ON sp.id = l.staff_id
+                LEFT JOIN users u ON u.id = sp.user_id
+                ORDER BY l.created_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("created_at"), "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        out.append(item)
+    return out
+
+
+@hr_router.get("/payroll/runs")
+async def list_payroll_runs(
+    _user: AuthenticatedUser = Depends(require_permission("hr.payroll.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, campus_id::text AS campus_id, period_month, status,
+                       total_gross::float AS total_gross,
+                       total_deductions::float AS total_deductions,
+                       total_net::float AS total_net, created_at
+                FROM payroll_runs
+                ORDER BY period_month DESC, created_at DESC
+                LIMIT 50
+                """
+            )
+        )
+    ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("created_at"), "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        out.append(item)
+    return out
+

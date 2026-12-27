@@ -156,19 +156,26 @@ async def list_library_collections(
     _user: AuthenticatedUser = Depends(require_permission("operations.library.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if scope_type:
+        conds.append("scope_type = :scope")
+        params["scope"] = scope_type
+    if grade_code:
+        conds.append("grade_code = :gc")
+        params["gc"] = grade_code
     rows = (
         await db.execute(
             text(
-                """
+                f"""
                 SELECT id::text AS id, code, scope_type, campus_id::text AS campus_id,
                        grade_code, name_ar, name_en, is_active
                 FROM library_collections
-                WHERE (:scope IS NULL OR scope_type = :scope)
-                  AND (:gc IS NULL OR grade_code = :gc)
+                WHERE {' AND '.join(conds)}
                 ORDER BY created_at DESC
                 """
             ),
-            {"scope": scope_type, "gc": grade_code},
+            params,
         )
     ).mappings().all()
     return [dict(r) for r in rows]
@@ -332,3 +339,70 @@ async def post_overdue_fine_to_ar_and_gl(
     ).mappings().one()
     await db.commit()
     return {**dict(row), "gl_journal": gl_payload}
+
+
+@library_router.get("/items")
+async def list_library_items(
+    collection_id: str | None = None,
+    _user: AuthenticatedUser = Depends(require_permission("library.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if collection_id:
+        conds.append("i.collection_id = CAST(:cid AS uuid)")
+        params["cid"] = collection_id
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT i.id::text AS id, i.collection_id::text AS collection_id,
+                       c.code AS collection_code, c.name_en AS collection_en, c.name_ar AS collection_ar,
+                       i.ddc_code, i.isbn, i.title_en, i.title_ar, i.author_name,
+                       i.media_type, i.digital_asset_url, i.created_at
+                FROM library_items i
+                LEFT JOIN library_collections c ON c.id = i.collection_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY i.created_at DESC
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("created_at"), "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        out.append(item)
+    return out
+
+
+@library_router.get("/fines")
+async def list_library_fines(
+    _user: AuthenticatedUser = Depends(require_permission("library.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT f.id::text AS id, f.loan_id::text AS loan_id, f.student_id::text AS student_id,
+                       s.full_name_en, s.full_name_ar, f.amount::float AS amount,
+                       f.currency_code, f.status, f.created_at
+                FROM library_fines f
+                LEFT JOIN students s ON s.id = f.student_id
+                ORDER BY f.created_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("created_at"), "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        out.append(item)
+    return out

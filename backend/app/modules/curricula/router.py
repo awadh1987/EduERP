@@ -291,7 +291,7 @@ async def list_curriculum_frameworks(
             )
         )
     ).mappings().all()
-    return {"frameworks": [dict(r) for r in rows], "actor_role": user.role}
+    return {"frameworks": [dict(r) for r in rows], "actor_role": (user.roles[0] if user.roles else "SCHOOL_ADMIN")}
 
 
 @curricula_router.post("/frameworks", status_code=status.HTTP_201_CREATED)
@@ -300,7 +300,7 @@ async def create_curriculum_framework(
     user: AuthenticatedUser = Depends(require_permission("academics:curricula:write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    perms = resolve_curriculum_panel_permissions(user.role)
+    perms = resolve_curriculum_panel_permissions(user.roles[0] if user.roles else "SCHOOL_ADMIN")
     if perms["read_only"] or not perms["can_approve_units"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -344,7 +344,7 @@ async def create_curriculum(
     user: AuthenticatedUser = Depends(require_permission("academics:curricula:write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    perms = resolve_curriculum_panel_permissions(user.role)
+    perms = resolve_curriculum_panel_permissions(user.roles[0] if user.roles else "SCHOOL_ADMIN")
     if perms["read_only"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Read-only role cannot create curricula.")
 
@@ -401,7 +401,7 @@ async def add_curriculum_unit(
     user: AuthenticatedUser = Depends(require_permission("academics:curricula:write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    perms = resolve_curriculum_panel_permissions(user.role)
+    perms = resolve_curriculum_panel_permissions(user.roles[0] if user.roles else "SCHOOL_ADMIN")
     if perms["read_only"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Read-only role cannot add units.")
     if payload.planned_week_end < payload.planned_week_start:
@@ -500,7 +500,7 @@ async def add_learning_outcome(
     user: AuthenticatedUser = Depends(require_permission("academics:curricula:write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    perms = resolve_curriculum_panel_permissions(user.role)
+    perms = resolve_curriculum_panel_permissions(user.roles[0] if user.roles else "SCHOOL_ADMIN")
     if not perms["can_tag_outcomes"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Role cannot tag learning outcomes.")
     outcome_id = str(uuid.uuid4())
@@ -539,7 +539,7 @@ async def record_pacing_guide_entry(
     user: AuthenticatedUser = Depends(require_permission("academics:curricula:write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    perms = resolve_curriculum_panel_permissions(user.role)
+    perms = resolve_curriculum_panel_permissions(user.roles[0] if user.roles else "SCHOOL_ADMIN")
     if not perms["can_edit_pacing"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Role cannot update pacing guides.")
     pacing_id = str(uuid.uuid4())
@@ -582,7 +582,7 @@ async def get_role_curriculum_panel(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Returns RBAC-enforced Curriculum Control Panel payload for Ministry, Principal/HoD, Teacher, or Parent/Student."""
-    perms = resolve_curriculum_panel_permissions(user.role)
+    perms = resolve_curriculum_panel_permissions(user.roles[0] if user.roles else "SCHOOL_ADMIN")
     requested = panel_role.strip().upper().replace("-", "_")
     allowed_map = {
         "MINISTRY": "MINISTRY_AUDITOR",
@@ -644,3 +644,58 @@ async def get_role_curriculum_panel(
     if target_panel in {"MINISTRY_AUDITOR", "PRINCIPAL_HOD"}:
         response["compliance_heatmap"] = compute_ministry_compliance_heatmap(items)
     return response
+
+
+@curricula_router.get("")
+async def list_curricula(
+    _user: AuthenticatedUser = Depends(require_permission("curricula.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, code, grade_code, sector_scope,
+                       title_en, title_ar, approval_status, created_at
+                FROM curricula
+                ORDER BY created_at DESC
+                LIMIT 200
+                """
+            )
+        )
+    ).mappings().all()
+    return [{**dict(r), "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"])} for r in rows]
+
+
+@curricula_router.get("/units")
+async def list_curriculum_units(
+    curriculum_id: str | None = None,
+    _user: AuthenticatedUser = Depends(require_permission("curricula.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if curriculum_id:
+        conds.append("u.curriculum_id = CAST(:cid AS uuid)")
+        params["cid"] = curriculum_id
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT u.id::text AS id, u.curriculum_id::text AS curriculum_id,
+                       c.code AS curriculum_code, c.grade_code,
+                       u.unit_no, u.title_en, u.title_ar,
+                       u.planned_week_start, u.planned_week_end,
+                       u.actual_completion_pct::float AS actual_completion_pct,
+                       u.lesson_plan_status
+                FROM curriculum_units u
+                JOIN curricula c ON c.id = u.curriculum_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY c.code, u.unit_no
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]

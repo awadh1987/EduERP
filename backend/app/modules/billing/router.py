@@ -1084,6 +1084,83 @@ async def assign_or_update_tenant_subscription(
 
 
 @super_admin_billing_router.get(
+    "/subscriptions",
+    dependencies=[Depends(require_platform_super_admin)],
+)
+async def list_all_tenant_subscriptions() -> list[dict[str, Any]]:
+    """Lists all tenants with their active subscription, SaaS plan, and latest usage snapshot."""
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT t.id::text AS tenant_id, t.slug AS tenant_slug,
+                           t.name_en AS tenant_name_en, t.name_ar AS tenant_name_ar,
+                           t.institution_sector, t.status AS tenant_status,
+                           COALESCE(ts.plan_code, p.code, 'STARTER') AS plan_code,
+                           COALESCE(ts.status, 'TRIALING') AS status,
+                           COALESCE(p.base_price, 0) AS base_price,
+                           COALESCE(p.billing_cycle, 'MONTHLY') AS billing_cycle,
+                           COALESCE(p.currency_code, 'USD') AS currency_code,
+                           COALESCE(ts.auto_renew, TRUE) AS auto_renew,
+                           ts.current_period_end,
+                           ts.grace_ends_at,
+                           COALESCE(u.active_students_count, 0) AS active_students,
+                           COALESCE(u.active_teachers_count, 0) AS active_teachers,
+                           COALESCE(u.storage_used_mb, 0) AS storage_used_mb,
+                           COALESCE(u.ai_tokens_used, 0) AS ai_tokens_used
+                    FROM tenants t
+                    LEFT JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
+                    LEFT JOIN saas_plans p ON p.id = ts.plan_id OR (ts.plan_id IS NULL AND p.code = ts.plan_code)
+                    LEFT JOIN LATERAL (
+                        SELECT active_students_count, active_teachers_count, storage_used_mb, ai_tokens_used
+                        FROM saas_usage_snapshots s
+                        WHERE s.tenant_id = t.id
+                        ORDER BY s.snapshot_date DESC
+                        LIMIT 1
+                    ) u ON TRUE
+                    ORDER BY t.created_at DESC
+                    """
+                )
+            )
+        ).mappings().all()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = _serialize_row(r)
+        base_price = float(item.get("base_price") or 0)
+        cycle = str(item.get("billing_cycle") or "MONTHLY").upper()
+        mrr = round(base_price / 12.0, 2) if cycle == "ANNUAL" else (round(base_price / 4.0, 2) if cycle == "TERM" else base_price)
+        item["mrr_usd"] = mrr
+        out.append(item)
+    return out
+
+
+@super_admin_billing_router.get(
+    "/analytics",
+    dependencies=[Depends(require_platform_super_admin)],
+)
+async def get_saas_billing_analytics() -> dict[str, Any]:
+    """Computes live platform MRR, ARR, active seats, and billing health from Control Plane tables."""
+    subs = await list_all_tenant_subscriptions()
+    mrr_usd = sum(
+        float(s.get("mrr_usd") or 0)
+        for s in subs
+        if s.get("status") in {"ACTIVE", "TRIALING", "PAST_DUE"}
+    )
+    return {
+        "mrr_usd": round(mrr_usd, 2),
+        "arr_usd": round(mrr_usd * 12.0, 2),
+        "total_tenants": len(subs),
+        "active_count": sum(1 for s in subs if s.get("status") == "ACTIVE"),
+        "trialing_count": sum(1 for s in subs if s.get("status") == "TRIALING"),
+        "past_due_count": sum(1 for s in subs if s.get("status") in {"PAST_DUE", "READ_ONLY_GRACE"}),
+        "total_students": sum(int(s.get("active_students") or 0) for s in subs),
+        "total_teachers": sum(int(s.get("active_teachers") or 0) for s in subs),
+        "total_storage_mb": round(sum(float(s.get("storage_used_mb") or 0) for s in subs), 2),
+    }
+
+
+@super_admin_billing_router.get(
     "/invoices",
     dependencies=[Depends(require_platform_super_admin)],
 )

@@ -2510,3 +2510,135 @@ async def get_shareholders_and_custodian_equity(
             for c in custodians
         ],
     }
+
+
+@finance_router.get("/receipts")
+async def list_all_receipts(
+    verification_status: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    _user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {"lim": limit}
+    if verification_status:
+        conds.append("r.verification_status = :vs")
+        params["vs"] = verification_status.strip().upper()
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT r.id::text AS id, r.receipt_no, r.invoice_id::text AS invoice_id,
+                       r.student_id::text AS student_id,
+                       COALESCE(s.full_name_en, '') AS student_name_en,
+                       COALESCE(s.full_name_ar, '') AS student_name_ar,
+                       r.amount::float AS amount, r.currency_code, r.payment_method,
+                       COALESCE(r.external_reference, '') AS external_reference,
+                       r.proof_attachment_url, r.verification_status, r.paid_at
+                FROM payment_receipts r
+                LEFT JOIN students s ON s.id = r.student_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY r.paid_at DESC
+                LIMIT :lim
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("paid_at"), "isoformat"):
+            item["paid_at"] = item["paid_at"].isoformat()
+        out.append(item)
+    return out
+
+
+@finance_router.get("/journals")
+async def list_recent_journals(
+    limit: int = Query(default=50, ge=1, le=200),
+    _user: AuthenticatedUser = Depends(require_permission("finance.gl.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, entry_no, entry_date::text AS entry_date,
+                       reference_type, description, status, created_at
+                FROM journal_entries
+                ORDER BY created_at DESC
+                LIMIT :lim
+                """
+            ),
+            {"lim": limit},
+        )
+    ).mappings().all()
+    out = []
+    for r in rows:
+        item = dict(r)
+        if hasattr(item.get("created_at"), "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        out.append(item)
+    return out
+
+
+class BudgetLineCreatePayload(BaseModel):
+    campus_id: UUID | None = None
+    gl_code: str = Field(..., min_length=2, max_length=20)
+    category: str = Field(default="OPERATING", max_length=50)
+    cost_class: Literal["OPEX", "CAPEX"] = "OPEX"
+    period_half: Literal["H1", "H2", "ANNUAL"] = "H1"
+    currency_code: str = Field(default="USD", min_length=3, max_length=3)
+    planned_amount: float = Field(..., gt=0)
+    line_description_en: str = Field(..., min_length=2, max_length=255)
+    line_description_ar: str = Field(..., min_length=2, max_length=255)
+
+
+@finance_router.post("/budgets", status_code=status.HTTP_201_CREATED)
+async def create_budget_line(
+    payload: BudgetLineCreatePayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.gl.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    yr = (await db.execute(text("SELECT id::text FROM academic_years WHERE is_current = TRUE LIMIT 1"))).scalar_one_or_none()
+    if not yr:
+        yr = (await db.execute(text("SELECT id::text FROM academic_years LIMIT 1"))).scalar_one_or_none()
+    cid = str(payload.campus_id) if payload.campus_id else (await db.execute(text("SELECT id::text FROM campuses LIMIT 1"))).scalar_one_or_none()
+    gl = (await db.execute(text("SELECT id::text FROM gl_accounts WHERE code = :c LIMIT 1"), {"c": payload.gl_code.strip()})).scalar_one_or_none()
+    if not gl:
+        gl = (await db.execute(text("SELECT id::text FROM gl_accounts LIMIT 1"))).scalar_one_or_none()
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO budget_lines (
+                    academic_year_id, campus_id, gl_account_id, gl_code, category,
+                    cost_class, period_half, currency_code, fx_rate_used,
+                    planned_amount, base_currency_amount, line_description_en, line_description_ar
+                )
+                VALUES (
+                    CAST(:yid AS uuid), CAST(:cid AS uuid), CAST(:glid AS uuid), :gl_code, :cat,
+                    :cc, :ph, :cur, 1.0, :amt, :amt, :den, :dar
+                )
+                RETURNING id::text AS id, gl_code, cost_class, period_half, currency_code,
+                          planned_amount::float AS planned_amount, line_description_en, line_description_ar
+                """
+            ),
+            {
+                "yid": yr,
+                "cid": cid,
+                "glid": gl,
+                "gl_code": payload.gl_code.strip(),
+                "cat": payload.category.strip(),
+                "cc": payload.cost_class,
+                "ph": payload.period_half,
+                "cur": payload.currency_code.upper(),
+                "amt": payload.planned_amount,
+                "den": payload.line_description_en.strip(),
+                "dar": payload.line_description_ar.strip(),
+            },
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)

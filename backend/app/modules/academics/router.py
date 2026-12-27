@@ -719,15 +719,20 @@ async def create_timetable_slot(
 
 @academics_router.get("/timetable")
 async def get_timetable(
-    academic_year_id: UUID = Query(...),
+    academic_year_id: UUID | None = Query(default=None),
     section_id: UUID | None = Query(default=None),
     teacher_id: UUID | None = Query(default=None),
     campus_id: UUID | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(require_permission("academics.timetable.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
+    eff_year_id = str(academic_year_id) if academic_year_id else (
+        await db.execute(text("SELECT id::text FROM academic_years ORDER BY is_current DESC, start_date DESC LIMIT 1"))
+    ).scalar_one_or_none()
+    if not eff_year_id:
+        return []
     where = ["ts.academic_year_id = CAST(:yid AS uuid)"]
-    params: dict[str, Any] = {"yid": str(academic_year_id)}
+    params: dict[str, Any] = {"yid": eff_year_id}
 
     if campus_id:
         assert_campus_access(current_user, str(campus_id))
@@ -1230,3 +1235,84 @@ async def export_bilingual_report_card_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
+
+
+@academics_router.get("/exams")
+async def list_exams(
+    term_id: UUID | None = None,
+    program_grade_id: UUID | None = None,
+    _user: AuthenticatedUser = Depends(require_permission("academics.exams.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if term_id:
+        conds.append("e.academic_term_id = CAST(:tid AS uuid)")
+        params["tid"] = str(term_id)
+    if program_grade_id:
+        conds.append("e.program_grade_id = CAST(:pgid AS uuid)")
+        params["pgid"] = str(program_grade_id)
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT e.id::text AS id, e.academic_term_id::text AS academic_term_id,
+                       e.program_grade_id::text AS program_grade_id, e.subject_id::text AS subject_id,
+                       e.title_en, e.title_ar, e.max_marks::float AS max_marks,
+                       e.weight_percent::float AS weight_percent, e.exam_date::text AS exam_date,
+                       pg.name_en AS grade_en, pg.name_ar AS grade_ar,
+                       sc.name_en AS subject_en, sc.name_ar AS subject_ar
+                FROM exams e
+                LEFT JOIN programs_or_grades pg ON pg.id = e.program_grade_id
+                LEFT JOIN subjects_courses sc ON sc.id = e.subject_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY e.exam_date DESC NULLS LAST, e.title_en
+                LIMIT 200
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@academics_router.get("/exams/{exam_id}/marks")
+async def list_exam_marks(
+    exam_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("academics.exams.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT er.id::text AS id, er.student_id::text AS student_id,
+                       s.admission_no, s.full_name_en, s.full_name_ar,
+                       er.marks_obtained::float AS marks_obtained, er.grade_letter,
+                       er.is_approved, er.remarks
+                FROM exam_results er
+                JOIN students s ON s.id = er.student_id
+                WHERE er.exam_id = CAST(:eid AS uuid)
+                ORDER BY s.admission_no
+                """
+            ),
+            {"eid": str(exam_id)},
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@academics_router.delete("/timetable/slots/{slot_id}")
+async def delete_timetable_slot(
+    slot_id: UUID,
+    _user: AuthenticatedUser = Depends(require_permission("academics.timetable.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, str]:
+    res = await db.execute(
+        text("DELETE FROM timetable_slots WHERE id = CAST(:sid AS uuid) RETURNING id::text"),
+        {"sid": str(slot_id)},
+    )
+    if not res.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Timetable slot not found.")
+    await db.commit()
+    return {"status": "deleted", "slot_id": str(slot_id)}

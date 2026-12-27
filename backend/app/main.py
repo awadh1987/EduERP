@@ -25,6 +25,7 @@ from app.modules.admin_cms.external_db_and_domains_router import external_db_rou
 from app.modules.admin_cms.landing_motion_router import landing_motion_router
 from app.modules.admin_cms.super_admin_and_cms_router import (
     cms_router,
+    super_admin_ops_router,
     super_admin_router,
 )
 from app.modules.ai.router import ai_router
@@ -34,6 +35,7 @@ from app.modules.auth.router import auth_router
 from app.modules.backups.backup_router import (
     school_backup_router,
     super_admin_backup_router,
+    super_admin_backup_v1_router,
 )
 from app.modules.billing.router import (
     super_admin_billing_router,
@@ -171,6 +173,7 @@ app.include_router(platform_branding_router)
 app.include_router(branding_router)
 app.include_router(comms_router)
 app.include_router(super_admin_router)
+app.include_router(super_admin_ops_router)
 app.include_router(super_admin_billing_router)
 app.include_router(super_admin_payment_gateways_router)
 app.include_router(tenant_billing_router)
@@ -183,6 +186,7 @@ app.include_router(cms_router)
 app.include_router(landing_motion_router)
 app.include_router(school_backup_router)
 app.include_router(super_admin_backup_router)
+app.include_router(super_admin_backup_v1_router)
 app.include_router(auth_router)
 app.include_router(sis_router)
 app.include_router(academics_router)

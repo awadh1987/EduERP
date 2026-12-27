@@ -11,19 +11,29 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import (
+    ACCESS_COOKIE_NAME,
+    AuthenticatedUser,
+    decode_jwt_token,
+    is_token_revoked,
+    require_permission,
+    verify_cookie_csrf,
+)
 from app.core.state_machines import validate_tenant_transition
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
+    decrypt_secret,
     encrypt_secret,
     get_tenant_db,
+    get_tenant_sessionmaker,
     invalidate_tenant_cache,
+    redis_client,
     resolve_tenant,
     settings,
     verify_external_db_connection,
@@ -38,26 +48,76 @@ ALLOWED_MEDIA_EXTENSIONS: frozenset[str] = frozenset(
 
 
 async def require_platform_super_admin(
+    request: Request,
     x_platform_admin_key: str | None = Header(default=None, alias="X-Platform-Admin-Key"),
 ) -> str:
-    """Validates Platform Super Admin API Key using constant-time comparison."""
+    """Validates Platform Super Admin via X-Platform-Admin-Key OR PLATFORM_SUPER_ADMIN JWT (Bearer/cookie)."""
     expected = (settings.PLATFORM_ADMIN_API_KEY or "").strip()
+    if x_platform_admin_key and expected and not expected.upper().startswith("CHANGE_ME"):
+        if hmac.compare_digest(x_platform_admin_key, expected):
+            return "platform_super_admin"
+
+    # Accept authenticated PLATFORM_SUPER_ADMIN JWT (Authorization Bearer or HttpOnly cookie)
+    raw_token: str | None = None
+    used_cookie = False
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        raw_token = auth_hdr[7:].strip()
+    else:
+        cookie_tok = request.cookies.get(ACCESS_COOKIE_NAME)
+        if cookie_tok:
+            raw_token = cookie_tok
+            used_cookie = True
+
+    if raw_token:
+        claims = decode_jwt_token(raw_token, expected_type="access")
+        roles = claims.get("roles") or []
+        is_plat = (
+            claims.get("scope") == "platform"
+            or claims.get("is_platform_admin") is True
+            or claims.get("tenant_id") == "platform"
+        )
+        if is_plat and "PLATFORM_SUPER_ADMIN" in roles:
+            if used_cookie and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+                verify_cookie_csrf(request)
+            jti = str(claims.get("jti") or "")
+            if jti and await is_token_revoked("platform", jti):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Platform admin session has been revoked.",
+                )
+            user_id = str(claims.get("sub") or "")
+            async with ControlSessionLocal() as ctrl_db:
+                row = (
+                    await ctrl_db.execute(
+                        text(
+                            "SELECT id::text AS id, email, is_active FROM platform_users WHERE id = CAST(:uid AS uuid) LIMIT 1"
+                        ),
+                        {"uid": user_id},
+                    )
+                ).mappings().first()
+            if row and row["is_active"]:
+                return f"platform_admin:{row['email']}"
+
     if not expected or expected.upper().startswith("CHANGE_ME"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Platform Super Admin API key is not configured.",
         )
-    if not x_platform_admin_key or not hmac.compare_digest(x_platform_admin_key, expected):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing X-Platform-Admin-Key header.",
-        )
-    return "platform_super_admin"
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Platform Super Admin authentication required.",
+    )
 
 
 super_admin_router = APIRouter(
     prefix="/control/v1",
     tags=["Platform Super Admin Control Plane"],
+)
+
+super_admin_ops_router = APIRouter(
+    prefix="/api/v1/super-admin",
+    tags=["Platform Super Admin Operations"],
 )
 
 cms_router = APIRouter(
@@ -550,3 +610,360 @@ async def upload_media_asset(
         )
     ).mappings().one()
     return dict(row)
+
+
+@cms_router.delete("/media/{asset_id}")
+async def delete_media_asset(
+    asset_id: uuid.UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+    _user: AuthenticatedUser = Depends(require_permission("admin.cms.write")),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                DELETE FROM media_assets
+                WHERE id = CAST(:aid AS uuid)
+                RETURNING id::text AS id, public_url
+                """
+            ),
+            {"aid": str(asset_id)},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Media asset not found.")
+
+    # Safely unlink confined file within tenant media root
+    pub_url = str(row["public_url"] or "")
+    prefix = f"{MEDIA_BASE_URL}/{tenant.slug}/"
+    if pub_url.startswith(prefix):
+        rel = pub_url[len(f"{MEDIA_BASE_URL}/"):]
+        media_root_resolved = MEDIA_ROOT.resolve()
+        candidate = (media_root_resolved / rel).resolve()
+        if candidate.is_relative_to(media_root_resolved / tenant.slug) and candidate.is_file():
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+    return {"status": "deleted", "id": row["id"]}
+
+
+# ------------------------------------------------------------------
+# Super Admin Operations API (/api/v1/super-admin/*)
+# ------------------------------------------------------------------
+@super_admin_ops_router.get(
+    "/tenants",
+    dependencies=[Depends(require_platform_super_admin)],
+)
+async def list_tenants_v1() -> list[dict[str, Any]]:
+    return await list_tenants()
+
+
+@super_admin_ops_router.post(
+    "/tenants",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_platform_super_admin)],
+)
+async def provision_tenant_v1(payload: TenantProvisionRequest) -> dict[str, Any]:
+    return await provision_tenant(payload)
+
+
+@super_admin_ops_router.patch(
+    "/tenants/{slug}/status",
+    dependencies=[Depends(require_platform_super_admin)],
+)
+async def update_tenant_status_v1(
+    slug: str,
+    new_status: str = Query(..., pattern="^(ACTIVE|SUSPENDED|PROVISIONING|ARCHIVED)$"),
+) -> dict[str, Any]:
+    return await update_tenant_status(slug=slug, new_status=new_status)
+
+
+@super_admin_ops_router.get("/system-health")
+async def get_platform_system_health(
+    _admin: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    import shutil
+    import time as _time
+
+    t0 = _time.perf_counter()
+    db_ok = False
+    tenant_counts: dict[str, int] = {}
+    active_subs = 0
+    try:
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(text("SELECT 1"))
+            db_ok = True
+            t_rows = (
+                await ctrl_db.execute(
+                    text("SELECT status, COUNT(*)::int AS cnt FROM tenants GROUP BY status")
+                )
+            ).mappings().all()
+            tenant_counts = {str(r["status"]): int(r["cnt"]) for r in t_rows}
+            active_subs = int(
+                (
+                    await ctrl_db.execute(
+                        text("SELECT COUNT(*)::int FROM tenant_subscriptions WHERE status IN ('ACTIVE','TRIALING')")
+                    )
+                ).scalar_one()
+                or 0
+            )
+    except Exception:
+        db_ok = False
+    db_latency_ms = round((_time.perf_counter() - t0) * 1000, 1)
+
+    t1 = _time.perf_counter()
+    redis_ok = False
+    try:
+        redis_ok = bool(await redis_client.ping())
+    except Exception:
+        redis_ok = False
+    redis_latency_ms = round((_time.perf_counter() - t1) * 1000, 1)
+
+    media_usage = shutil.disk_usage(MEDIA_ROOT if MEDIA_ROOT.exists() else Path("/"))
+    return {
+        "status": "healthy" if (db_ok and redis_ok) else "degraded",
+        "control_db": {"ok": db_ok, "latency_ms": db_latency_ms},
+        "redis": {"ok": redis_ok, "latency_ms": redis_latency_ms},
+        "tenants": {
+            "total": sum(tenant_counts.values()),
+            "by_status": tenant_counts,
+            "active_subscriptions": active_subs,
+        },
+        "storage": {
+            "total_gb": round(media_usage.total / (1024**3), 2),
+            "used_gb": round(media_usage.used / (1024**3), 2),
+            "free_gb": round(media_usage.free / (1024**3), 2),
+        },
+        "base_domain": settings.BASE_DOMAIN,
+        "edge_mode": settings.EDGE_MODE,
+    }
+
+
+@super_admin_ops_router.get("/audit-logs")
+async def list_platform_audit_logs(
+    action: str | None = Query(default=None),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _admin: str = Depends(require_platform_super_admin),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {"lim": limit, "off": offset}
+    if action:
+        conds.append("l.action = :action")
+        params["action"] = action.strip()
+    if tenant_id:
+        conds.append("l.tenant_id = CAST(:tid AS uuid)")
+        params["tid"] = str(tenant_id)
+
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    SELECT l.id::text AS id, l.actor_label, l.tenant_id::text AS tenant_id,
+                           t.slug AS tenant_slug, l.action, l.resource_type, l.resource_id,
+                           l.old_values, l.new_values, l.created_at
+                    FROM platform_audit_logs l
+                    LEFT JOIN tenants t ON t.id = l.tenant_id
+                    WHERE {' AND '.join(conds)}
+                    ORDER BY l.created_at DESC
+                    LIMIT :lim OFFSET :off
+                    """
+                ),
+                params,
+            )
+        ).mappings().all()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        if item.get("created_at") is not None and hasattr(item["created_at"], "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        out.append(item)
+    return out
+
+
+@super_admin_ops_router.post("/tenants/{slug}/impersonate")
+async def impersonate_tenant_admin(
+    slug: str,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    """Generates a single-use 60s cross-subdomain handoff URL for the target tenant's primary admin."""
+    clean_slug = slug.strip().lower()
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, slug, custom_domain, institution_type,
+                           institution_sector, status, db_host, db_port, db_name,
+                           db_user, db_password_encrypted,
+                           COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           default_locale, currency_code, enabled_modules,
+                           COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                           COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                    FROM tenants
+                    WHERE LOWER(slug) = :slug
+                    LIMIT 1
+                    """
+                ),
+                {"slug": clean_slug},
+            )
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+        if row["status"] != "ACTIVE":
+            raise HTTPException(status_code=409, detail=f"Tenant is {row['status']}, must be ACTIVE to open.")
+
+        plain_pwd = decrypt_secret(row["db_password_encrypted"])
+        db_uri = (
+            f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
+            f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
+        )
+        t_ctx = TenantContext(
+            tenant_id=row["id"],
+            slug=row["slug"],
+            custom_domain=row["custom_domain"],
+            institution_type=row["institution_type"],
+            institution_sector=row["institution_sector"],
+            status=row["status"],
+            db_uri=db_uri,
+            db_ssl_mode=row["db_ssl_mode"],
+            default_locale=row["default_locale"],
+            currency_code=row["currency_code"],
+            enabled_modules=row["enabled_modules"] or {},
+            branding_config=row["branding_config"] or {},
+            hide_platform_branding=bool(row["hide_platform_branding"]),
+        )
+        maker = get_tenant_sessionmaker(t_ctx)
+        async with maker() as t_db:
+            target_user = (
+                await t_db.execute(
+                    text(
+                        """
+                        SELECT u.id::text AS id, u.email, u.full_name_en
+                        FROM users u
+                        LEFT JOIN user_role_assignments ura ON ura.user_id = u.id
+                        LEFT JOIN roles r ON r.id = ura.role_id
+                        WHERE u.is_active = TRUE
+                        ORDER BY
+                            CASE WHEN r.code IN ('SCHOOL_SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL') THEN 0 ELSE 1 END,
+                            u.created_at ASC
+                        LIMIT 1
+                        """
+                    )
+                )
+            ).mappings().first()
+        if not target_user:
+            raise HTTPException(status_code=404, detail="No active admin user found in tenant database.")
+
+        handoff_token = secrets.token_urlsafe(32)
+        await redis_client.setex(
+            f"auth:handoff:{handoff_token}",
+            60,
+            json.dumps(
+                {
+                    "tenant_id": row["id"],
+                    "tenant_slug": row["slug"],
+                    "user_id": target_user["id"],
+                    "redirect_path": "/dashboard",
+                }
+            ),
+        )
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs
+                    (actor_label, tenant_id, action, resource_type, resource_id, new_values)
+                VALUES
+                    (:actor, CAST(:tid AS uuid), 'TENANT_IMPERSONATE', 'tenants', :tid, CAST(:vals AS jsonb))
+                """
+            ),
+            {
+                "actor": admin_label,
+                "tid": row["id"],
+                "vals": json.dumps({"target_email": target_user["email"]}),
+            },
+        )
+        await ctrl_db.commit()
+
+    base = (settings.BASE_DOMAIN or "edu-ye.online").strip().lower().lstrip(".")
+    if base == "erpdomain.com":
+        base = "edu-ye.online"
+    tenant_base = f"https://{row['slug']}.{base}"
+    return {
+        "tenant_slug": row["slug"],
+        "target_email": target_user["email"],
+        "handoff_url": f"{tenant_base}/login?handoff={handoff_token}&next=/dashboard",
+    }
+
+
+@super_admin_ops_router.get("/tenants/{slug}/isolation-check")
+async def verify_tenant_isolation(
+    slug: str,
+    _admin: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    """Verifies dedicated database connectivity, Alembic version, and user/student counts."""
+    clean_slug = slug.strip().lower()
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, slug, custom_domain, institution_type,
+                           institution_sector, status, db_host, db_port, db_name,
+                           db_user, db_password_encrypted,
+                           COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           default_locale, currency_code, enabled_modules,
+                           COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                           COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                    FROM tenants
+                    WHERE LOWER(slug) = :slug
+                    LIMIT 1
+                    """
+                ),
+                {"slug": clean_slug},
+            )
+        ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Tenant not found.")
+
+    plain_pwd = decrypt_secret(row["db_password_encrypted"])
+    db_uri = (
+        f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
+        f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
+    )
+    t_ctx = TenantContext(
+        tenant_id=row["id"],
+        slug=row["slug"],
+        custom_domain=row["custom_domain"],
+        institution_type=row["institution_type"],
+        institution_sector=row["institution_sector"],
+        status=row["status"],
+        db_uri=db_uri,
+        db_ssl_mode=row["db_ssl_mode"],
+        default_locale=row["default_locale"],
+        currency_code=row["currency_code"],
+        enabled_modules=row["enabled_modules"] or {},
+        branding_config=row["branding_config"] or {},
+        hide_platform_branding=bool(row["hide_platform_branding"]),
+    )
+    maker = get_tenant_sessionmaker(t_ctx)
+    async with maker() as t_db:
+        current_db = str((await t_db.execute(text("SELECT current_database()"))).scalar_one())
+        users_cnt = int((await t_db.execute(text("SELECT COUNT(*)::int FROM users"))).scalar_one() or 0)
+        students_cnt = int((await t_db.execute(text("SELECT COUNT(*)::int FROM students"))).scalar_one() or 0)
+        alembic_ver = (
+            await t_db.execute(text("SELECT version_num FROM alembic_version_tenant LIMIT 1"))
+        ).scalar_one_or_none()
+    return {
+        "isolated": current_db == row["db_name"] and current_db != "control_plane",
+        "tenant_slug": row["slug"],
+        "expected_db": row["db_name"],
+        "connected_db": current_db,
+        "schema_version": alembic_ver,
+        "users_count": users_cnt,
+        "students_count": students_cnt,
+    }

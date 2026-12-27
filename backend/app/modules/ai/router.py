@@ -11,6 +11,7 @@ Enforces:
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any, Literal
 
@@ -426,14 +427,39 @@ async def copilot_rag_query(
             "prompt_sha256": audit["prompt_sha256"],
         }
 
-    # Invoke dual-engine router with graceful structured response
+    # Load live tenant operational snapshot for grounded, zero-hallucination Copilot context
+    snapshot_counts = {"students": 0, "staff": 0, "admissions": 0, "pending_receipts": 0, "pending_approvals": 0}
+    try:
+        snapshot_counts["students"] = int((await db.execute(text("SELECT COUNT(*) FROM students WHERE status = 'ACTIVE'"))).scalar_one() or 0)
+        snapshot_counts["staff"] = int((await db.execute(text("SELECT COUNT(*) FROM staff_profiles WHERE is_active = TRUE"))).scalar_one() or 0)
+        snapshot_counts["admissions"] = int((await db.execute(text("SELECT COUNT(*) FROM admission_applications WHERE status IN ('APPLIED','UNDER_REVIEW')"))).scalar_one() or 0)
+        snapshot_counts["pending_receipts"] = int((await db.execute(text("SELECT COUNT(*) FROM payment_receipts WHERE verification_status = 'PENDING_VERIFICATION'"))).scalar_one() or 0)
+        snapshot_counts["pending_approvals"] = int((await db.execute(text("SELECT COUNT(*) FROM approval_instances WHERE status = 'PENDING'"))).scalar_one() or 0)
+    except Exception:
+        pass
+
+    school_name = (
+        tenant.branding_config.get("brand_name_ar" if body.locale == "ar" else "brand_name_en")
+        or tenant.slug
+    )
+    rag_context_lines = [f"- [{c['source_id']}] {c.get('title_en') or c.get('title_ar')}: {c.get('snippet', '')}" for c in citations[:5]]
+    system_prompt = (
+        f"You are the bilingual School ERP Copilot for '{school_name}' (slug: {tenant.slug}, sector: {tenant.institution_sector}). "
+        f"Respond strictly in {'Arabic' if body.locale == 'ar' else 'English'}. "
+        f"Live tenant metrics: active_students={snapshot_counts['students']}, active_staff={snapshot_counts['staff']}, "
+        f"open_admissions={snapshot_counts['admissions']}, pending_receipts={snapshot_counts['pending_receipts']}, "
+        f"pending_approvals={snapshot_counts['pending_approvals']}. "
+        + ("Cited tenant documents:\n" + "\n".join(rag_context_lines) if rag_context_lines else "No RAG documents matched.")
+    )
+
+    # Invoke dual-engine router with real LLM execution (Gemini / Ollama) and transparent unconfigured notice
     try:
         ai_res = await _SHARED_AI_ROUTER.invoke(
             policy=cfg,
             user_id=current_user.user_id,
             req=AIRequest(
                 prompt=body.prompt,
-                system_instruction="You are the bilingual School ERP Copilot. Answer using only cited tenant context.",
+                system_instruction=system_prompt,
                 locale=body.locale,
                 endpoint_action="copilot_query",
                 retrieved_source_ids=[c["source_id"] for c in citations],
@@ -451,6 +477,7 @@ async def copilot_rag_query(
             "pii_redacted_count": ai_res.pii_redacted_count,
             "citations": citations,
             "maker_checker_required": False,
+            "configuration_required": False,
             "prompt_sha256": ai_res.audit_record["prompt_sha256"],
         }
     except (AIQuotaExceededError, AICircuitOpenError) as exc:
@@ -458,7 +485,36 @@ async def copilot_rag_query(
     except AIExternalEgressBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"AI provider unavailable: {exc}") from exc
+        missing_vars: list[str] = []
+        if not os.getenv("GEMINI_API_KEY", "").strip():
+            missing_vars.append("GEMINI_API_KEY")
+        if not os.getenv("OLLAMA_BASE_URL", "").strip():
+            missing_vars.append("OLLAMA_BASE_URL")
+        notice_ar = (
+            f"تنبيه إعداد مزوّد الذكاء الاصطناعي: لم يتم العثور على مزوّد LLM فعّال على الخادم ({exc}). "
+            f"يرجى إضافة المتغير `GEMINI_API_KEY` أو تشغيل خادم Ollama وتعيين `OLLAMA_BASE_URL` في ملف `backend/.env` ثم إعادة تشغيل `school-erp-api`.\n"
+            f"ملخص مباشر من قاعدة بيانات {school_name}: الطلاب النشطون ({snapshot_counts['students']})، الكادر ({snapshot_counts['staff']})، "
+            f"طلبات القبول المفتوحة ({snapshot_counts['admissions']})، الإيصالات المعلّقة ({snapshot_counts['pending_receipts']})، الاعتمادات المعلّقة ({snapshot_counts['pending_approvals']})."
+        )
+        notice_en = (
+            f"AI Provider Configuration Required: No active LLM backend is configured or reachable ({exc}). "
+            f"Set `GEMINI_API_KEY` (for Gemini API) or configure a running Ollama server via `OLLAMA_BASE_URL` in `backend/.env` and restart `school-erp-api`.\n"
+            f"Live DB snapshot for {school_name}: Active Students={snapshot_counts['students']}, Active Staff={snapshot_counts['staff']}, "
+            f"Open Admissions={snapshot_counts['admissions']}, Pending Receipts={snapshot_counts['pending_receipts']}, Pending Approvals={snapshot_counts['pending_approvals']}."
+        )
+        return {
+            "answer": notice_ar if body.locale == "ar" else notice_en,
+            "provider": "UNCONFIGURED",
+            "model": "none",
+            "routing_policy": effective.value,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "pii_redacted_count": redacted.redaction_count,
+            "citations": citations,
+            "maker_checker_required": False,
+            "configuration_required": True,
+            "missing_env_vars": missing_vars or ["GEMINI_API_KEY", "OLLAMA_BASE_URL"],
+            "tenant_snapshot": snapshot_counts,
+        }
 
 
 @ai_router.post("/curricula/draft")

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import io
 import json
 import os
+import shutil
+import tarfile
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 
 from app.core.security import AuthenticatedUser, require_permission
 from app.core.tenancy import TenantContext, resolve_tenant
@@ -23,6 +27,11 @@ school_backup_router = APIRouter(
 )
 super_admin_backup_router = APIRouter(
     prefix="/control/v1/super-admin/backups",
+    tags=["Platform System Backups"],
+    dependencies=[Depends(require_platform_super_admin)],
+)
+super_admin_backup_v1_router = APIRouter(
+    prefix="/api/v1/super-admin/backups",
     tags=["Platform System Backups"],
     dependencies=[Depends(require_platform_super_admin)],
 )
@@ -98,7 +107,50 @@ async def restore_my_school_snapshot(
     return {"status": "restored", "bundle": safe_name}
 
 
+@school_backup_router.get("/{bundle_name}/download")
+async def download_my_school_snapshot(
+    bundle_name: str,
+    tenant: TenantContext = Depends(resolve_tenant),
+    _user: AuthenticatedUser = Depends(require_permission("admin.backups.read")),
+) -> StreamingResponse:
+    safe_name = os.path.basename(bundle_name)
+    if not safe_name or safe_name in {".", ".."} or safe_name != bundle_name:
+        raise HTTPException(status_code=400, detail="Invalid backup snapshot name.")
+    tenant_backup_root = (BACKUP_ROOT / "per_school" / tenant.slug).resolve()
+    bundle_path = (tenant_backup_root / safe_name).resolve()
+    if not bundle_path.is_relative_to(tenant_backup_root) or not bundle_path.is_dir():
+        raise HTTPException(status_code=404, detail="Backup snapshot not found.")
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        tar.add(bundle_path, arcname=safe_name)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{tenant.slug}-{safe_name}.tar.gz"'},
+    )
+
+
+@school_backup_router.delete("/{bundle_name}")
+async def delete_my_school_snapshot(
+    bundle_name: str,
+    tenant: TenantContext = Depends(resolve_tenant),
+    _user: AuthenticatedUser = Depends(require_permission("admin.backups.write")),
+) -> dict[str, str]:
+    safe_name = os.path.basename(bundle_name)
+    if not safe_name or safe_name in {".", ".."} or safe_name != bundle_name:
+        raise HTTPException(status_code=400, detail="Invalid backup snapshot name.")
+    tenant_backup_root = (BACKUP_ROOT / "per_school" / tenant.slug).resolve()
+    bundle_path = (tenant_backup_root / safe_name).resolve()
+    if not bundle_path.is_relative_to(tenant_backup_root) or not bundle_path.is_dir():
+        raise HTTPException(status_code=404, detail="Backup snapshot not found.")
+    shutil.rmtree(bundle_path)
+    return {"status": "deleted", "bundle": safe_name}
+
+
 @super_admin_backup_router.get("")
+@super_admin_backup_v1_router.get("")
 async def list_system_backups() -> dict[str, Any]:
     return {
         "daily": _list_bundles_in_dir(BACKUP_ROOT / "daily"),
@@ -108,6 +160,7 @@ async def list_system_backups() -> dict[str, Any]:
 
 
 @super_admin_backup_router.post("/trigger-system")
+@super_admin_backup_v1_router.post("/trigger-system")
 async def trigger_full_system_backup(
     background_tasks: BackgroundTasks,
     tier: str | None = None,
@@ -117,6 +170,7 @@ async def trigger_full_system_backup(
 
 
 @super_admin_backup_router.post("/cleanup-now")
+@super_admin_backup_v1_router.post("/cleanup-now")
 async def run_weekly_disk_cleanup_now() -> dict[str, Any]:
     result = weekly_cleanup()
     return {"status": "cleaned", **result}

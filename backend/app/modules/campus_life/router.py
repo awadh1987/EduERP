@@ -416,3 +416,348 @@ async def canteen_pos_wallet_checkout(
     ).mappings().one()
     await db.commit()
     return {**dict(tx_row), "gl_journal": gl}
+
+
+@campus_life_router.get("/substitutions")
+async def list_teacher_substitutions(
+    _user: AuthenticatedUser = Depends(require_permission("academics.timetable.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, campus_id::text AS campus_id,
+                       absent_teacher_id::text AS absent_teacher_id,
+                       substitute_teacher_id::text AS substitute_teacher_id,
+                       sub_date::text AS sub_date, period_no, status, created_at
+                FROM teacher_substitutions
+                ORDER BY sub_date DESC, created_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [{**dict(r), "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"])} for r in rows]
+
+
+@campus_life_router.get("/counseling/cases")
+async def list_counseling_cases(
+    _user: AuthenticatedUser = Depends(require_permission("counseling.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT c.id::text AS id, c.student_id::text AS student_id,
+                       s.full_name_en, s.full_name_ar, c.case_type,
+                       c.confidentiality_level, c.iep_extra_exam_minutes,
+                       c.status, c.created_at
+                FROM counseling_safeguarding_cases c
+                LEFT JOIN students s ON s.id = c.student_id
+                ORDER BY c.created_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [{**dict(r), "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"])} for r in rows]
+
+
+class ClinicVisitCreatePayload(BaseModel):
+    student_id: UUID
+    campus_id: UUID | None = None
+    complaint: str = Field(..., min_length=2, max_length=500)
+    action_taken: str = Field(..., min_length=2, max_length=500)
+
+
+@campus_life_router.get("/clinic/visits")
+async def list_clinic_visits(
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT v.id::text AS id, v.student_id::text AS student_id,
+                       s.full_name_en, s.full_name_ar, v.visit_at,
+                       v.complaint, v.action_taken, v.parent_alert_sent
+                FROM clinic_visits v
+                LEFT JOIN students s ON s.id = v.student_id
+                ORDER BY v.visit_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [{**dict(r), "visit_at": r["visit_at"].isoformat() if hasattr(r["visit_at"], "isoformat") else str(r["visit_at"])} for r in rows]
+
+
+@campus_life_router.post("/clinic/visits", status_code=status.HTTP_201_CREATED)
+async def create_clinic_visit(
+    body: ClinicVisitCreatePayload,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    cid = str(body.campus_id) if body.campus_id else (await db.execute(text("SELECT id::text FROM campuses LIMIT 1"))).scalar_one_or_none()
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO clinic_visits (student_id, campus_id, complaint, action_taken, parent_alert_sent, recorded_by)
+                VALUES (CAST(:sid AS uuid), CAST(:cid AS uuid), :comp, :act, FALSE, CAST(:uid AS uuid))
+                RETURNING id::text AS id, student_id::text AS student_id, visit_at, complaint, action_taken
+                """
+            ),
+            {"sid": str(body.student_id), "cid": cid, "comp": body.complaint.strip(), "act": body.action_taken.strip(), "uid": current_user.user_id},
+        )
+    ).mappings().one()
+    await db.commit()
+    res = dict(row)
+    if hasattr(res.get("visit_at"), "isoformat"):
+        res["visit_at"] = res["visit_at"].isoformat()
+    return res
+
+
+class WalletUpsertPayload(BaseModel):
+    student_id: UUID
+    currency_code: str = Field(default="USD", min_length=3, max_length=3)
+    balance_amount: float = Field(default=0.0, ge=0.0)
+    daily_spend_cap: float = Field(default=50.0, ge=0.0)
+
+
+@campus_life_router.get("/canteen/wallets")
+async def list_student_wallets(
+    _user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT w.id::text AS id, w.student_id::text AS student_id,
+                       s.admission_no, s.full_name_en, s.full_name_ar,
+                       w.currency_code, w.balance_amount::float AS balance_amount,
+                       w.daily_spend_cap::float AS daily_spend_cap, w.is_frozen
+                FROM student_wallets w
+                JOIN students s ON s.id = w.student_id
+                ORDER BY w.updated_at DESC
+                LIMIT 200
+                """
+            )
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@campus_life_router.post("/canteen/wallets", status_code=status.HTTP_201_CREATED)
+async def upsert_student_wallet(
+    body: WalletUpsertPayload,
+    _user: AuthenticatedUser = Depends(require_permission("finance.receipts.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO student_wallets (student_id, currency_code, balance_amount, daily_spend_cap, liability_gl_code)
+                VALUES (CAST(:sid AS uuid), :cur, :bal, :cap, '2150')
+                ON CONFLICT (student_id) DO UPDATE
+                SET balance_amount = student_wallets.balance_amount + EXCLUDED.balance_amount,
+                    daily_spend_cap = EXCLUDED.daily_spend_cap,
+                    updated_at = NOW()
+                RETURNING id::text AS id, student_id::text AS student_id, currency_code,
+                          balance_amount::float AS balance_amount, daily_spend_cap::float AS daily_spend_cap, is_frozen
+                """
+            ),
+            {"sid": str(body.student_id), "cur": body.currency_code.upper(), "bal": body.balance_amount, "cap": body.daily_spend_cap},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+@campus_life_router.get("/canteen/transactions")
+async def list_canteen_transactions(
+    _user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT t.id::text AS id, t.student_id::text AS student_id,
+                       s.full_name_en, s.full_name_ar, t.tx_type,
+                       t.amount::float AS amount, t.allergen_check_passed, t.created_at
+                FROM canteen_pos_transactions t
+                LEFT JOIN students s ON s.id = t.student_id
+                ORDER BY t.created_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [{**dict(r), "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"])} for r in rows]
+
+
+class HostelAllocationCreatePayload(BaseModel):
+    campus_id: UUID | None = None
+    building_name: str = Field(..., min_length=1, max_length=100)
+    room_no: str = Field(..., min_length=1, max_length=40)
+    bed_no: str = Field(..., min_length=1, max_length=40)
+    student_id: UUID | None = None
+    gender_scope: Literal["BOYS", "GIRLS", "MIXED"] = "BOYS"
+
+
+@campus_life_router.get("/hostel/allocations")
+async def list_hostel_allocations(
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT h.id::text AS id, h.building_name, h.room_no, h.bed_no,
+                       h.student_id::text AS student_id, s.full_name_en, s.full_name_ar,
+                       h.gender_scope, h.status, h.created_at
+                FROM hostel_allocations h
+                LEFT JOIN students s ON s.id = h.student_id
+                ORDER BY h.building_name, h.room_no, h.bed_no
+                LIMIT 200
+                """
+            )
+        )
+    ).mappings().all()
+    return [{**dict(r), "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"])} for r in rows]
+
+
+@campus_life_router.post("/hostel/allocations", status_code=status.HTTP_201_CREATED)
+async def create_hostel_allocation(
+    body: HostelAllocationCreatePayload,
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    cid = str(body.campus_id) if body.campus_id else (await db.execute(text("SELECT id::text FROM campuses LIMIT 1"))).scalar_one_or_none()
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO hostel_allocations (campus_id, building_name, room_no, bed_no, student_id, gender_scope, status)
+                VALUES (CAST(:cid AS uuid), :b, :r, :bed, CAST(:sid AS uuid), :g, 'ACTIVE')
+                RETURNING id::text AS id, building_name, room_no, bed_no, gender_scope, status
+                """
+            ),
+            {"cid": cid, "b": body.building_name.strip(), "r": body.room_no.strip(), "bed": body.bed_no.strip(), "sid": str(body.student_id) if body.student_id else None, "g": body.gender_scope},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+class CampusEventCreatePayload(BaseModel):
+    campus_id: UUID | None = None
+    event_type: str = Field(default="PTC", max_length=40)
+    title_en: str = Field(..., min_length=2, max_length=255)
+    title_ar: str = Field(..., min_length=2, max_length=255)
+    starts_at: str
+    ends_at: str
+    jitsi_room_url: str | None = None
+    max_slots: int = Field(default=30, ge=1, le=5000)
+
+
+@campus_life_router.get("/events")
+async def list_campus_events(
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, event_type, title_en, title_ar,
+                       starts_at::text AS starts_at, ends_at::text AS ends_at,
+                       jitsi_room_url, max_slots, status
+                FROM campus_events_ptc
+                ORDER BY starts_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@campus_life_router.post("/events", status_code=status.HTTP_201_CREATED)
+async def create_campus_event(
+    body: CampusEventCreatePayload,
+    _user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    cid = str(body.campus_id) if body.campus_id else (await db.execute(text("SELECT id::text FROM campuses LIMIT 1"))).scalar_one_or_none()
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO campus_events_ptc (campus_id, event_type, title_en, title_ar, starts_at, ends_at, jitsi_room_url, max_slots, status)
+                VALUES (CAST(:cid AS uuid), :et, :ten, :tar, CAST(:st AS timestamptz), CAST(:en AS timestamptz), :jitsi, :ms, 'SCHEDULED')
+                RETURNING id::text AS id, event_type, title_en, title_ar, starts_at::text AS starts_at, status
+                """
+            ),
+            {"cid": cid, "et": body.event_type, "ten": body.title_en.strip(), "tar": body.title_ar.strip(), "st": body.starts_at, "en": body.ends_at, "jitsi": body.jitsi_room_url, "ms": body.max_slots},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)
+
+
+class QaPackCreatePayload(BaseModel):
+    framework_code: str = Field(..., min_length=2, max_length=60)
+    title_en: str = Field(..., min_length=2, max_length=255)
+    title_ar: str = Field(..., min_length=2, max_length=255)
+    compliance_score_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+
+
+@campus_life_router.get("/qa-packs")
+async def list_qa_packs(
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, framework_code, title_en, title_ar,
+                       compliance_score_pct::float AS compliance_score_pct, status, created_at
+                FROM qa_accreditation_packs
+                ORDER BY created_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [{**dict(r), "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"])} for r in rows]
+
+
+@campus_life_router.post("/qa-packs", status_code=status.HTTP_201_CREATED)
+async def create_qa_pack(
+    body: QaPackCreatePayload,
+    _user: AuthenticatedUser = Depends(require_permission("admin.settings.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO qa_accreditation_packs (framework_code, title_en, title_ar, evidence_urls_json, compliance_score_pct, status)
+                VALUES (:fc, :ten, :tar, '[]'::jsonb, :sc, 'DRAFT')
+                RETURNING id::text AS id, framework_code, title_en, title_ar, compliance_score_pct::float AS compliance_score_pct, status
+                """
+            ),
+            {"fc": body.framework_code.strip().upper(), "ten": body.title_en.strip(), "tar": body.title_ar.strip(), "sc": body.compliance_score_pct},
+        )
+    ).mappings().one()
+    await db.commit()
+    return dict(row)

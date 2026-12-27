@@ -11,6 +11,7 @@ Implements:
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -28,9 +29,9 @@ from app.modules.ai.privacy_and_guardrails import (
     validate_ollama_base_url,
 )
 
-DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-helium")
-DEFAULT_GEMINI_COMPLEX_MODEL = os.getenv("GEMINI_COMPLEX_MODEL", "gemini-4-neon")
-DEFAULT_GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-2")
+DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.0-flash")
+DEFAULT_GEMINI_COMPLEX_MODEL = os.getenv("GEMINI_COMPLEX_MODEL", "gemini-2.5-pro")
+DEFAULT_GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "text-embedding-004")
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:7b-instruct")
 DEFAULT_OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
 
@@ -246,8 +247,53 @@ class GeminiAdapter(BaseAIProvider):
     async def generate(self, req: AIRequest) -> AIResponse:
         started = time.perf_counter()
         model = req.model_override or self.default_model
-        client = self._build_client()
+        api_key = (self.api_key or os.getenv("GEMINI_API_KEY", "")).strip()
 
+        if not self.use_vertexai:
+            if not api_key:
+                raise RuntimeError("GEMINI_API_KEY is not configured in server environment.")
+            parts: list[dict[str, Any]] = []
+            if req.image_bytes_b64 and req.image_mime_type:
+                parts.append(
+                    {"inline_data": {"mime_type": req.image_mime_type, "data": req.image_bytes_b64}}
+                )
+            parts.append({"text": req.prompt})
+            payload: dict[str, Any] = {"contents": [{"role": "user", "parts": parts}]}
+            if req.system_instruction:
+                payload["systemInstruction"] = {"parts": [{"text": req.system_instruction}]}
+            if req.response_json_schema:
+                payload["generationConfig"] = {"responseMimeType": "application/json"}
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            async with httpx.AsyncClient(timeout=max(5.0, req.timeout_ms / 1000.0)) as client:
+                resp = await client.post(url, params={"key": api_key}, json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+            candidates = body.get("candidates") or []
+            text_out = ""
+            if candidates:
+                c_parts = (candidates[0].get("content") or {}).get("parts") or []
+                text_out = "".join(str(p.get("text") or "") for p in c_parts).strip()
+            parsed_json: dict[str, Any] | list[Any] | None = None
+            if req.response_json_schema and text_out:
+                try:
+                    parsed_json = json.loads(text_out)
+                except json.JSONDecodeError:
+                    parsed_json = None
+            usage = body.get("usageMetadata") or {}
+            tokens_in = int(usage.get("promptTokenCount") or max(1, len(req.prompt) // 4))
+            tokens_out = int(usage.get("candidatesTokenCount") or max(1, len(text_out) // 4))
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            return AIResponse(
+                text=text_out,
+                provider=self.provider_name,
+                model=model,
+                latency_ms=latency_ms,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                structured_json=parsed_json,
+            )
+
+        client = self._build_client()
         from google.genai import types  # type: ignore
 
         contents: list[Any] = []
@@ -264,13 +310,14 @@ class GeminiAdapter(BaseAIProvider):
             config_kwargs["response_schema"] = req.response_json_schema
 
         gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
-        response = client.models.generate_content(
+        response = await asyncio.to_thread(
+            client.models.generate_content,
             model=model,
             contents=contents,
             config=gen_config,
         )
         text_out = (getattr(response, "text", None) or "").strip()
-        parsed_json: dict[str, Any] | list[Any] | None = None
+        parsed_json = None
         if req.response_json_schema and text_out:
             try:
                 parsed_json = json.loads(text_out)

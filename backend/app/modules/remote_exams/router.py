@@ -1134,3 +1134,61 @@ async def sync_remote_exam_results_to_gradebook(
         "status": "PUBLISHED",
         "webhook_signature": webhook["signature_header"],
     }
+
+
+@remote_exams_router.get("/sessions")
+async def list_remote_exam_sessions(
+    _user: AuthenticatedUser = Depends(require_permission("remote_exams.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, exam_code, grade_code, title_en, title_ar,
+                       duration_minutes, require_fee_clearance, status,
+                       window_start_at::text AS window_start_at,
+                       window_end_at::text AS window_end_at
+                FROM remote_exam_sessions
+                ORDER BY created_at DESC
+                LIMIT 100
+                """
+            )
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+@remote_exams_router.get("/submissions")
+async def list_remote_exam_submissions(
+    session_id: str | None = None,
+    _user: AuthenticatedUser = Depends(require_permission("remote_exams.read")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> list[dict[str, Any]]:
+    conds = ["1=1"]
+    params: dict[str, Any] = {}
+    if session_id:
+        conds.append("sub.session_id = CAST(:sid AS uuid)")
+        params["sid"] = session_id
+    rows = (
+        await db.execute(
+            text(
+                f"""
+                SELECT sub.id::text AS id, sub.session_id::text AS session_id,
+                       sess.exam_code, sub.student_id::text AS student_id,
+                       s.admission_no, s.full_name_en, s.full_name_ar,
+                       sub.status, sub.tab_switch_count, sub.flag_reason,
+                       sub.raw_score::float AS raw_score, sub.max_score::float AS max_score,
+                       sub.mc_decision, sub.permit_verification_token
+                FROM remote_exam_submissions sub
+                JOIN remote_exam_sessions sess ON sess.id = sub.session_id
+                LEFT JOIN students s ON s.id = sub.student_id
+                WHERE {' AND '.join(conds)}
+                ORDER BY sub.created_at DESC
+                LIMIT 100
+                """
+            ),
+            params,
+        )
+    ).mappings().all()
+    return [dict(r) for r in rows]
