@@ -145,7 +145,7 @@ export function LocaleProvider({
     [locale, dir, brand],
   );
 
-  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
+  return React.createElement(LocaleContext.Provider, { value }, children);
 }
 
 export function useLocale(): LocaleContextValue {

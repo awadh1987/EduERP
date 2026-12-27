@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.billing_gate import enforce_infrastructure_feature_for_tenant
 from app.core.security import AuthenticatedUser, require_permission
 from app.core.tenancy import (
     ControlSessionLocal,
@@ -96,6 +97,7 @@ class BrandingUpdateRequest(BaseModel):
     report_footer_ar: str | None = None
     support_email: str | None = None
     support_phone: str | None = None
+    hide_platform_branding: bool | None = None
 
 
 async def _load_platform_branding() -> dict[str, Any]:
@@ -347,6 +349,9 @@ async def update_school_branding(
     db: AsyncSession = Depends(get_tenant_db),
     _user: AuthenticatedUser = Depends(require_permission("admin.branding.write")),
 ) -> dict[str, Any]:
+    if payload.hide_platform_branding is True:
+        await enforce_infrastructure_feature_for_tenant(tenant.tenant_id, "hide_platform_branding")
+
     updated = (
         await db.execute(
             text(
@@ -361,6 +366,7 @@ async def update_school_branding(
                     report_header_ar = :report_header_ar,
                     report_footer_en = :report_footer_en,
                     report_footer_ar = :report_footer_ar,
+                    hide_platform_branding = COALESCE(:hide_platform_branding, hide_platform_branding),
                     updated_at = NOW()
                 WHERE campus_id IS NULL
                 RETURNING brand_name_en, brand_name_ar, logo_light_url, logo_dark_url,
@@ -387,11 +393,16 @@ async def update_school_branding(
                 """
                 UPDATE tenants
                 SET branding_config = CAST(:cfg AS jsonb),
+                    hide_platform_branding = COALESCE(:hide_platform_branding, hide_platform_branding),
                     updated_at = NOW()
                 WHERE id = CAST(:tid AS uuid)
                 """
             ),
-            {"cfg": json.dumps(control_payload), "tid": tenant.tenant_id},
+            {
+                "cfg": json.dumps(control_payload),
+                "hide_platform_branding": payload.hide_platform_branding,
+                "tid": tenant.tenant_id,
+            },
         )
         await ctrl_db.commit()
 

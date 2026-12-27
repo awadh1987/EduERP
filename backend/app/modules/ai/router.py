@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.billing_gate import enforce_ai_token_quota_for_tenant
 from app.core.security import AuthenticatedUser, require_permission
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant, settings
 from app.modules.ai.privacy_and_guardrails import (
@@ -268,6 +269,8 @@ async def copilot_rag_query(
         assert_ai_module_enabled(tenant.enabled_modules)
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+    await enforce_ai_token_quota_for_tenant(tenant.tenant_id, db, requested_tokens=max(1, len(body.prompt) // 4))
 
     cfg = _policy_from_tenant(tenant)
     effective = cfg.effective_routing_policy()

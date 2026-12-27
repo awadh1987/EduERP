@@ -7,6 +7,10 @@ import { useLocale } from "@/lib/i18n";
 import CommsWebhooksPanel from "./CommsWebhooksPanel";
 import MediaPipelinePanel from "./MediaPipelinePanel";
 import OnlineLearningDashboardPanel from "./OnlineLearningDashboardPanel";
+import TenantBillingInfraHub, {
+  NextTenantBillingStatusBanner,
+} from "./TenantBillingInfraHub";
+import type { NextSubscriptionStatus } from "@/lib/phaseE10CommercialApi";
 import {
   NextBulkImportExportModal,
   NextPersistentTopbar,
@@ -57,6 +61,7 @@ export type AdminModuleKey =
   | "health_counseling"
   | "canteen_wallet"
   | "campus_life_hub"
+  | "billing_infra"
   | "branding"
   | "cms"
   | "media"
@@ -90,6 +95,7 @@ const MODULE_NAV: Array<{
   { key: "health_counseling", labelEn: "Health & Counseling", labelAr: "العيادة والإرشاد", group: "finance_ops" },
   { key: "canteen_wallet", labelEn: "Wallet & Canteen POS", labelAr: "المحفظة والمقصف", group: "finance_ops" },
   { key: "campus_life_hub", labelEn: "Substitutions, Hostel & QA", labelAr: "الاحتياط والسكن والفعاليات والجودة", group: "finance_ops" },
+  { key: "billing_infra", labelEn: "Billing & Infrastructure", labelAr: "الفوترة والبنية التحتية", group: "platform" },
   { key: "branding", labelEn: "White-Label Branding", labelAr: "الهوية والألوان", group: "platform" },
   { key: "cms", labelEn: "Landing Page CMS", labelAr: "إدارة الموقع", group: "platform" },
   { key: "media", labelEn: "Media Manager", labelAr: "مدير الوسائط", group: "platform" },
@@ -163,6 +169,7 @@ export default function SchoolAdminDashboard() {
   const { locale, dir, isAr, brand, toggleLocale, updateBrandTheme, updateBrandMeta } = useLocale();
   const [activeModule, setActiveModule] = useState<AdminModuleKey>("finance");
   const [notice, setNotice] = useState<string | null>(null);
+  const [billingStatus, setBillingStatus] = useState<NextSubscriptionStatus>("ACTIVE");
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [enabledModules, setEnabledModules] = useState<Record<string, boolean>>({
     library_inventory: true,
@@ -675,6 +682,10 @@ export default function SchoolAdminDashboard() {
         />
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-6 space-y-5">
+          <NextTenantBillingStatusBanner
+            status={billingStatus}
+            onOpenBilling={() => setActiveModule("billing_infra")}
+          />
           {notice && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
               {notice}
@@ -790,6 +801,13 @@ export default function SchoolAdminDashboard() {
                 </table>
               </div>
             </section>
+          )}
+
+          {activeModule === "billing_infra" && (
+            <TenantBillingInfraHub
+              subscriptionStatus={billingStatus}
+              onSubscriptionStatusChange={setBillingStatus}
+            />
           )}
 
           {activeModule === "branding" && (

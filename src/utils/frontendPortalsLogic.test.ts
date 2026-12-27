@@ -35,8 +35,8 @@ test('getLocaleDirection maps ar -> rtl and en -> ltr and buildThemeCssVars sani
   assert.equal(vars['--brand-accent'], '#D97706');
 });
 
-test('ADMIN_DASHBOARD_MODULES exposes all 27 required School Admin & Staff modules including Phase E8.3 Approvals', () => {
-  assert.equal(ADMIN_DASHBOARD_MODULES.length, 27);
+test('ADMIN_DASHBOARD_MODULES exposes all 28 required School Admin & Staff modules including Phase E8.3 Approvals & Phase E10.4 Billing/Infra', () => {
+  assert.equal(ADMIN_DASHBOARD_MODULES.length, 28);
   const keys = new Set(ADMIN_DASHBOARD_MODULES.map((m) => m.key));
   for (const required of [
     'admissions',
@@ -61,6 +61,7 @@ test('ADMIN_DASHBOARD_MODULES exposes all 27 required School Admin & Staff modul
     'canteen_wallet',
     'campus_life_hub',
     'ai_copilot',
+    'billing_infra',
     'branding',
     'cms',
     'media',

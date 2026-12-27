@@ -26,6 +26,7 @@ import { LandingMotionStudioPanel } from './LandingMotionStudioPanel';
 import { PersistentTopbar } from './PersistentTopbar';
 import { PlatformBrandingPanel } from './PlatformBrandingPanel';
 import { SuperAdminAiGovernanceSection } from './AiCopilotWorkspacePanel';
+import { SuperAdminCommercialConsole } from './SuperAdminCommercialConsole';
 import { UniversalUploader } from './UniversalUploader';
 import type { LandingMotionConfig } from '../../utils/phaseE91LandingMotionLogic';
 
@@ -69,6 +70,7 @@ export function SuperAdminWorkspace({
   const [backupBanner, setBackupBanner] = useState<string | null>(null);
   const [webhookReplayNote, setWebhookReplayNote] = useState<string | null>(null);
   const [saCopilotOpen, setSaCopilotOpen] = useState(false);
+  const [consoleView, setConsoleView] = useState<'fleet' | 'billing_plans'>('fleet');
 
   // Provision form state
   const [nameEn, setNameEn] = useState('');
@@ -203,6 +205,45 @@ export function SuperAdminWorkspace({
       />
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
+        {/* Phase E10.4 Top Workspace Switcher: Fleet Ops vs. Billing & Plans */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-2 dark:border-white/10 dark:bg-slate-900/70">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConsoleView('fleet')}
+              className={`rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+                consoleView === 'fleet'
+                  ? 'bg-slate-900 text-white dark:bg-indigo-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300'
+              }`}
+            >
+              {isAr ? 'المدارس والأسطول السحابي' : 'Schools & Fleet Ops'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConsoleView('billing_plans')}
+              className={`rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+                consoleView === 'billing_plans'
+                  ? 'bg-slate-900 text-white dark:bg-indigo-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300'
+              }`}
+            >
+              {isAr ? 'الفوترة والباقات وبوابات الدفع' : 'Billing & Plans'}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/register-school')}
+            className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+          >
+            {isAr ? 'معاينة معالج التسجيل الذاتي (/register-school)' : 'Preview Self-Registration (/register-school)'}
+          </button>
+        </div>
+
+        {consoleView === 'billing_plans' ? (
+          <SuperAdminCommercialConsole locale={locale} />
+        ) : (
+        <>
         {/* KPI Row */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5">
@@ -534,6 +575,8 @@ export function SuperAdminWorkspace({
             titleEn="Platform Media & Root CA Certificate Uploader"
           />
         </section>
+        </>
+        )}
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-6 text-xs text-slate-500">
           <button

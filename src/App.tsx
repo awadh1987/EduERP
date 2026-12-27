@@ -12,6 +12,7 @@ import { PublicDocumentVerifyView } from './components/erp/PublicDocumentVerifyV
 import { PublicSchoolSite } from './components/erp/PublicSchoolSite';
 import { ReportCardPreviewModal } from './components/erp/ReportCardPreviewModal';
 import { SchoolAdminWorkspace } from './components/erp/SchoolAdminWorkspace';
+import { SchoolSelfRegistrationWizard } from './components/erp/SchoolSelfRegistrationWizard';
 import { SuperAdminWorkspace } from './components/erp/SuperAdminWorkspace';
 import { ThemeEngineProvider } from './components/erp/ThemeEngineContext';
 import {
@@ -103,7 +104,12 @@ function extractInitialAppStatusToken(): string | null {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<PortalRoute>('/');
+  const [route, setRoute] = useState<PortalRoute>(() => {
+    if (typeof window !== 'undefined' && window.location.pathname === '/register-school') {
+      return '/register-school';
+    }
+    return '/';
+  });
   const [locale, setLocale] = useState<PortalLocale>('en');
   const [landingScope, setLandingScope] = useState<'platform' | 'tenant'>(() => {
     if (typeof window === 'undefined') return 'platform';
@@ -129,7 +135,9 @@ export default function App() {
       routePath={currentRoutePath}
       locale={locale}
       scopeOverride={
-        currentRoutePath === '/super-admin' || (currentRoutePath === '/' && landingScope === 'platform')
+        currentRoutePath === '/super-admin' ||
+        currentRoutePath === '/register-school' ||
+        (currentRoutePath === '/' && landingScope === 'platform')
           ? 'platform'
           : 'tenant'
       }
@@ -403,6 +411,16 @@ function AppContent({
           localMediaPreviews={localMediaPreviews}
           onNavigate={handleNavigate}
           onOpenDevMode={() => setDevModeOpen(true)}
+        />
+      )}
+
+      {route === '/register-school' && (
+        <SchoolSelfRegistrationWizard
+          locale={locale}
+          onToggleLocale={handleToggleLocale}
+          existingSlugs={tenants.map((t) => t.slug)}
+          onTenantProvisioned={handleAddTenant}
+          onNavigate={handleNavigate}
         />
       )}
 

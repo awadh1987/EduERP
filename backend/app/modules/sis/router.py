@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.billing_gate import enforce_student_seat_limit
 from app.core.grade_matrix import validate_section_gender_compatibility
 from app.core.sector_rules import validate_admission_sector_rules
 from app.core.security import (
@@ -569,6 +570,7 @@ async def approve_and_enroll_application(
         public_zoning_code=app_row["public_zoning_code"],
         require_zoning_now=True,
     )
+    await enforce_student_seat_limit(tenant.tenant_id, db, adding=1)
 
     section_id_str: str | None = None
     roll_number = payload.roll_number.strip() if payload.roll_number else None

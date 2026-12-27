@@ -115,6 +115,11 @@ celery_app.conf.update(
             "schedule": crontab(hour=3, minute=30),
             "kwargs": {"prune_remote": True, "dry_run": False},
         },
+        "daily-saas-metering-renewal-and-dunning": {
+            "task": "app.worker.run_daily_saas_metering_and_dunning",
+            "schedule": crontab(hour=1, minute=15),
+            "kwargs": {"past_due_grace_days": 7, "read_only_grace_days": 7},
+        },
     },
 )
 
@@ -1656,6 +1661,1172 @@ def monitor_and_escalate_approval_slas(warning_window_hours: int = 4) -> dict[st
         return {"tenants_scanned": len(tenants), "results": results}
 
     return _run_async(_run())
+
+
+# ------------------------------------------------------------------
+# Daily SaaS Usage Metering, Renewal Invoicing & Automated Dunning (Phase E10.1)
+# ------------------------------------------------------------------
+from app.modules.billing.service import evaluate_tenant_metering_and_dunning_cycle  # noqa: E402
+
+
+async def _meter_and_dun_tenant_async(
+    tenant: TenantContext,
+    *,
+    past_due_grace_days: int = 7,
+    read_only_grace_days: int = 7,
+) -> dict[str, Any]:
+    """Snapshots active student/teacher counts per tenant DB, issues renewals, and advances dunning."""
+    from app.core.billing_gate import invalidate_billing_entitlements_cache
+    from app.modules.billing.service import DEFAULT_PLATFORM_VAT_NO
+
+    now_utc = datetime.now(timezone.utc)
+
+    # 1. Load subscription, plan, coupon, and any unpaid overdue invoice from Control Plane
+    async with ControlSessionLocal() as ctrl_db:
+        sub_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT t.name_en AS tenant_name_en, t.name_ar AS tenant_name_ar,
+                           ts.id::text AS sub_id, ts.status, ts.current_period_start,
+                           ts.current_period_end, ts.grace_ends_at, ts.auto_renew,
+                           ts.coupon_id::text AS coupon_id,
+                           COALESCE(ts.custom_overrides_json, '{}'::jsonb) AS custom_overrides_json,
+                           p.id::text AS plan_id, p.code AS plan_code,
+                           p.name_en AS plan_name_en, p.name_ar AS plan_name_ar,
+                           p.billing_cycle, p.currency_code, p.base_price,
+                           p.price_per_student, p.price_per_teacher,
+                           p.included_students, p.included_teachers, p.allow_overage_billing
+                    FROM tenants t
+                    JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
+                    JOIN saas_plans p ON p.id = ts.plan_id
+                    WHERE t.id = CAST(:tid AS uuid)
+                      AND ts.status <> 'CANCELLED'
+                    ORDER BY ts.updated_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant.tenant_id},
+            )
+        ).mappings().first()
+
+        if not sub_row:
+            return {"tenant_slug": tenant.slug, "skipped": True, "reason": "no_subscription"}
+
+        coupon_row = None
+        if sub_row["coupon_id"]:
+            c_rec = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, discount_type, discount_value,
+                               max_redemptions, redemptions_count, valid_until, is_active
+                        FROM saas_coupons
+                        WHERE id = CAST(:cid AS uuid)
+                        LIMIT 1
+                        """
+                    ),
+                    {"cid": sub_row["coupon_id"]},
+                )
+            ).mappings().first()
+            if c_rec:
+                coupon_row = dict(c_rec)
+
+        unpaid_inv = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, invoice_number, currency_code,
+                           (total_amount - amount_paid) AS amount_due, due_date
+                    FROM saas_invoices
+                    WHERE tenant_id = CAST(:tid AS uuid)
+                      AND status IN ('ISSUED', 'PARTIALLY_PAID', 'OVERDUE')
+                    ORDER BY due_date ASC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant.tenant_id},
+            )
+        ).mappings().first()
+
+    # 2. Query isolated Tenant DB for metered counts (PgBouncer statement_cache_size=0)
+    session_maker = get_tenant_sessionmaker(tenant)
+    period_start = sub_row["current_period_start"] or now_utc.replace(day=1)
+    admin_recipients: list[str] = []
+    async with session_maker() as tdb:
+        active_students = int(
+            (await tdb.execute(text("SELECT COUNT(*) FROM students WHERE status = 'ACTIVE'"))).scalar_one()
+            or 0
+        )
+        active_teachers = int(
+            (await tdb.execute(text("SELECT COUNT(*) FROM staff_profiles WHERE is_active = TRUE"))).scalar_one()
+            or 0
+        )
+        storage_mb = float(
+            (
+                await tdb.execute(
+                    text("SELECT COALESCE(SUM(size_bytes), 0) / (1024.0 * 1024.0) FROM media_assets")
+                )
+            ).scalar_one()
+            or 0.0
+        )
+        try:
+            ai_tokens = int(
+                (
+                    await tdb.execute(
+                        text(
+                            """
+                            SELECT COALESCE(SUM(tokens_in + tokens_out), 0)
+                            FROM ai_audit_events
+                            WHERE created_at >= :pstart
+                            """
+                        ),
+                        {"pstart": period_start},
+                    )
+                ).scalar_one()
+                or 0
+            )
+        except Exception:
+            ai_tokens = 0
+
+        admin_rows = (
+            await tdb.execute(
+                text(
+                    """
+                    SELECT DISTINCT u.email
+                    FROM users u
+                    JOIN user_role_assignments ura ON ura.user_id = u.id
+                    JOIN roles r ON r.id = ura.role_id
+                    WHERE u.is_active = TRUE
+                      AND u.email IS NOT NULL
+                      AND r.code IN ('SUPER_ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+                    LIMIT 5
+                    """
+                )
+            )
+        ).scalars().all()
+        admin_recipients = [str(e).strip() for e in admin_rows if e and str(e).strip()]
+
+    if not admin_recipients and isinstance(tenant.branding_config, dict):
+        support_email = tenant.branding_config.get("support_email")
+        if support_email:
+            admin_recipients.append(str(support_email).strip())
+
+    # 3. Compute metering snapshot, renewal invoice & dunning state transition
+    cycle = evaluate_tenant_metering_and_dunning_cycle(
+        tenant_name_en=sub_row["tenant_name_en"],
+        tenant_name_ar=sub_row["tenant_name_ar"],
+        plan={
+            "code": sub_row["plan_code"],
+            "name_en": sub_row["plan_name_en"],
+            "name_ar": sub_row["plan_name_ar"],
+            "billing_cycle": sub_row["billing_cycle"],
+            "currency_code": sub_row["currency_code"],
+            "base_price": sub_row["base_price"],
+            "price_per_student": sub_row["price_per_student"],
+            "price_per_teacher": sub_row["price_per_teacher"],
+            "included_students": sub_row["included_students"],
+            "included_teachers": sub_row["included_teachers"],
+            "allow_overage_billing": sub_row["allow_overage_billing"],
+        },
+        subscription={
+            "id": sub_row["sub_id"],
+            "status": sub_row["status"],
+            "current_period_start": sub_row["current_period_start"],
+            "current_period_end": sub_row["current_period_end"],
+            "grace_ends_at": sub_row["grace_ends_at"],
+            "auto_renew": sub_row["auto_renew"],
+            "custom_overrides_json": sub_row["custom_overrides_json"],
+        },
+        usage_counts={
+            "active_students_count": active_students,
+            "active_teachers_count": active_teachers,
+            "storage_used_mb": storage_mb,
+            "ai_tokens_used": ai_tokens,
+        },
+        unpaid_overdue_invoice=dict(unpaid_inv) if unpaid_inv else None,
+        coupon=coupon_row,
+        now=now_utc,
+        past_due_grace_days=past_due_grace_days,
+        read_only_grace_days=read_only_grace_days,
+    )
+
+    snap = cycle["usage_snapshot"]
+    renewal = cycle["renewal_invoice"]
+    dunning = cycle["dunning"]
+
+    # 4. Persist snapshot, renewal invoice, and dunning state transition in Control Plane
+    async with ControlSessionLocal() as ctrl_db:
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO saas_usage_snapshots (
+                    tenant_id, subscription_id, snapshot_date,
+                    active_students_count, active_teachers_count,
+                    storage_used_mb, ai_tokens_used,
+                    billable_overage_students, billable_overage_teachers,
+                    calculated_overage_amount, currency_code
+                )
+                VALUES (
+                    CAST(:tid AS uuid), CAST(:sid AS uuid), :sdate,
+                    :stu, :tch, :storage_mb, :ai_tok,
+                    :ov_stu, :ov_tch, :ov_amt, :cur
+                )
+                ON CONFLICT (tenant_id, snapshot_date)
+                DO UPDATE SET
+                    active_students_count = EXCLUDED.active_students_count,
+                    active_teachers_count = EXCLUDED.active_teachers_count,
+                    storage_used_mb = EXCLUDED.storage_used_mb,
+                    ai_tokens_used = EXCLUDED.ai_tokens_used,
+                    billable_overage_students = EXCLUDED.billable_overage_students,
+                    billable_overage_teachers = EXCLUDED.billable_overage_teachers,
+                    calculated_overage_amount = EXCLUDED.calculated_overage_amount
+                """
+            ),
+            {
+                "tid": tenant.tenant_id,
+                "sid": sub_row["sub_id"],
+                "sdate": now_utc.date(),
+                "stu": snap["active_students_count"],
+                "tch": snap["active_teachers_count"],
+                "storage_mb": snap["storage_used_mb"],
+                "ai_tok": snap["ai_tokens_used"],
+                "ov_stu": snap["billable_overage_students"],
+                "ov_tch": snap["billable_overage_teachers"],
+                "ov_amt": snap["calculated_overage_amount"],
+                "cur": snap["currency_code"],
+            },
+        )
+
+        if renewal is not None:
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO saas_invoices (
+                        invoice_number, tenant_id, subscription_id, plan_id, coupon_id,
+                        invoice_type, status, currency_code,
+                        billing_period_start, billing_period_end, due_date,
+                        subtotal_amount, discount_amount, tax_rate_percent, vat_amount, total_amount,
+                        line_items_json, seller_vat_number, qr_verification_digest, qr_payload_base64
+                    )
+                    VALUES (
+                        :inv_no, CAST(:tid AS uuid), CAST(:sid AS uuid), CAST(:pid AS uuid), CAST(:cid AS uuid),
+                        'RENEWAL', 'ISSUED', :cur,
+                        :p_start, :p_end, :due_date,
+                        :sub, :disc, :tax_rate, :vat, :tot,
+                        CAST(:items AS jsonb), :seller_vat, :qr_digest, :qr_b64
+                    )
+                    """
+                ),
+                {
+                    "inv_no": renewal["invoice_number"],
+                    "tid": tenant.tenant_id,
+                    "sid": sub_row["sub_id"],
+                    "pid": sub_row["plan_id"],
+                    "cid": sub_row["coupon_id"],
+                    "cur": renewal["currency_code"],
+                    "p_start": renewal["billing_period_start"],
+                    "p_end": renewal["billing_period_end"],
+                    "due_date": renewal["due_date"],
+                    "sub": renewal["subtotal_amount"],
+                    "disc": renewal["discount_amount"],
+                    "tax_rate": renewal["tax_rate_percent"],
+                    "vat": renewal["vat_amount"],
+                    "tot": renewal["total_amount"],
+                    "items": json.dumps(renewal["line_items_json"]),
+                    "seller_vat": DEFAULT_PLATFORM_VAT_NO,
+                    "qr_digest": renewal["qr_verification_digest"],
+                    "qr_b64": renewal["qr_payload_base64"],
+                },
+            )
+
+        if dunning["changed"]:
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE tenant_subscriptions
+                    SET status = :new_st,
+                        billing_status = CASE
+                            WHEN :new_st IN ('PAST_DUE', 'READ_ONLY_GRACE') THEN 'PAST_DUE'
+                            WHEN :new_st = 'SUSPENDED' THEN 'EXPIRED'
+                            ELSE :new_st
+                        END,
+                        grace_ends_at = :grace_ends_at,
+                        last_dunning_stage = :stage,
+                        last_dunning_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = CAST(:sid AS uuid)
+                    """
+                ),
+                {
+                    "new_st": dunning["new_status"],
+                    "grace_ends_at": dunning["grace_ends_at"],
+                    "stage": dunning["dunning_stage"],
+                    "sid": sub_row["sub_id"],
+                },
+            )
+            if unpaid_inv:
+                await ctrl_db.execute(
+                    text(
+                        """
+                        UPDATE saas_invoices
+                        SET status = 'OVERDUE', updated_at = NOW()
+                        WHERE id = CAST(:iid AS uuid) AND status = 'ISSUED'
+                        """
+                    ),
+                    {"iid": unpaid_inv["id"]},
+                )
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO platform_audit_logs (
+                        actor_label, tenant_id, action, resource_type, resource_id, old_values, new_values
+                    )
+                    VALUES (
+                        'celery_billing_worker', CAST(:tid AS uuid), 'SUBSCRIPTION_DUNNING_TRANSITION',
+                        'tenant_subscriptions', :sid, CAST(:old_vals AS jsonb), CAST(:new_vals AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "tid": tenant.tenant_id,
+                    "sid": sub_row["sub_id"],
+                    "old_vals": json.dumps({"status": dunning["previous_status"]}),
+                    "new_vals": json.dumps(
+                        {
+                            "status": dunning["new_status"],
+                            "grace_ends_at": dunning["grace_ends_at"].isoformat()
+                            if dunning["grace_ends_at"]
+                            else None,
+                        }
+                    ),
+                },
+            )
+        await ctrl_db.commit()
+
+    if dunning["changed"]:
+        await invalidate_billing_entitlements_cache(
+            tenant.tenant_id,
+            slug=tenant.slug,
+            custom_domain=tenant.custom_domain,
+        )
+
+    # 5. Enqueue bilingual dunning reminders into the tenant's isolated `notification_outbox`
+    outbox_queued = 0
+    if cycle["outbox_notifications"] and admin_recipients:
+        async with session_maker() as tdb:
+            for notif in cycle["outbox_notifications"]:
+                for recipient in admin_recipients:
+                    await tdb.execute(
+                        text(
+                            """
+                            INSERT INTO notification_outbox (
+                                channel, recipient, subject, body, status, scheduled_at
+                            )
+                            VALUES (:channel, :recipient, :subject, :body, 'QUEUED', NOW())
+                            """
+                        ),
+                        {
+                            "channel": notif["channel"],
+                            "recipient": recipient,
+                            "subject": notif["subject"],
+                            "body": notif["body"],
+                        },
+                    )
+                    outbox_queued += 1
+            await tdb.commit()
+
+    return {
+        "tenant_slug": tenant.slug,
+        "active_students_count": snap["active_students_count"],
+        "active_teachers_count": snap["active_teachers_count"],
+        "calculated_overage_amount": float(snap["calculated_overage_amount"]),
+        "renewal_invoice_number": renewal["invoice_number"] if renewal else None,
+        "dunning_changed": dunning["changed"],
+        "new_subscription_status": dunning["new_status"],
+        "outbox_queued": outbox_queued,
+    }
+
+
+@celery_app.task(name="app.worker.run_tenant_saas_metering_and_dunning")
+def run_tenant_saas_metering_and_dunning(
+    tenant_slug: str,
+    past_due_grace_days: int = 7,
+    read_only_grace_days: int = 7,
+) -> dict[str, Any]:
+    """Runs daily SaaS usage metering, renewal invoicing, and dunning for a single tenant."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants(slug_filter=tenant_slug)
+        if not tenants:
+            return {"tenant_slug": tenant_slug, "skipped": True, "error": "Tenant not found or inactive."}
+        return await _meter_and_dun_tenant_async(
+            tenants[0],
+            past_due_grace_days=past_due_grace_days,
+            read_only_grace_days=read_only_grace_days,
+        )
+
+    return _run_async(_run())
+
+
+@celery_app.task(name="app.worker.run_daily_saas_metering_and_dunning")
+def run_daily_saas_metering_and_dunning(
+    past_due_grace_days: int = 7,
+    read_only_grace_days: int = 7,
+) -> dict[str, Any]:
+    """Periodic Celery Beat task snapshotting usage, issuing renewal invoices, and advancing dunning."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants()
+        results: list[dict[str, Any]] = []
+        for tenant in tenants:
+            try:
+                results.append(
+                    await _meter_and_dun_tenant_async(
+                        tenant,
+                        past_due_grace_days=past_due_grace_days,
+                        read_only_grace_days=read_only_grace_days,
+                    )
+                )
+            except Exception as exc:
+                logger.exception("[SAAS BILLING WORKER] Failed tenant=%s: %s", tenant.slug, exc)
+                results.append({"tenant_slug": tenant.slug, "error": str(exc)[:300]})
+        return {"tenants_scanned": len(tenants), "results": results}
+
+    return _run_async(_run())
+
+
+# ------------------------------------------------------------------
+# Async Public Tenant Self-Registration Provisioning Pipeline (Phase E10.2)
+# ------------------------------------------------------------------
+from app.modules.onboarding.service import (  # noqa: E402
+    provision_self_registered_tenant_async as _provision_self_registered_tenant_async,
+)
+# ------------------------------------------------------------------
+# Async Public Tenant Self-Registration Provisioning Pipeline (Phase E10.2)
+# ------------------------------------------------------------------
+async def _update_registration_progress(
+    registration_token: str,
+    *,
+    status_val: str,
+    progress_percent: int,
+    current_step: str,
+    tenant_id: str | None = None,
+    subscription_status: str | None = None,
+    live_url: str | None = None,
+    dns_instructions: dict[str, Any] | None = None,
+    error_message: str | None = None,
+) -> None:
+    async with ControlSessionLocal() as ctrl_db:
+        await ctrl_db.execute(
+            text(
+                """
+                UPDATE tenant_registrations
+                SET status = :st,
+                    progress_percent = :pct,
+                    current_step = :step,
+                    tenant_id = COALESCE(CAST(:tid AS uuid), tenant_id),
+                    subscription_status = COALESCE(:sub_st, subscription_status),
+                    live_url = COALESCE(:live_url, live_url),
+                    dns_instructions_json = COALESCE(CAST(:dns_json AS jsonb), dns_instructions_json),
+                    error_message = :err,
+                    updated_at = NOW()
+                WHERE registration_token = :token
+                """
+            ),
+            {
+                "st": status_val,
+                "pct": max(0, min(100, int(progress_percent))),
+                "step": current_step,
+                "tid": tenant_id,
+                "sub_st": subscription_status,
+                "live_url": live_url,
+                "dns_json": json.dumps(dns_instructions) if dns_instructions is not None else None,
+                "err": error_message[:500] if error_message else None,
+                "token": registration_token,
+            },
+        )
+        await ctrl_db.commit()
+
+
+@celery_app.task(name="app.worker.provision_self_registered_tenant")
+def provision_self_registered_tenant(registration_token: str) -> dict[str, Any]:
+    """Async Celery provisioning task for verified public self-registered school tenants."""
+    return _run_async(_provision_self_registered_tenant_async(registration_token))
+
+
+
+
+async def _seed_initial_school_super_admin(
+    *,
+    tenant_db_url: str,
+    ssl_mode: str,
+    admin_email: str,
+    admin_phone: str | None,
+    admin_full_name_en: str,
+    admin_full_name_ar: str,
+    admin_password_hash: str,
+    default_locale: str,
+) -> str:
+    """Creates the initial school SUPER_ADMIN account inside the newly seeded tenant DB."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    connect_args: dict[str, Any] = {"statement_cache_size": 0, "prepared_statement_cache_size": 0}
+    if ssl_mode in {"require", "verify-ca", "verify-full"}:
+        connect_args["ssl"] = "require"
+
+    engine = create_async_engine(tenant_db_url, connect_args=connect_args)
+    try:
+        async with engine.begin() as conn:
+            username_base = re.sub(r"[^a-z0-9._-]", "", admin_email.split("@")[0].lower()) or "admin"
+            username = username_base[:64]
+
+            user_id = (
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO users (
+                            username, email, phone, password_hash,
+                            full_name_en, full_name_ar, preferred_locale, is_active
+                        )
+                        VALUES (
+                            :username, :email, :phone, :pwd_hash,
+                            :name_en, :name_ar, :locale, TRUE
+                        )
+                        ON CONFLICT (email) DO UPDATE
+                        SET full_name_en = EXCLUDED.full_name_en,
+                            full_name_ar = EXCLUDED.full_name_ar,
+                            is_active = TRUE
+                        RETURNING id::text
+                        """
+                    ),
+                    {
+                        "username": username,
+                        "email": admin_email,
+                        "phone": admin_phone,
+                        "pwd_hash": admin_password_hash,
+                        "name_en": admin_full_name_en,
+                        "name_ar": admin_full_name_ar,
+                        "locale": default_locale,
+                    },
+                )
+            ).scalar_one()
+
+            role_id = (
+                await conn.execute(text("SELECT id FROM roles WHERE code = 'SUPER_ADMIN' LIMIT 1"))
+            ).scalar_one()
+
+            existing_assign = (
+                await conn.execute(
+                    text(
+                        """
+                        SELECT 1 FROM user_role_assignments
+                        WHERE user_id = CAST(:uid AS uuid)
+                          AND role_id = :rid
+                          AND campus_id IS NULL
+                        LIMIT 1
+                        """
+                    ),
+                    {"uid": user_id, "rid": role_id},
+                )
+            ).first()
+            if not existing_assign:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO user_role_assignments (user_id, role_id, campus_id)
+                        VALUES (CAST(:uid AS uuid), :rid, NULL)
+                        """
+                    ),
+                    {"uid": user_id, "rid": role_id},
+                )
+        return str(user_id)
+    finally:
+        await engine.dispose()
+
+
+async def _provision_self_registered_tenant_async(
+    registration_token: str,
+    *,
+    provision_db_fn: Any | None = None,
+    migrate_tenant_fn: Any | None = None,
+    seed_tenant_fn: Any | None = None,
+    seed_admin_fn: Any | None = None,
+) -> dict[str, Any]:
+    """End-to-end async provisioning orchestrator for self-registered tenants (Phase E10.2).
+
+    Steps:
+      1. Validate verified registration row & plan/coupon in Control Plane.
+      2. Provision isolated PostgreSQL DB (managed cluster OR verified external PostgreSQL).
+      3. Register tenant in `erp_control_plane.tenants` (`PROVISIONING`).
+      4. Run `alembic_tenant` single-head migrations (`0015_tenant_landing_motion`) and log in `tenant_migrations`.
+      5. Seed initial campus, branding, Chart of Accounts, RBAC roles, default approval workflows,
+         and initial school `SUPER_ADMIN` user + Control Plane `global_user_directory`.
+      6. Initialize `TRIALING` or `ACTIVE` subscription via E10.1 billing service.
+      7. Generate DNS verification instructions if `custom_domain` was supplied, activate tenant,
+         invalidate Redis `tenant:meta:*` caches, and return live `{slug}.edu-ye.online` URL.
+    """
+    import secrets as _secrets
+    from urllib.parse import quote_plus as _quote_plus
+
+    import asyncpg as _asyncpg
+
+    from app.core.billing_gate import invalidate_billing_entitlements_cache
+    from app.core.tenancy import encrypt_secret, invalidate_tenant_cache
+    from app.modules.onboarding.service import (
+        LATEST_TENANT_SCHEMA_VERSION,
+        build_custom_domain_dns_instructions,
+        build_initial_subscription_spec,
+        build_tenant_live_url,
+        decrypt_external_db_config_bundle,
+        generate_domain_verification_token,
+        get_platform_base_domain,
+        probe_external_postgres_readiness,
+    )
+    from manage import _direct_pg_target, _run_alembic_upgrade_head
+    from seed_tenant import seed_tenant_database
+
+    # 1. Load registration, selected SaaS plan, and optional coupon
+    async with ControlSessionLocal() as ctrl_db:
+        reg = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, registration_token, school_name_en, school_name_ar,
+                           slug, institution_sector, institution_type, default_locale, currency_code,
+                           admin_full_name_en, admin_full_name_ar, admin_email, admin_phone,
+                           admin_password_hash, saas_plan_code, coupon_code,
+                           db_hosting_mode, external_db_config_encrypted,
+                           custom_domain, custom_domain_verification_token,
+                           status, verified_at, tenant_id::text AS tenant_id, live_url,
+                           dns_instructions_json
+                    FROM tenant_registrations
+                    WHERE registration_token = :token
+                    LIMIT 1
+                    """
+                ),
+                {"token": registration_token},
+            )
+        ).mappings().first()
+
+        if not reg:
+            return {"status": "NOT_FOUND", "registration_token": registration_token}
+
+        if reg["status"] == "COMPLETED" and reg["tenant_id"]:
+            return {
+                "status": "COMPLETED",
+                "registration_token": registration_token,
+                "tenant_id": reg["tenant_id"],
+                "slug": reg["slug"],
+                "live_url": reg["live_url"] or build_tenant_live_url(reg["slug"]),
+                "dns_instructions": reg["dns_instructions_json"],
+            }
+
+        if not reg["verified_at"] and reg["status"] == "PENDING_VERIFICATION":
+            return {
+                "status": "PENDING_VERIFICATION",
+                "registration_token": registration_token,
+                "error": "Registration email OTP has not been verified yet.",
+            }
+
+        plan_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, code, name_en, name_ar, billing_cycle, currency_code,
+                           base_price, price_per_student, price_per_teacher,
+                           included_students, included_teachers, allow_overage_billing,
+                           storage_quota_mb, ai_token_quota, trial_days,
+                           COALESCE(included_modules_json, '{}'::jsonb) AS included_modules_json,
+                           allow_external_db, allow_custom_domain, hide_platform_branding,
+                           sector_scope
+                    FROM saas_plans
+                    WHERE UPPER(code) = :code AND is_active = TRUE
+                    LIMIT 1
+                    """
+                ),
+                {"code": str(reg["saas_plan_code"]).upper()},
+            )
+        ).mappings().first()
+
+        if not plan_row:
+            await _update_registration_progress(
+                registration_token,
+                status_val="FAILED",
+                progress_percent=100,
+                current_step="PLAN_LOOKUP_FAILED",
+                error_message=f"Selected SaaS plan '{reg['saas_plan_code']}' is unavailable.",
+            )
+            return {"status": "FAILED", "error": "Selected SaaS plan unavailable."}
+
+        coupon_row = None
+        if reg["coupon_code"]:
+            c_rec = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, discount_type, discount_value,
+                               max_redemptions, redemptions_count, valid_until, is_active
+                        FROM saas_coupons
+                        WHERE UPPER(code) = :code
+                        LIMIT 1
+                        """
+                    ),
+                    {"code": str(reg["coupon_code"]).upper()},
+                )
+            ).mappings().first()
+            if c_rec:
+                coupon_row = dict(c_rec)
+
+    slug = str(reg["slug"]).strip().lower()
+    base_domain = get_platform_base_domain()
+    live_url = build_tenant_live_url(slug, base_domain=base_domain)
+    custom_domain = reg["custom_domain"]
+    domain_verify_token = reg["custom_domain_verification_token"]
+    dns_instructions = reg["dns_instructions_json"]
+    if custom_domain:
+        if not domain_verify_token:
+            domain_verify_token = generate_domain_verification_token()
+        if not dns_instructions:
+            dns_instructions = build_custom_domain_dns_instructions(
+                custom_domain=custom_domain,
+                slug=slug,
+                verification_token=domain_verify_token,
+                base_domain=base_domain,
+            )
+
+    try:
+        # 2. Provision isolated PostgreSQL DB (MANAGED_CLUSTER vs EXTERNAL_POSTGRES)
+        await _update_registration_progress(
+            registration_token,
+            status_val="PROVISIONING_DB",
+            progress_percent=35,
+            current_step="PROVISIONING_ISOLATED_DATABASE",
+        )
+
+        db_ca_cert_encrypted: str | None = None
+        pool_size = 10
+        max_overflow = 10
+
+        if reg["db_hosting_mode"] == "EXTERNAL_POSTGRES":
+            ext_cfg = decrypt_external_db_config_bundle(reg["external_db_config_encrypted"])
+            if provision_db_fn is not None:
+                await provision_db_fn(mode="EXTERNAL_POSTGRES", config=ext_cfg)
+            else:
+                await probe_external_postgres_readiness(
+                    db_host=ext_cfg["db_host"],
+                    db_port=int(ext_cfg["db_port"]),
+                    db_name=ext_cfg["db_name"],
+                    db_user=ext_cfg["db_user"],
+                    db_password=ext_cfg["db_password"],
+                    db_ssl_mode=ext_cfg["db_ssl_mode"],
+                    ca_cert_pem=ext_cfg.get("ca_cert_pem"),
+                    pool_size=int(ext_cfg.get("pool_size", 10)),
+                    max_overflow=int(ext_cfg.get("max_overflow", 10)),
+                    statement_cache_size=0,
+                )
+            db_provisioning_mode = "EXTERNAL_DEDICATED"
+            db_host = ext_cfg["db_host"]
+            db_port = int(ext_cfg["db_port"])
+            db_name = ext_cfg["db_name"]
+            db_user = ext_cfg["db_user"]
+            db_password = ext_cfg["db_password"]
+            db_ssl_mode = ext_cfg["db_ssl_mode"]
+            pool_size = int(ext_cfg.get("pool_size", 10))
+            max_overflow = int(ext_cfg.get("max_overflow", 10))
+            if ext_cfg.get("ca_cert_pem"):
+                db_ca_cert_encrypted = encrypt_secret(ext_cfg["ca_cert_pem"])
+        else:
+            safe_ident = slug.replace("-", "_")
+            db_provisioning_mode = "MANAGED_CLUSTER"
+            db_name = f"tenant_{safe_ident}"[:63]
+            db_user = f"usr_{safe_ident}"[:63]
+            db_password = _secrets.token_urlsafe(24)
+            db_host = "pgbouncer"
+            db_port = 6432
+            db_ssl_mode = "prefer"
+
+            if provision_db_fn is not None:
+                await provision_db_fn(
+                    mode="MANAGED_CLUSTER",
+                    config={"db_name": db_name, "db_user": db_user, "db_password": db_password},
+                )
+            else:
+                admin_parsed = urlparse(settings.POSTGRES_ADMIN_URL.replace("+asyncpg", ""))
+                admin_conn = await _asyncpg.connect(
+                    host=admin_parsed.hostname or "postgres",
+                    port=admin_parsed.port or 5432,
+                    database=(admin_parsed.path or "/postgres").lstrip("/") or "postgres",
+                    user=admin_parsed.username or "erp_admin",
+                    password=admin_parsed.password or "",
+                    timeout=15.0,
+                )
+                try:
+                    role_exists = await admin_conn.fetchval(
+                        "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)", db_user
+                    )
+                    if not role_exists:
+                        escaped_pwd = db_password.replace("'", "''")
+                        await admin_conn.execute(
+                            f"CREATE ROLE {db_user} WITH LOGIN PASSWORD '{escaped_pwd}'"
+                        )
+                    db_exists = await admin_conn.fetchval(
+                        "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", db_name
+                    )
+                    if not db_exists:
+                        await admin_conn.execute(f"CREATE DATABASE {db_name} OWNER {db_user}")
+                finally:
+                    await admin_conn.close()
+
+        db_password_encrypted = encrypt_secret(db_password)
+        plan_modules = dict(plan_row["included_modules_json"] or {})
+        plan_modules["public_school_mode"] = reg["institution_sector"] == "PUBLIC"
+
+        # 3. Create Control-Plane Tenant Record
+        async with ControlSessionLocal() as ctrl_db:
+            tenant_id = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        INSERT INTO tenants (
+                            slug, custom_domain, custom_domain_verification_token,
+                            custom_domain_cname_target, custom_domain_status,
+                            custom_domain_verified, custom_domain_tls_status,
+                            name_en, name_ar, institution_type, institution_sector,
+                            deployment_mode, db_provisioning_mode,
+                            db_host, db_port, db_name, db_user, db_password_encrypted,
+                            db_ssl_mode, db_ca_cert_encrypted, db_pool_size, db_max_overflow,
+                            db_statement_cache_size, status, enabled_modules,
+                            default_locale, currency_code, hide_platform_branding,
+                            storage_quota_mb
+                        )
+                        VALUES (
+                            :slug, :custom_domain, :dom_token,
+                            :cname_target, :dom_status,
+                            FALSE, :tls_status,
+                            :name_en, :name_ar, :inst_type, :sector,
+                            'CLOUD', :db_mode,
+                            :db_host, :db_port, :db_name, :db_user, :db_pwd_enc,
+                            :db_ssl, :db_ca_enc, :pool_size, :max_overflow,
+                            0, 'PROVISIONING', CAST(:enabled_modules AS jsonb),
+                            :locale, :currency, :hide_branding, :storage_quota
+                        )
+                        RETURNING id::text
+                        """
+                    ),
+                    {
+                        "slug": slug,
+                        "custom_domain": custom_domain,
+                        "dom_token": domain_verify_token,
+                        "cname_target": f"{slug}.{base_domain}" if custom_domain else None,
+                        "dom_status": "PENDING_DNS" if custom_domain else "NOT_CONFIGURED",
+                        "tls_status": "PENDING" if custom_domain else "NOT_CONFIGURED",
+                        "name_en": reg["school_name_en"],
+                        "name_ar": reg["school_name_ar"],
+                        "inst_type": reg["institution_type"],
+                        "sector": reg["institution_sector"],
+                        "db_mode": db_provisioning_mode,
+                        "db_host": db_host,
+                        "db_port": db_port,
+                        "db_name": db_name,
+                        "db_user": db_user,
+                        "db_pwd_enc": db_password_encrypted,
+                        "db_ssl": db_ssl_mode,
+                        "db_ca_enc": db_ca_cert_encrypted,
+                        "pool_size": pool_size,
+                        "max_overflow": max_overflow,
+                        "enabled_modules": json.dumps(plan_modules),
+                        "locale": reg["default_locale"],
+                        "currency": reg["currency_code"],
+                        "hide_branding": bool(plan_row["hide_platform_branding"]),
+                        "storage_quota": int(plan_row["storage_quota_mb"] or 5120),
+                    },
+                )
+            ).scalar_one()
+            await ctrl_db.commit()
+
+        # 4. Run `alembic_tenant` to single head (`0015_tenant_landing_motion`)
+        await _update_registration_progress(
+            registration_token,
+            status_val="MIGRATING_SCHEMA",
+            progress_percent=55,
+            current_step="RUNNING_ALEMBIC_TENANT_HEAD",
+            tenant_id=tenant_id,
+        )
+
+        direct_host, direct_port = _direct_pg_target(db_host, db_port)
+        direct_tenant_url = (
+            f"postgresql+asyncpg://{_quote_plus(db_user)}:{_quote_plus(db_password)}"
+            f"@{direct_host}:{direct_port}/{db_name}"
+        )
+
+        mig_started = asyncio.get_running_loop().time()
+        if migrate_tenant_fn is not None:
+            applied_rev = await migrate_tenant_fn(direct_tenant_url, db_ssl_mode)
+        else:
+            proc = await asyncio.to_thread(_run_alembic_upgrade_head, direct_tenant_url, db_ssl_mode)
+            if proc.returncode != 0:
+                err_txt = (proc.stderr or proc.stdout or "Alembic tenant upgrade failed").strip()
+                raise RuntimeError(f"Tenant schema migration failed: {err_txt[:300]}")
+            applied_rev = LATEST_TENANT_SCHEMA_VERSION
+        mig_duration_ms = max(1, int((asyncio.get_running_loop().time() - mig_started) * 1000))
+
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO tenant_migrations (
+                        tenant_id, from_revision, to_revision, status, duration_ms, finished_at
+                    )
+                    VALUES (CAST(:tid AS uuid), NULL, :to_rev, 'SUCCEEDED', :dur, NOW())
+                    """
+                ),
+                {"tid": tenant_id, "to_rev": applied_rev, "dur": mig_duration_ms},
+            )
+            await ctrl_db.execute(
+                text("UPDATE tenants SET schema_version = :rev, updated_at = NOW() WHERE id = CAST(:tid AS uuid)"),
+                {"rev": applied_rev, "tid": tenant_id},
+            )
+            await ctrl_db.commit()
+
+        # 5. Seed initial campus, RBAC roles, default approval workflows & initial SUPER_ADMIN
+        await _update_registration_progress(
+            registration_token,
+            status_val="SEEDING_TENANT",
+            progress_percent=72,
+            current_step="SEEDING_CAMPUS_ADMIN_RBAC_WORKFLOWS",
+            tenant_id=tenant_id,
+        )
+
+        if seed_tenant_fn is not None:
+            await seed_tenant_fn(
+                tenant_db_url=direct_tenant_url,
+                institution_sector=reg["institution_sector"],
+                institution_type=reg["institution_type"],
+                name_en=reg["school_name_en"],
+                name_ar=reg["school_name_ar"],
+                tenant_slug=slug,
+            )
+        else:
+            await seed_tenant_database(
+                tenant_db_url=direct_tenant_url,
+                institution_sector=reg["institution_sector"],
+                institution_type=reg["institution_type"],
+                name_en=reg["school_name_en"],
+                name_ar=reg["school_name_ar"],
+                tenant_slug=slug,
+            )
+
+        admin_seeder = seed_admin_fn or _seed_initial_school_super_admin
+        await admin_seeder(
+            tenant_db_url=direct_tenant_url,
+            ssl_mode=db_ssl_mode,
+            admin_email=reg["admin_email"],
+            admin_phone=reg["admin_phone"],
+            admin_full_name_en=reg["admin_full_name_en"],
+            admin_full_name_ar=reg["admin_full_name_ar"],
+            admin_password_hash=reg["admin_password_hash"],
+            default_locale=reg["default_locale"],
+        )
+
+        # 6. Initialize E10.1 SaaS Subscription (`TRIALING` or `ACTIVE`) & Global Directory
+        await _update_registration_progress(
+            registration_token,
+            status_val="INITIALIZING_BILLING",
+            progress_percent=88,
+            current_step="INITIALIZING_SAAS_SUBSCRIPTION",
+            tenant_id=tenant_id,
+        )
+
+        sub_spec = build_initial_subscription_spec(
+            plan=dict(plan_row),
+            coupon=coupon_row,
+        )
+        async with ControlSessionLocal() as ctrl_db:
+            sub_id = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        INSERT INTO tenant_subscriptions (
+                            tenant_id, plan_id, plan_code, max_students, max_campuses,
+                            custom_domain_allowed, external_db_allowed, white_label_allowed,
+                            valid_until, billing_status, status,
+                            current_period_start, current_period_end,
+                            auto_renew, coupon_id, custom_overrides_json
+                        )
+                        VALUES (
+                            CAST(:tid AS uuid), CAST(:pid AS uuid), :pcode, :max_stu, 5,
+                            :allow_dom, :allow_ext, :allow_wl,
+                            :valid_until, :legacy_st, :st,
+                            :p_start, :p_end,
+                            TRUE, CAST(:cid AS uuid), '{}'::jsonb
+                        )
+                        RETURNING id::text
+                        """
+                    ),
+                    {
+                        "tid": tenant_id,
+                        "pid": plan_row["id"],
+                        "pcode": plan_row["code"],
+                        "max_stu": max(1, int(plan_row["included_students"] or 250)),
+                        "allow_dom": bool(plan_row["allow_custom_domain"]),
+                        "allow_ext": bool(plan_row["allow_external_db"]),
+                        "allow_wl": bool(plan_row["hide_platform_branding"]),
+                        "valid_until": sub_spec["valid_until"],
+                        "legacy_st": sub_spec["legacy_billing_status"],
+                        "st": sub_spec["status"],
+                        "p_start": sub_spec["current_period_start"],
+                        "p_end": sub_spec["current_period_end"],
+                        "cid": coupon_row["id"] if coupon_row else None,
+                    },
+                )
+            ).scalar_one()
+
+            inv = sub_spec.get("invoice")
+            if inv is not None:
+                await ctrl_db.execute(
+                    text(
+                        """
+                        INSERT INTO saas_invoices (
+                            invoice_number, tenant_id, subscription_id, plan_id, coupon_id,
+                            invoice_type, status, currency_code,
+                            billing_period_start, billing_period_end, due_date,
+                            subtotal_amount, discount_amount, tax_rate_percent, vat_amount, total_amount,
+                            line_items_json, seller_vat_number, qr_verification_digest, qr_payload_base64
+                        )
+                        VALUES (
+                            :inv_no, CAST(:tid AS uuid), CAST(:sid AS uuid), CAST(:pid AS uuid), CAST(:cid AS uuid),
+                            'NEW_SUBSCRIPTION', 'ISSUED', :cur,
+                            :p_start, :p_end, :due_date,
+                            :sub, :disc, :tax_rate, :vat, :tot,
+                            CAST(:items AS jsonb), :seller_vat, :qr_digest, :qr_b64
+                        )
+                        """
+                    ),
+                    {
+                        "inv_no": inv["invoice_number"],
+                        "tid": tenant_id,
+                        "sid": sub_id,
+                        "pid": plan_row["id"],
+                        "cid": coupon_row["id"] if coupon_row else None,
+                        "cur": inv["currency_code"],
+                        "p_start": inv["billing_period_start"],
+                        "p_end": inv["billing_period_end"],
+                        "due_date": inv["due_date"],
+                        "sub": inv["subtotal_amount"],
+                        "disc": inv["discount_amount"],
+                        "tax_rate": inv["tax_rate_percent"],
+                        "vat": inv["vat_amount"],
+                        "tot": inv["total_amount"],
+                        "items": json.dumps(inv["line_items_json"]),
+                        "seller_vat": inv["seller_vat_number"],
+                        "qr_digest": inv["qr_verification_digest"],
+                        "qr_b64": inv["qr_payload_base64"],
+                    },
+                )
+
+            if coupon_row:
+                await ctrl_db.execute(
+                    text(
+                        """
+                        UPDATE saas_coupons
+                        SET redemptions_count = redemptions_count + 1, updated_at = NOW()
+                        WHERE id = CAST(:cid AS uuid)
+                        """
+                    ),
+                    {"cid": coupon_row["id"]},
+                )
+
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO global_user_directory (identifier, tenant_id, role_summary)
+                    VALUES (:ident, CAST(:tid AS uuid), 'SUPER_ADMIN')
+                    ON CONFLICT (identifier, tenant_id) DO NOTHING
+                    """
+                ),
+                {"ident": reg["admin_email"].lower(), "tid": tenant_id},
+            )
+
+            # 7. Activate Tenant & Record Immutable Control-Plane Audit Event
+            await ctrl_db.execute(
+                text("UPDATE tenants SET status = 'ACTIVE', updated_at = NOW() WHERE id = CAST(:tid AS uuid)"),
+                {"tid": tenant_id},
+            )
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO platform_audit_logs (
+                        actor_label, tenant_id, action, resource_type, resource_id, new_values
+                    )
+                    VALUES (
+                        'celery_onboarding_worker', CAST(:tid AS uuid), 'TENANT_SELF_PROVISIONED',
+                        'tenants', :tid, CAST(:vals AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "tid": tenant_id,
+                    "vals": json.dumps(
+                        {
+                            "slug": slug,
+                            "live_url": live_url,
+                            "db_provisioning_mode": db_provisioning_mode,
+                            "saas_plan_code": plan_row["code"],
+                            "subscription_status": sub_spec["status"],
+                            "custom_domain": custom_domain,
+                            "schema_version": applied_rev,
+                        }
+                    ),
+                },
+            )
+            await ctrl_db.commit()
+
+        await _update_registration_progress(
+            registration_token,
+            status_val="COMPLETED",
+            progress_percent=100,
+            current_step="READY",
+            tenant_id=tenant_id,
+            subscription_status=sub_spec["status"],
+            live_url=live_url,
+            dns_instructions=dns_instructions,
+        )
+
+        await invalidate_tenant_cache(slug, custom_domain)
+        await invalidate_billing_entitlements_cache(tenant_id, slug=slug, custom_domain=custom_domain)
+
+        return {
+            "status": "COMPLETED",
+            "registration_token": registration_token,
+            "tenant_id": tenant_id,
+            "slug": slug,
+            "live_url": live_url,
+            "schema_version": applied_rev,
+            "subscription_status": sub_spec["status"],
+            "custom_domain": custom_domain,
+            "dns_instructions": dns_instructions,
+        }
+    except Exception as exc:
+        safe_err = re.sub(r"://[^@\s]+@", "://***:***@", str(exc))[:450]
+        logger.exception("[ONBOARDING WORKER] Provisioning failed for token=%s: %s", registration_token, safe_err)
+        await _update_registration_progress(
+            registration_token,
+            status_val="FAILED",
+            progress_percent=100,
+            current_step="PROVISIONING_FAILED",
+            error_message=safe_err,
+        )
+        return {
+            "status": "FAILED",
+            "registration_token": registration_token,
+            "slug": slug,
+            "error": safe_err,
+        }
+
+
+@celery_app.task(name="app.worker.provision_self_registered_tenant")
+def provision_self_registered_tenant(registration_token: str) -> dict[str, Any]:
+    """Async Celery provisioning task for verified public self-registered school tenants."""
+    return _run_async(_provision_self_registered_tenant_async(registration_token))
 
 
 
