@@ -89,6 +89,14 @@ export interface InstitutionTerms {
   entityDefiniteAr: string;
   /** Arabic noun with لـ preposition (e.g. للمدرسة، للجامعة، للمعهد، للروضة، للمجموعة) */
   entityForAr: string;
+  /** Arabic possessive noun (e.g. مدرستك، جامعتك، معهدك، روضتك، مجموعتك) */
+  possessiveEntityAr: string;
+  /** English possessive noun (e.g. your school, your university, your institute) */
+  possessiveEntityEn: string;
+  /** Institution-specific license placeholder (MOE-2026-441 / MOHE-2026-441 / TVET-2026-441) */
+  licensePlaceholder: string;
+  accreditationPlaceholderAr: string;
+  accreditationPlaceholderEn: string;
   entityTypeLabel: string;
   academicUnits: string;
   sectionsLabel: string;
@@ -127,6 +135,13 @@ export interface InstitutionTerms {
   inventoryStudioTitle: string;
   textbooksLabel: string;
   transportLabel: string;
+  clinicTitle: string;
+  walletCanteenTitle: string;
+  walletPosTransactionsLabel: string;
+  campusLifeHubTitle: string;
+  substitutionsLabel: string;
+  eventsLabel: string;
+  behaviorLogLabel: string;
   wholeEntityLabel: string;
   defaultLevelType: "K12_GRADE" | "UNIVERSITY_PROGRAM" | "TRAINING_PROGRAM" | "EARLY_CHILDHOOD";
   defaultStageCode: string;
@@ -274,6 +289,30 @@ export const WORKSPACE_MODULE_CATALOG: WorkspaceModuleMeta[] = [
     description_en: "Add/drop credit-hour advising for colleges & universities",
   },
   {
+    key: "higher_ed_admissions",
+    group: "academics",
+    label_ar: "القبول الجامعي وشؤون الطلاب",
+    label_en: "University Admissions & Student Affairs",
+    description_ar: "بوابة التنسيق والقبول الجامعي، التخصصات المعتمدة، السجل الأكاديمي، والبطاقات الجامعية",
+    description_en: "Higher-ed admissions portal, MOHE specializations catalog, advising & student affairs",
+  },
+  {
+    key: "stackable_credentials",
+    group: "academics",
+    label_ar: "الشهادات التراكمية والمهنية",
+    label_en: "Stackable & Professional Credentials",
+    description_ar: "المسارات التراكمية والشهادات المهنية الموثّقة برمز QR",
+    description_en: "Stackable pathways, micro-credentials, and QR-verified professional certificates",
+  },
+  {
+    key: "cefr_language_tests",
+    group: "academics",
+    label_ar: "اختبارات تحديد المستوى CEFR",
+    label_en: "CEFR Language Placement Tests",
+    description_ar: "اختبارات اللغات الأربعة (استماع، قراءة، كتابة، تحدث) وتحديد المستوى الدولي A1–C2",
+    description_en: "4-skill language placement assessments mapped to international CEFR A1–C2 levels",
+  },
+  {
     key: "textbook_kits",
     group: "academics",
     label_ar: "حقائب الكتب الدراسية",
@@ -306,12 +345,28 @@ export const WORKSPACE_MODULE_CATALOG: WorkspaceModuleMeta[] = [
     description_en: "Restricted endowments, donor grants & sponsored tuition (3115/4125)",
   },
   {
+    key: "corporate_team_licenses",
+    group: "finance",
+    label_ar: "تراخيص وتدريب المؤسسات For Teams",
+    label_en: "Corporate Training & For Teams Licenses",
+    description_ar: "إدارة عقود تدريب الشركات والمؤسسات ومقاعد الفرق وإيرادات 4130",
+    description_en: "B2B corporate seat licensing, team onboarding, and 4130 training revenue tracking",
+  },
+  {
     key: "group_consolidation",
     group: "finance",
     label_ar: "توحيد الميزانيات للفروع",
     label_en: "Multi-Campus Consolidation",
     description_ar: "التقارير المالية الموحدة على مستوى المجموعة التعليمية",
     description_en: "Consolidated multi-branch executive financial reporting",
+  },
+  {
+    key: "biometric_attendance",
+    group: "operations",
+    label_ar: "أجهزة البصمة والحضور والرواتب",
+    label_en: "Biometric Attendance & Payroll Sync",
+    description_ar: "ربط أجهزة البصمة وحضور الطلاب والكادر والربط المباشر مع مسير الرواتب",
+    description_en: "Biometric devices, daily attendance tracking, and direct payroll integration",
   },
   {
     key: "transport",
@@ -446,6 +501,7 @@ export function getSectorInstitutionPolicyClient(
   const isK12 = institution_type === "K12_SCHOOL";
   const isCollege = institution_type === "COLLEGE_UNIVERSITY";
   const isGroup = institution_type === "MULTI_CAMPUS_GROUP";
+  const isTraining = institution_type === "TRAINING_INSTITUTE";
   const isKg = institution_type === "KINDERGARTEN_NURSERY";
 
   return {
@@ -463,6 +519,11 @@ export function getSectorInstitutionPolicyClient(
       government_appropriations: sector_type === "PUBLIC",
       donor_funds: sector_type === "NON_PROFIT",
       credit_hour_registration: isCollege,
+      higher_ed_admissions: isCollege,
+      stackable_credentials: isCollege || isTraining || isGroup,
+      cefr_language_tests: !isKg,
+      corporate_team_licenses: isCollege || isTraining || isGroup,
+      biometric_attendance: true,
       nursery_care_log: isKg,
       transport: isK12 || isGroup || isKg,
       canteen_wallet: isK12 || isGroup || isCollege,
@@ -476,12 +537,203 @@ export function getSectorInstitutionPolicyClient(
   };
 }
 
+/**
+ * Returns institution-filtered & terminology-adapted workspace module cards for
+ * `InstitutionPolicySettingsPanel.tsx` so structurally incompatible cards
+ * (e.g., Kindergarten Care Log on Universities, or non-active sector equity engines)
+ * never clutter the workspace.
+ */
+export function getAdaptiveWorkspaceModules(
+  rawInstitutionType?: string | null,
+  rawSectorType?: string | null,
+  campusCount: number = 1,
+): WorkspaceModuleMeta[] {
+  const inst = normalizeInstitutionType(rawInstitutionType);
+  const sector = normalizeSectorType(rawSectorType);
+  const isCollege = inst === "COLLEGE_UNIVERSITY";
+  const isTraining = inst === "TRAINING_INSTITUTE";
+  const isKg = inst === "KINDERGARTEN_NURSERY";
+  const isGroup = inst === "MULTI_CAMPUS_GROUP";
+
+  const activeEquityKey =
+    sector === "PUBLIC"
+      ? "government_appropriations"
+      : sector === "NON_PROFIT"
+        ? "donor_funds"
+        : "shareholders_equity";
+
+  return WORKSPACE_MODULE_CATALOG.filter((mod) => {
+    // 1. Hide Kindergarten Care Log unless KINDERGARTEN_NURSERY or MULTI_CAMPUS_GROUP
+    if (mod.key === "nursery_care_log") {
+      return isKg || isGroup;
+    }
+    // 2. Show ONLY the active sector's equity/funding module
+    if (
+      mod.key === "shareholders_equity" ||
+      mod.key === "government_appropriations" ||
+      mod.key === "donor_funds"
+    ) {
+      return mod.key === activeEquityKey;
+    }
+    // 3. Hide Multi-Campus Consolidation unless MULTI_CAMPUS_GROUP or > 1 campus
+    if (mod.key === "group_consolidation") {
+      return isGroup || campusCount > 1;
+    }
+    // 4. Hide Higher-Ed-specific cards on K-12 & Kindergarten
+    if (mod.key === "credit_hour_registration" || mod.key === "higher_ed_admissions") {
+      return isCollege || isGroup;
+    }
+    // 5. Hide University Hostel on Kindergarten & Training Institutes
+    if (mod.key === "hostel") {
+      return isCollege || isGroup || inst === "K12_SCHOOL";
+    }
+    // 6. Hide stackable credentials / CEFR / corporate teams on Kindergarten
+    if (
+      mod.key === "stackable_credentials" ||
+      mod.key === "cefr_language_tests" ||
+      mod.key === "corporate_team_licenses"
+    ) {
+      return !isKg;
+    }
+    return true;
+  }).map((mod) => {
+    // Adapt shared operational card labels & descriptions by institution_type
+    if (mod.key === "canteen_wallet") {
+      if (isCollege) {
+        return {
+          ...mod,
+          label_ar: "المحفظة والكافتيريا الجامعية",
+          label_en: "University Wallet & Cafeteria POS",
+          description_ar: "محافظ الطلاب الجامعيين ونقاط البيع في الكافتيريا والمطعم الجامعي",
+          description_en: "Cashless student wallets and university cafeteria point-of-sale",
+        };
+      }
+      if (isTraining) {
+        return {
+          ...mod,
+          label_ar: "محفظة المتدرب والكافتيريا",
+          label_en: "Trainee Wallet & Café POS",
+          description_ar: "محافظ المتدربين ونقاط البيع والخدمات الداخلية بالمعهد",
+          description_en: "Trainee digital wallets and institute café point-of-sale",
+        };
+      }
+      if (isKg) {
+        return {
+          ...mod,
+          label_ar: "محفظة الطفل والوجبات الصحية",
+          label_en: "Child Wallet & Meals Plan",
+          description_ar: "إدارة رصيد الوجبات اليومية والأنشطة الإضافية للروضة",
+          description_en: "Daily healthy meal credits and nursery activity wallet",
+        };
+      }
+      return {
+        ...mod,
+        label_ar: "المحفظة والمقصف (POS)",
+        label_en: "Wallet & School Canteen POS",
+        description_ar: "محافظ الطلاب الإلكترونية ونقاط البيع في المقصف المدرسي",
+        description_en: "Cashless student wallets and school canteen point-of-sale",
+      };
+    }
+
+    if (mod.key === "transport") {
+      if (isCollege) {
+        return {
+          ...mod,
+          label_ar: "النقل الجامعي",
+          label_en: "University Shuttle & Transport",
+          description_ar: "خطوط النقل الجامعي وحافلات الحرم وتتبع الرحلات",
+          description_en: "Campus shuttle routes, university buses, and boarding logs",
+        };
+      }
+      if (isTraining) {
+        return {
+          ...mod,
+          label_ar: "النقل واللوجستيات",
+          label_en: "Institute Transport & Shuttles",
+          description_ar: "مسارات نقل المتدربين والرحلات الميدانية للمعهد",
+          description_en: "Trainee shuttle routes and field-visit transport",
+        };
+      }
+      if (isKg) {
+        return {
+          ...mod,
+          label_ar: "نقل وحافلات الروضة الآمنة",
+          label_en: "Safe Nursery Transport",
+          description_ar: "خطوط توصيل الأطفال مع توثيق الصعود والتسليم لولي الأمر",
+          description_en: "Child shuttle routes with verified guardian handover",
+        };
+      }
+      return {
+        ...mod,
+        label_ar: "الحافلات المدرسية",
+        label_en: "School Bus Fleet & Transport",
+        description_ar: "خطوط السير والحافلات المدرسية وتتبع الصعود والنزول",
+        description_en: "School bus routes, fleet management, and boarding attendance",
+      };
+    }
+
+    if (mod.key === "textbook_kits") {
+      if (isCollege) {
+        return {
+          ...mod,
+          label_ar: "المراجع والكتب الجامعية",
+          label_en: "University References & Course Packs",
+          description_ar: "إدارة المراجع الأكاديمية وحقائب المختبرات والمقررات الجامعية",
+          description_en: "Academic reference books, lab kits, and university course packs",
+        };
+      }
+      if (isTraining) {
+        return {
+          ...mod,
+          label_ar: "الحقائب التدريبية والأدلة",
+          label_en: "Training Manuals & Workshop Kits",
+          description_ar: "تسليم الحقائب التدريبية المطبوعة ومستلزمات الورش للمتدربين",
+          description_en: "Printed training manuals, handouts, and lab kit fulfillment",
+        };
+      }
+      if (isKg) {
+        return {
+          ...mod,
+          label_ar: "قصص ومستلزمات الروضة",
+          label_en: "Storybooks & Early Learning Kits",
+          description_ar: "توزيع القصص المصورة وحقائب الأنشطة الحسية للروضة",
+          description_en: "Illustrated storybooks and Montessori activity kits",
+        };
+      }
+      return {
+        ...mod,
+        label_ar: "حقائب الكتب الدراسية حسب الصف",
+        label_en: "Grade Textbook Kits",
+        description_ar: "توزيع وتسليم حزم الكتب المدرسية حسب الصف الدراسي",
+        description_en: "Grade-level textbook bundle fulfillment & custody",
+      };
+    }
+
+    if (mod.key === "hostel" && isCollege) {
+      return {
+        ...mod,
+        label_ar: "السكن الجامعي",
+        label_en: "University Dormitories & Housing",
+        description_ar: "إدارة مباني السكن الجامعي وتسكين الطلاب والغرف",
+        description_en: "University residence halls, room allocations, and campus housing",
+      };
+    }
+
+    return mod;
+  });
+}
+
 interface TermDictionaryEntry {
   ar: Omit<
     InstitutionTerms,
     | "type"
     | "entityDefiniteAr"
     | "entityForAr"
+    | "possessiveEntityAr"
+    | "possessiveEntityEn"
+    | "licensePlaceholder"
+    | "accreditationPlaceholderAr"
+    | "accreditationPlaceholderEn"
     | "adminEmailPlaceholder"
     | "exampleNameEn"
     | "exampleNameAr"
@@ -494,6 +746,11 @@ interface TermDictionaryEntry {
     | "type"
     | "entityDefiniteAr"
     | "entityForAr"
+    | "possessiveEntityAr"
+    | "possessiveEntityEn"
+    | "licensePlaceholder"
+    | "accreditationPlaceholderAr"
+    | "accreditationPlaceholderEn"
     | "adminEmailPlaceholder"
     | "exampleNameEn"
     | "exampleNameAr"
@@ -503,6 +760,11 @@ interface TermDictionaryEntry {
   >;
   entityDefiniteAr: string;
   entityForAr: string;
+  possessiveEntityAr: string;
+  possessiveEntityEn: string;
+  licensePlaceholder: string;
+  accreditationPlaceholderAr: string;
+  accreditationPlaceholderEn: string;
   adminEmailPlaceholder: string;
   exampleNameEn: string;
   exampleNameAr: string;
@@ -548,6 +810,13 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "استوديو المخزون والكتب المدرسية",
       textbooksLabel: "الكتب المدرسية",
       transportLabel: "النقل المدرسي",
+      clinicTitle: "العيادة المدرسية والإرشاد الطلابي",
+      walletCanteenTitle: "المحفظة الرقمية والمقصف المدرسي",
+      walletPosTransactionsLabel: "عمليات المقصف",
+      campusLifeHubTitle: "الاحتياط والسكن والفعاليات والجودة",
+      substitutionsLabel: "حصص الاحتياط وتبديل المعلمين",
+      eventsLabel: "الفعاليات المدرسية",
+      behaviorLogLabel: "ملاحظة سلوكية",
       wholeEntityLabel: "كامل المدرسة",
     },
     en: {
@@ -585,10 +854,22 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "Inventory & Textbooks Studio",
       textbooksLabel: "Textbooks",
       transportLabel: "School Transport",
+      clinicTitle: "School Clinic & Counseling",
+      walletCanteenTitle: "Student Wallets & Canteen POS",
+      walletPosTransactionsLabel: "Canteen POS Transactions",
+      campusLifeHubTitle: "Substitutions, Hostel, Events & QA",
+      substitutionsLabel: "Teacher Substitutions",
+      eventsLabel: "School Events",
+      behaviorLogLabel: "Behavior Log",
       wholeEntityLabel: "Whole School",
     },
     entityDefiniteAr: "المدرسة",
     entityForAr: "للمدرسة",
+    possessiveEntityAr: "مدرستك",
+    possessiveEntityEn: "your school",
+    licensePlaceholder: "MOE-2026-441",
+    accreditationPlaceholderAr: "وزارة التربية والتعليم / هيئة الاعتماد",
+    accreditationPlaceholderEn: "Ministry of Education / Cognia",
     adminEmailPlaceholder: "principal@alamal.edu.ye",
     exampleNameEn: "Al-Amal International School",
     exampleNameAr: "مدارس الأمل الدولية",
@@ -632,6 +913,13 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "استوديو المختبرات والمراجع والمخزون",
       textbooksLabel: "المراجع الجامعية",
       transportLabel: "النقل الجامعي",
+      clinicTitle: "العيادة الجامعية والإرشاد الأكاديمي",
+      walletCanteenTitle: "المحفظة الإلكترونية والكافتيريا الجامعية",
+      walletPosTransactionsLabel: "عمليات الكافتيريا الجامعية",
+      campusLifeHubTitle: "السكن الجامعي والفعاليات والجودة الأكاديمية",
+      substitutionsLabel: "تغطية المحاضرات البديلة",
+      eventsLabel: "الفعاليات الجامعية والأنشطة الطلابية",
+      behaviorLogLabel: "ملاحظة أكاديمية / انضباطية",
       wholeEntityLabel: "كامل الجامعة",
     },
     en: {
@@ -669,10 +957,22 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "University Labs & Inventory Studio",
       textbooksLabel: "University References",
       transportLabel: "University Transport",
+      clinicTitle: "University Clinic & Academic Advising",
+      walletCanteenTitle: "University Wallet & Cafeteria POS",
+      walletPosTransactionsLabel: "Cafeteria POS Transactions",
+      campusLifeHubTitle: "University Housing, Events & Academic QA",
+      substitutionsLabel: "Substitute Lecture Coverage",
+      eventsLabel: "University Events & Student Activities",
+      behaviorLogLabel: "Academic Advising / Conduct Note",
       wholeEntityLabel: "Whole University",
     },
     entityDefiniteAr: "الجامعة",
     entityForAr: "للجامعة",
+    possessiveEntityAr: "جامعتك",
+    possessiveEntityEn: "your university",
+    licensePlaceholder: "MOHE-2026-441",
+    accreditationPlaceholderAr: "وزارة التعليم العالي / مجلس الاعتماد الأكاديمي",
+    accreditationPlaceholderEn: "Ministry of Higher Education (MOHE) / Academic Accreditation Council",
     adminEmailPlaceholder: "dean@mustaqbal.edu.ye",
     exampleNameEn: "Al-Mustaqbal University",
     exampleNameAr: "جامعة المستقبل الأهلية",
@@ -716,6 +1016,13 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "استوديو المخزون والكتب الدراسية",
       textbooksLabel: "الكتب الدراسية",
       transportLabel: "النقل المدرسي",
+      clinicTitle: "العيادة والإرشاد الطلابي",
+      walletCanteenTitle: "المحفظة الرقمية ونقاط البيع",
+      walletPosTransactionsLabel: "عمليات نقاط البيع",
+      campusLifeHubTitle: "الاحتياط والسكن والفعاليات والجودة",
+      substitutionsLabel: "تغطية الحصص والبدائل",
+      eventsLabel: "فعاليات المجموعة التعليمية",
+      behaviorLogLabel: "ملاحظة سلوكية",
       wholeEntityLabel: "كامل المجموعة",
     },
     en: {
@@ -753,10 +1060,22 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "Inventory & Textbooks Studio",
       textbooksLabel: "Textbooks",
       transportLabel: "Campus Transport",
+      clinicTitle: "Campus Clinic & Counseling",
+      walletCanteenTitle: "Student Wallets & Campus POS",
+      walletPosTransactionsLabel: "Campus POS Transactions",
+      campusLifeHubTitle: "Substitutions, Housing, Events & QA",
+      substitutionsLabel: "Substitute Coverage",
+      eventsLabel: "Group Events",
+      behaviorLogLabel: "Behavior Log",
       wholeEntityLabel: "Whole Group",
     },
     entityDefiniteAr: "المجموعة",
     entityForAr: "للمجموعة",
+    possessiveEntityAr: "مجموعتك التعليمية",
+    possessiveEntityEn: "your educational group",
+    licensePlaceholder: "MOE-2026-441",
+    accreditationPlaceholderAr: "وزارة التربية والتعليم / هيئة الاعتماد",
+    accreditationPlaceholderEn: "Ministry of Education / Cognia",
     adminEmailPlaceholder: "director@alruwad.edu.ye",
     exampleNameEn: "Al-Ruwad Educational Group",
     exampleNameAr: "مجموعة الرواد التعليمية",
@@ -800,6 +1119,13 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "استوديو المستودع والحقائب التدريبية",
       textbooksLabel: "الحقائب التدريبية",
       transportLabel: "النقل واللوجستيات",
+      clinicTitle: "الإسعافات الأولية والإرشاد التدريبي",
+      walletCanteenTitle: "محفظة المتدرب والكافتيريا",
+      walletPosTransactionsLabel: "عمليات الكافتيريا",
+      campusLifeHubTitle: "المدربون البدلاء والفعاليات وضمان الجودة",
+      substitutionsLabel: "تغطية الجلسات التدريبية البديلة",
+      eventsLabel: "الورش والفعاليات التدريبية",
+      behaviorLogLabel: "ملاحظة التزام تدريبي",
       wholeEntityLabel: "كامل المعهد",
     },
     en: {
@@ -837,10 +1163,22 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "Inventory & Training Kits Studio",
       textbooksLabel: "Training Manuals",
       transportLabel: "Institute Transport",
+      clinicTitle: "First Aid & Trainee Advising",
+      walletCanteenTitle: "Trainee Wallet & Café POS",
+      walletPosTransactionsLabel: "Café POS Transactions",
+      campusLifeHubTitle: "Substitute Trainers, Events & QA",
+      substitutionsLabel: "Substitute Session Coverage",
+      eventsLabel: "Workshops & Institute Events",
+      behaviorLogLabel: "Trainee Conduct / Progress Note",
       wholeEntityLabel: "Whole Institute",
     },
     entityDefiniteAr: "المعهد",
     entityForAr: "للمعهد",
+    possessiveEntityAr: "معهدك",
+    possessiveEntityEn: "your institute",
+    licensePlaceholder: "TVET-2026-441",
+    accreditationPlaceholderAr: "وزارة التعليم الفني والتدريب المهني (TVET)",
+    accreditationPlaceholderEn: "Technical & Vocational Education Authority (TVET)",
     adminEmailPlaceholder: "director@ibdaa-training.ye",
     exampleNameEn: "Ibdaa Technical Training Institute",
     exampleNameAr: "معهد الإبداع للتدريب التقني",
@@ -884,6 +1222,13 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "استوديو مستلزمات وقصص الروضة",
       textbooksLabel: "القصص والوسائل التعليمية",
       transportLabel: "نقل الروضة",
+      clinicTitle: "عيادة الطفولة والرعاية الصحية",
+      walletCanteenTitle: "محفظة الطفل والوجبات الصحية",
+      walletPosTransactionsLabel: "عمليات الوجبات والأنشطة",
+      campusLifeHubTitle: "المربيات البديلات والفعاليات والجودة",
+      substitutionsLabel: "تغطية المربيات البديلات",
+      eventsLabel: "فعاليات وأنشطة الروضة",
+      behaviorLogLabel: "ملاحظة رعاية وسلوك",
       wholeEntityLabel: "كامل الروضة",
     },
     en: {
@@ -921,10 +1266,22 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       inventoryStudioTitle: "Kindergarten Supplies & Kits Studio",
       textbooksLabel: "Storybooks & Kits",
       transportLabel: "Kindergarten Transport",
+      clinicTitle: "Child Health & Nursery Clinic",
+      walletCanteenTitle: "Child Wallet & Meals Plan",
+      walletPosTransactionsLabel: "Meal & Activity Transactions",
+      campusLifeHubTitle: "Educator Coverage, Events & QA",
+      substitutionsLabel: "Substitute Educator Coverage",
+      eventsLabel: "Kindergarten Events",
+      behaviorLogLabel: "Care & Behavior Note",
       wholeEntityLabel: "Whole Kindergarten",
     },
     entityDefiniteAr: "الروضة",
     entityForAr: "للروضة",
+    possessiveEntityAr: "روضتك",
+    possessiveEntityEn: "your kindergarten",
+    licensePlaceholder: "MOE-KG-2026-441",
+    accreditationPlaceholderAr: "وزارة التربية والتعليم — إدارة رياض الأطفال",
+    accreditationPlaceholderEn: "Early Childhood Education Directorate",
     adminEmailPlaceholder: "director@futurebuds.ye",
     exampleNameEn: "Future Buds Kindergarten",
     exampleNameAr: "روضة براعم المستقبل",
@@ -946,6 +1303,11 @@ export function getInstitutionTerms(
     ...localized,
     entityDefiniteAr: entry.entityDefiniteAr,
     entityForAr: entry.entityForAr,
+    possessiveEntityAr: entry.possessiveEntityAr,
+    possessiveEntityEn: entry.possessiveEntityEn,
+    licensePlaceholder: entry.licensePlaceholder,
+    accreditationPlaceholderAr: entry.accreditationPlaceholderAr,
+    accreditationPlaceholderEn: entry.accreditationPlaceholderEn,
     adminEmailPlaceholder: entry.adminEmailPlaceholder,
     exampleNameEn: entry.exampleNameEn,
     exampleNameAr: entry.exampleNameAr,

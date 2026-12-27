@@ -1597,7 +1597,19 @@ export default function CurriculumStudioPanel() {
           <input
             value={fwForm.standards_tags_str}
             onChange={(e) => setFwForm({ ...fwForm, standards_tags_str: e.target.value })}
-            placeholder={isAr ? "وسوم المعايير مفصولة بفاصلة: STEM, CCSS, MOE" : "Standards tags (comma-separated): STEM, CCSS, MOE"}
+            placeholder={
+              terms.type === "COLLEGE_UNIVERSITY"
+                ? isAr
+                  ? "وسوم المعايير مفصولة بفاصلة: ABET, AACSB, MOHE"
+                  : "Standards tags (comma-separated): ABET, AACSB, MOHE"
+                : terms.type === "TRAINING_INSTITUTE"
+                  ? isAr
+                    ? "وسوم المعايير مفصولة بفاصلة: TVET, CEFR, ISO"
+                    : "Standards tags (comma-separated): TVET, CEFR, ISO"
+                  : isAr
+                    ? "وسوم المعايير مفصولة بفاصلة: STEM, CCSS, MOE"
+                    : "Standards tags (comma-separated): STEM, CCSS, MOE"
+            }
             className="rounded-lg border px-3 py-2 sm:col-span-2"
           />
           <textarea

@@ -51,6 +51,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.sector_rules import normalize_institution_type, normalize_sector_type
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
@@ -872,6 +873,8 @@ class TemplatePackCreateRequest(BaseModel):
     name_ar: str = Field(min_length=2, max_length=200)
     description_en: str | None = Field(default=None, max_length=1000)
     description_ar: str | None = Field(default=None, max_length=1000)
+    target_institution_types: list[str] | None = Field(default=None)
+    target_sectors: list[str] | None = Field(default=None)
     payload_json: dict[str, Any] = Field(default_factory=dict)
     is_active: bool = True
 
@@ -881,6 +884,8 @@ class TemplatePackUpdateRequest(BaseModel):
     name_ar: str | None = Field(default=None, min_length=2, max_length=200)
     description_en: str | None = Field(default=None, max_length=1000)
     description_ar: str | None = Field(default=None, max_length=1000)
+    target_institution_types: list[str] | None = None
+    target_sectors: list[str] | None = None
     payload_json: dict[str, Any] | None = None
     is_active: bool | None = None
 
@@ -2985,14 +2990,20 @@ async def download_portal_branded_pdf(
 # ------------------------------------------------------------------
 # 9. Super Admin Global Template Packs (`/api/v1/super-admin/template-packs`)
 #    & Tenant Browse / One-Click Apply (`/api/v1/documents/vault/template-packs`)
+#    Institution & Sector-Aware Catalog (Zero Cross-Institution Leakage — Phase P1)
 # ------------------------------------------------------------------
 DEFAULT_PLATFORM_TEMPLATE_PACKS: list[dict[str, Any]] = [
+    # ================================================================
+    # A. K-12 SCHOOLS & MULTI-CAMPUS EDUCATIONAL GROUPS
+    # ================================================================
     {
         "code": "STD_SCHOOL_COA_IFRS",
         "pack_type": "COA",
-        "name_en": "Standard Bilingual School Chart of Accounts (IFRS)",
+        "target_institution_types": ["K12_SCHOOL", "MULTI_CAMPUS_GROUP"],
+        "target_sectors": None,
+        "name_en": "Standard Bilingual K-12 School Chart of Accounts (IFRS)",
         "name_ar": "دليل الحسابات المدرسي الموحد (ثنائي اللغة — IFRS)",
-        "description_en": "Ready-to-use K-12 & university GL chart covering tuition AR, deferred revenue, payroll, canteen, and fixed assets.",
+        "description_en": "Ready-to-use K-12 school GL chart covering tuition AR, deferred revenue, payroll, canteen, and fixed assets.",
         "description_ar": "دليل حسابات مدرسي جاهز يشمل ذمم الرسوم والإيرادات المؤجلة والرواتب والمقصف والأصول الثابتة.",
         "payload_json": {
             "accounts": [
@@ -3007,6 +3018,8 @@ DEFAULT_PLATFORM_TEMPLATE_PACKS: list[dict[str, Any]] = [
     {
         "code": "STD_K12_TUITION_FEES",
         "pack_type": "FEE_STRUCTURES",
+        "target_institution_types": ["K12_SCHOOL", "MULTI_CAMPUS_GROUP"],
+        "target_sectors": None,
         "name_en": "Standard K-12 Tuition, Registration & Transport Fee Pack",
         "name_ar": "حزمة هياكل الرسوم الدراسية والتسجيل والنقل الموحدة",
         "description_en": "One-click baseline fee items (Annual Tuition, Registration, Books & Uniforms, Two-Way Bus Transport).",
@@ -3023,6 +3036,8 @@ DEFAULT_PLATFORM_TEMPLATE_PACKS: list[dict[str, Any]] = [
     {
         "code": "STD_DOCUMENT_CHECKLISTS",
         "pack_type": "CHECKLISTS",
+        "target_institution_types": ["K12_SCHOOL", "MULTI_CAMPUS_GROUP"],
+        "target_sectors": None,
         "name_en": "Official Ministry & School Compliance Document Checklists",
         "name_ar": "قوائم الوثائق الرسمية الإلزامية للطلاب والقبول والموظفين",
         "description_en": "Complete student, admissions, and HR required document checklist definitions for compliance auditing.",
@@ -3043,18 +3058,348 @@ DEFAULT_PLATFORM_TEMPLATE_PACKS: list[dict[str, Any]] = [
     {
         "code": "STD_OFFICIAL_CERT_LAYOUTS",
         "pack_type": "CERT_LAYOUTS",
-        "name_en": "Official Bilingual Certificate & Branded Print Layout Pack",
-        "name_ar": "حزمة قوالب الشهادات والطباعة الرسمية الموثقة برمز QR",
-        "description_en": "Pre-configured bilingual A4 print branding defaults (Principal & Accountant signatory titles, QR verification footer, watermark settings).",
-        "description_ar": "إعدادات طباعة رسمية ثنائية اللغة بمقاس A4 تشمل ألقاب التوقيع وتذييل التوثيق الإلكتروني برمز QR والعلامة المائية.",
+        "target_institution_types": ["K12_SCHOOL", "MULTI_CAMPUS_GROUP"],
+        "target_sectors": None,
+        "name_en": "Official Bilingual School Certificate & Branded Print Layout Pack",
+        "name_ar": "حزمة قوالب الشهادات المدرسية والطباعة الرسمية الموثقة برمز QR",
+        "description_en": "Pre-configured bilingual A4 print branding defaults (Principal & Accountant signatory titles, MOE license format, QR verification footer).",
+        "description_ar": "إعدادات طباعة رسمية ثنائية اللغة بمقاس A4 تشمل ألقاب التوقيع وترخيص وزارة التربية وتذييل التوثيق الإلكتروني برمز QR.",
         "payload_json": {
             "document_branding": {
                 "principal_title_en": "School Principal / Academic Director",
                 "principal_title_ar": "مدير المدرسة / المدير الأكاديمي",
                 "accountant_title_en": "Chief Financial Accountant",
                 "accountant_title_ar": "المحاسب المالي الرئيسي",
+                "license_ministry_no": "MOE-2026-441",
                 "footer_note_en": "This official document is electronically generated and verifiable via the embedded QR code.",
                 "footer_note_ar": "هذه الوثيقة رسمية وصادرة إلكترونياً ويمكن التحقق من صحتها عبر مسح رمز QR المرفق.",
+                "watermark_enabled": True,
+                "paper_size": "A4",
+            }
+        },
+    },
+
+    # ================================================================
+    # B. COLLEGES & UNIVERSITIES (HIGHER EDUCATION — PRIVATE / PUBLIC / NON-PROFIT)
+    # ================================================================
+    {
+        "code": "UNI_COA_IFRS",
+        "pack_type": "COA",
+        "target_institution_types": ["COLLEGE_UNIVERSITY"],
+        "target_sectors": ["PRIVATE"],
+        "name_en": "Unified University Chart of Accounts (IFRS — Credit Hours, Labs, Research & Teams)",
+        "name_ar": "الدليل المحاسبي الجامعي الموحد (IFRS — الساعات المعتمدة والمختبرات والبحث العلمي وتدريب المؤسسات)",
+        "description_en": "Higher-education IFRS GL chart covering credit-hour tuition, labs, scientific research, university housing, zakat/taxes, end-of-service indemnity, and corporate training revenue (4130).",
+        "description_ar": "الدليل المحاسبي الجامعي الموحد (رسوم الساعات المعتمدة، المختبرات، البحث العلمي، السكن الجامعي، الزكاة والضرائب، تعويضات نهاية الخدمة، إيرادات تدريب المؤسسات 4130).",
+        "payload_json": {
+            "accounts": [
+                {"code": "4110", "name_en": "Credit-Hour Tuition Revenue", "name_ar": "إيرادات رسوم الساعات المعتمدة", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4120", "name_en": "University Laboratories & Applied Fees", "name_ar": "إيرادات المختبرات والرسوم التطبيقية", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4130", "name_en": "Corporate Training & For Teams Revenue", "name_ar": "إيرادات تدريب المؤسسات وتراخيص الفرق", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4140", "name_en": "University Dormitory & Housing Revenue", "name_ar": "إيرادات السكن الجامعي", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4150", "name_en": "Scientific Research & Consultations Revenue", "name_ar": "إيرادات البحث العلمي والاستشارات", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "2210", "name_en": "Zakat & Tax Payable", "name_ar": "مخصص الزكاة والضرائب المستحقة", "account_type": "LIABILITY", "parent_code": "2000"},
+                {"code": "2220", "name_en": "End-of-Service Indemnity Provision", "name_ar": "مخصص تعويضات نهاية الخدمة", "account_type": "LIABILITY", "parent_code": "2000"},
+                {"code": "5340", "name_en": "Scientific Research & Academic Publishing", "name_ar": "مصروفات البحث العلمي والنشر الأكاديمي", "account_type": "EXPENSE", "parent_code": "5000"},
+                {"code": "5350", "name_en": "University Laboratory Equipment & Supplies", "name_ar": "مستلزمات وتجهيزات المختبرات الجامعية", "account_type": "EXPENSE", "parent_code": "5000"},
+                {"code": "5360", "name_en": "University Dormitory Operations", "name_ar": "مصروفات تشغيل السكن الجامعي", "account_type": "EXPENSE", "parent_code": "5000"},
+            ]
+        },
+    },
+    {
+        "code": "UNI_COA_IPSAS",
+        "pack_type": "COA",
+        "target_institution_types": ["COLLEGE_UNIVERSITY"],
+        "target_sectors": ["PUBLIC"],
+        "name_en": "Public University Chart of Accounts (IPSAS — Appropriations, Research & Labs)",
+        "name_ar": "الدليل المحاسبي الجامعي للقطاع العام (IPSAS — المخصصات الحكومية والساعات والمختبرات والبحث العلمي)",
+        "description_en": "IPSAS public university GL chart covering ministry appropriations (4115), statutory credit hours, research grants, labs, dormitories, end-of-service indemnity, and corporate training (4130).",
+        "description_ar": "دليل محاسبي جامعي وفق IPSAS يشمل المخصصات الحكومية، رسوم الساعات المعتمدة، المختبرات، البحث العلمي، السكن الجامعي، تعويضات نهاية الخدمة، وإيرادات تدريب المؤسسات 4130.",
+        "payload_json": {
+            "accounts": [
+                {"code": "4115", "name_en": "Higher Education Government Appropriations", "name_ar": "المخصصات والمنح الحكومية للتعليم العالي", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4110", "name_en": "Credit-Hour & Parallel Program Revenue", "name_ar": "إيرادات الساعات المعتمدة والتعليم الموازي", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4120", "name_en": "University Laboratories & Applied Fees", "name_ar": "إيرادات المختبرات والرسوم التطبيقية", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4130", "name_en": "Corporate Training & For Teams Revenue", "name_ar": "إيرادات تدريب المؤسسات وتراخيص الفرق", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4140", "name_en": "University Dormitory & Housing Revenue", "name_ar": "إيرادات السكن الجامعي", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4150", "name_en": "Scientific Research Grants & Consultations", "name_ar": "منح وإيرادات البحث العلمي والاستشارات", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "2220", "name_en": "End-of-Service Indemnity Provision", "name_ar": "مخصص تعويضات نهاية الخدمة", "account_type": "LIABILITY", "parent_code": "2000"},
+                {"code": "5340", "name_en": "Scientific Research & Academic Publishing", "name_ar": "مصروفات البحث العلمي والنشر الأكاديمي", "account_type": "EXPENSE", "parent_code": "5000"},
+                {"code": "5350", "name_en": "University Laboratory Equipment & Supplies", "name_ar": "مستلزمات وتجهيزات المختبرات الجامعية", "account_type": "EXPENSE", "parent_code": "5000"},
+                {"code": "5360", "name_en": "University Dormitory Operations", "name_ar": "مصروفات تشغيل السكن الجامعي", "account_type": "EXPENSE", "parent_code": "5000"},
+            ]
+        },
+    },
+    {
+        "code": "UNI_COA_NONPROFIT",
+        "pack_type": "COA",
+        "target_institution_types": ["COLLEGE_UNIVERSITY"],
+        "target_sectors": ["NON_PROFIT"],
+        "name_en": "Non-Profit & Endowment University Chart of Accounts (Fund Accounting)",
+        "name_ar": "الدليل المحاسبي الجامعي الوقفي والخيري (الأوقاف والمنح والساعات المعتمدة والبحث العلمي)",
+        "description_en": "Non-profit university fund GL chart covering endowment balances (3115), donor-sponsored scholarships (4125), credit hours, labs, research, housing, and corporate training (4130).",
+        "description_ar": "دليل محاسبي جامعي للصناديق الوقفية والمنح يشمل الأوقاف والرسوم المكفولة والساعات المعتمدة والمختبرات والبحث العلمي والسكن الجامعي وإيرادات تدريب المؤسسات 4130.",
+        "payload_json": {
+            "accounts": [
+                {"code": "3115", "name_en": "University Endowment & Restricted Funds", "name_ar": "الأوقاف الجامعية وأرصدة الصناديق المقيدة", "account_type": "EQUITY", "parent_code": "3000"},
+                {"code": "4125", "name_en": "Donor-Sponsored University Scholarships", "name_ar": "المنح الجامعية الممولة من المانحين", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4110", "name_en": "Credit-Hour Tuition Revenue", "name_ar": "إيرادات رسوم الساعات المعتمدة", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4120", "name_en": "University Laboratories & Applied Fees", "name_ar": "إيرادات المختبرات والرسوم التطبيقية", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4130", "name_en": "Corporate Training & For Teams Revenue", "name_ar": "إيرادات تدريب المؤسسات وتراخيص الفرق", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4140", "name_en": "University Dormitory & Housing Revenue", "name_ar": "إيرادات السكن الجامعي", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4150", "name_en": "Scientific Research Grants & Consultations", "name_ar": "إيرادات ومنح البحث العلمي", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "2220", "name_en": "End-of-Service Indemnity Provision", "name_ar": "مخصص تعويضات نهاية الخدمة", "account_type": "LIABILITY", "parent_code": "2000"},
+                {"code": "5340", "name_en": "Scientific Research & Academic Publishing", "name_ar": "مصروفات البحث العلمي والنشر الأكاديمي", "account_type": "EXPENSE", "parent_code": "5000"},
+                {"code": "5350", "name_en": "University Laboratory Equipment & Supplies", "name_ar": "مستلزمات وتجهيزات المختبرات الجامعية", "account_type": "EXPENSE", "parent_code": "5000"},
+            ]
+        },
+    },
+    {
+        "code": "UNI_CREDIT_FEE_STRUCTURES",
+        "pack_type": "FEE_STRUCTURES",
+        "target_institution_types": ["COLLEGE_UNIVERSITY"],
+        "target_sectors": None,
+        "name_en": "University Credit-Hour, Lab & Semester Registration Fee Pack",
+        "name_ar": "حزمة هياكل الرسوم الجامعية والساعات المعتمدة والمختبرات والتسجيل الفصلي",
+        "description_en": "Auto-generates credit-hour tuition fee structures linked to active University Programs plus semester registration, lab, and academic library fees.",
+        "description_ar": "توليد فوري لهياكل رسوم الساعات المعتمدة المرتبطة ببرامج وتخصصات الجامعة النشطة مع رسوم التسجيل الفصلي والمختبرات والمراجع الجامعية.",
+        "payload_json": {
+            "link_to_active_programs": True,
+            "program_level_types": ["UNIVERSITY_PROGRAM", "COLLEGE_PROGRAM"],
+            "per_program_fee_template": {
+                "fee_category": "TUITION",
+                "default_credit_hours": 15,
+                "rate_per_credit": 65.0,
+                "name_en_template": "{program_name_en} — Semester Credit-Hour Tuition ({credits} Cr)",
+                "name_ar_template": "رسوم الساعات المعتمدة الفصلية — {program_name_ar} ({credits} ساعة)",
+                "is_mandatory": True,
+                "is_deferred_revenue": True,
+                "recognition_months": 4,
+            },
+            "fee_items": [
+                {"fee_category": "REGISTRATION", "name_en": "Semester Registration & Academic Advising Fee", "name_ar": "رسوم التسجيل الفصلي والإرشاد الأكاديمي", "amount": 120.0, "is_mandatory": True, "is_deferred_revenue": False, "recognition_months": 1},
+                {"fee_category": "ACTIVITY", "name_en": "University Laboratories & Applied Facilities Fee", "name_ar": "رسوم المختبرات والتجهيزات التطبيقية الجامعية", "amount": 95.0, "is_mandatory": True, "is_deferred_revenue": False, "recognition_months": 4},
+                {"fee_category": "BOOKS", "name_en": "Academic References & Digital Library Access", "name_ar": "رسوم المراجع العلمية والمكتبة الرقمية الجامعية", "amount": 60.0, "is_mandatory": False, "is_deferred_revenue": False, "recognition_months": 4},
+            ],
+        },
+    },
+    {
+        "code": "UNI_ADMISSION_DOC_CHECKLISTS",
+        "pack_type": "CHECKLISTS",
+        "target_institution_types": ["COLLEGE_UNIVERSITY"],
+        "target_sectors": None,
+        "name_en": "University Admissions, Student Affairs & Faculty Document Checklists",
+        "name_ar": "قوائم وثائق القبول والتنسيق الجامعي وشؤون الطلاب وأعضاء هيئة التدريس",
+        "description_en": "Higher-education compliance checklists: original high school certificate, national ID, medical fitness, degree equivalency, and faculty academic credentials.",
+        "description_ar": "قوائم الوثائق الجامعية الإلزامية (استمارة الثانوية الأصلية، البطاقة الشخصية، الفحص الطبي، معادلة الشهادات، ومؤهلات أعضاء هيئة التدريس).",
+        "payload_json": {
+            "checklists": [
+                {"target_role": "ADMISSION", "category": "TRANSCRIPT", "title_en": "Original High School Certificate (Thanawiya)", "title_ar": "استمارة الثانوية العامة الأصلية", "is_mandatory": True},
+                {"target_role": "ADMISSION", "category": "CERTIFICATE", "title_en": "Foreign Certificate Equivalency (MOHE)", "title_ar": "معادلة الشهادات الأجنبية (وزارة التعليم العالي)", "is_mandatory": False},
+                {"target_role": "STUDENT", "category": "ID_PASSPORT", "title_en": "National ID Card or Valid Passport", "title_ar": "البطاقة الشخصية أو جواز السفر", "is_mandatory": True},
+                {"target_role": "STUDENT", "category": "MEDICAL", "title_en": "University Medical Fitness Clearance", "title_ar": "شهادة الفحص الطبي والخلو من الأمراض", "is_mandatory": True},
+                {"target_role": "STUDENT", "category": "OTHER", "title_en": "Recent Personal Photographs (4x6)", "title_ar": "صور شخصية حديثة (4×6)", "is_mandatory": True},
+                {"target_role": "STAFF", "category": "ID_PASSPORT", "title_en": "Faculty National ID / Passport Copy", "title_ar": "البطاقة الشخصية أو جواز السفر لعضو هيئة التدريس", "is_mandatory": True},
+                {"target_role": "STAFF", "category": "CERTIFICATE", "title_en": "PhD / Master's Degree & Academic Rank Decree", "title_ar": "شهادة الدكتوراه أو الماجستير وقرار الترقية الأكاديمية", "is_mandatory": True},
+                {"target_role": "STAFF", "category": "CONTRACT", "title_en": "Signed Academic Appointment Contract", "title_ar": "عقد التعيين الأكاديمي الموقع", "is_mandatory": True},
+            ]
+        },
+    },
+    {
+        "code": "UNI_OFFICIAL_CERT_LAYOUTS",
+        "pack_type": "CERT_LAYOUTS",
+        "target_institution_types": ["COLLEGE_UNIVERSITY"],
+        "target_sectors": None,
+        "name_en": "Official University Transcripts, Degrees & Enrollment Certificates (QR / MOHE)",
+        "name_ar": "حزمة قوالب الشهادات الجامعية وكشوف الدرجات وإفادات القيد الموثقة برمز QR",
+        "description_en": "Higher-education A4 print branding defaults with University President / Registrar signatory titles, MOHE license placeholder (MOHE-2026-441), and QR verification footer.",
+        "description_ar": "قوالب طباعة جامعية رسمية بمقاس A4 تتضمن ألقاب رئيس الجامعة وعميد القبول والتسجيل وترخيص التعليم العالي (MOHE-2026-441) وتذييل التوثيق برمز QR.",
+        "payload_json": {
+            "document_branding": {
+                "principal_title_en": "University President / Dean of Admissions & Registration",
+                "principal_title_ar": "رئيس الجامعة / عميد القبول والتسجيل",
+                "accountant_title_en": "Director of Financial Affairs",
+                "accountant_title_ar": "المدير المالي / المحاسب الرئيسي",
+                "license_ministry_no": "MOHE-2026-441",
+                "footer_note_en": "This official university document is electronically generated and verifiable via the embedded QR code.",
+                "footer_note_ar": "هذه الوثيقة الجامعية الرسمية صادرة إلكترونياً ويمكن التحقق من صحتها عبر مسح رمز QR المرفق.",
+                "watermark_enabled": True,
+                "paper_size": "A4",
+            }
+        },
+    },
+
+    # ================================================================
+    # C. TRAINING & VOCATIONAL INSTITUTES (TVET / LANGUAGE / BOOTCAMPS)
+    # ================================================================
+    {
+        "code": "INST_COA_IFRS",
+        "pack_type": "COA",
+        "target_institution_types": ["TRAINING_INSTITUTE"],
+        "target_sectors": None,
+        "name_en": "Training & Vocational Institute Chart of Accounts (IFRS)",
+        "name_ar": "الدليل المحاسبي للمعاهد التدريبية والمهنية (IFRS)",
+        "description_en": "Training institute GL chart covering cohort course fees, corporate For Teams training contracts (4130), certification exams, and lab equipment.",
+        "description_ar": "دليل محاسبي متخصص للمعاهد يشمل إيرادات الدورات والدفعات، عقود تدريب المؤسسات (4130)، رسوم الاختبارات والشهادات المهنية، ومستلزمات المعامل.",
+        "payload_json": {
+            "accounts": [
+                {"code": "4110", "name_en": "Cohort & Course Training Revenue", "name_ar": "إيرادات الدورات والبرامج التدريبية", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4130", "name_en": "Corporate Training & For Teams Revenue", "name_ar": "إيرادات تدريب المؤسسات وتراخيص الفرق", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4180", "name_en": "Placement Tests & Professional Certification Fees", "name_ar": "رسوم اختبارات تحديد المستوى والشهادات المهنية", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "5320", "name_en": "Training Labs & Workshop Consumables", "name_ar": "مستلزمات معامل التدريب وورش العمل", "account_type": "EXPENSE", "parent_code": "5000"},
+                {"code": "5330", "name_en": "LMS & Testing Platform Subscriptions", "name_ar": "اشتراكات منصات التدريب والاختبارات الرقمية", "account_type": "EXPENSE", "parent_code": "5000"},
+            ]
+        },
+    },
+    {
+        "code": "INST_COHORT_FEE_STRUCTURES",
+        "pack_type": "FEE_STRUCTURES",
+        "target_institution_types": ["TRAINING_INSTITUTE"],
+        "target_sectors": None,
+        "name_en": "Training Cohort, Course & Certification Fee Pack",
+        "name_ar": "حزمة رسوم الدورات والدفعات التدريبية والاختبارات المهنية",
+        "description_en": "Starter fee structures linked to active Training Programs plus placement testing, training kits, and certification exam fees.",
+        "description_ar": "هياكل رسوم جاهزة للدورات التدريبية النشطة مع رسوم اختبار تحديد المستوى والحقائب التدريبية وإصدار الشهادات.",
+        "payload_json": {
+            "link_to_active_programs": True,
+            "program_level_types": ["TRAINING_PROGRAM"],
+            "per_program_fee_template": {
+                "fee_category": "TUITION",
+                "default_credit_hours": 1,
+                "rate_per_credit": 250.0,
+                "name_en_template": "{program_name_en} — Cohort Course Fee",
+                "name_ar_template": "رسوم الدورة التدريبية — {program_name_ar}",
+                "is_mandatory": True,
+                "is_deferred_revenue": True,
+                "recognition_months": 3,
+            },
+            "fee_items": [
+                {"fee_category": "REGISTRATION", "name_en": "Placement Test & Cohort Enrollment Fee", "name_ar": "رسوم اختبار تحديد المستوى والتسجيل بالدفعة", "amount": 25.0, "is_mandatory": True, "is_deferred_revenue": False, "recognition_months": 1},
+                {"fee_category": "BOOKS", "name_en": "Training Manual & Digital Lab Kit", "name_ar": "الحقيبة التدريبية والوصول للمعمل الرقمي", "amount": 40.0, "is_mandatory": False, "is_deferred_revenue": False, "recognition_months": 1},
+                {"fee_category": "ACTIVITY", "name_en": "Accredited Certification Exam Fee", "name_ar": "رسوم اختبار الشهادة المهنية المعتمدة", "amount": 50.0, "is_mandatory": False, "is_deferred_revenue": False, "recognition_months": 1},
+            ],
+        },
+    },
+    {
+        "code": "INST_TRAINEE_CHECKLISTS",
+        "pack_type": "CHECKLISTS",
+        "target_institution_types": ["TRAINING_INSTITUTE"],
+        "target_sectors": None,
+        "name_en": "Trainee Enrollment & Certified Trainer Compliance Checklists",
+        "name_ar": "قوائم وثائق المتدربين والمدربين المعتمدين بالمعهد",
+        "description_en": "Required compliance documents for trainees, corporate sponsored learners, and accredited trainers.",
+        "description_ar": "قائمة الوثائق المطلوبة لتسجيل المتدربين واعتماد المدربين المهنيين في المعهد.",
+        "payload_json": {
+            "checklists": [
+                {"target_role": "STUDENT", "category": "ID_PASSPORT", "title_en": "Trainee National ID / Passport", "title_ar": "البطاقة الشخصية أو جواز السفر للمتدرب", "is_mandatory": True},
+                {"target_role": "ADMISSION", "category": "CERTIFICATE", "title_en": "Prior Qualification / Prerequisite Certificate", "title_ar": "المؤهل السابق أو شهادة المتطلب القبلي", "is_mandatory": False},
+                {"target_role": "STUDENT", "category": "OTHER", "title_en": "Personal Photo for Certificate & ID", "title_ar": "صورة شخصية لإصدار الشهادة والبطاقة", "is_mandatory": True},
+                {"target_role": "STAFF", "category": "CERTIFICATE", "title_en": "Certified Trainer License (TOT / TVET)", "title_ar": "شهادة اعتماد مدرب محترف (TOT / TVET)", "is_mandatory": True},
+                {"target_role": "STAFF", "category": "CONTRACT", "title_en": "Signed Training Delivery Contract", "title_ar": "عقد التدريب الموقع", "is_mandatory": True},
+            ]
+        },
+    },
+    {
+        "code": "INST_CERT_LAYOUTS",
+        "pack_type": "CERT_LAYOUTS",
+        "target_institution_types": ["TRAINING_INSTITUTE"],
+        "target_sectors": None,
+        "name_en": "Official Training & TVET Verified Certificate Layouts (QR)",
+        "name_ar": "حزمة قوالب الشهادات التدريبية والمهنية الموثقة برمز QR",
+        "description_en": "Bilingual A4 training certificate defaults with Institute Director signatory, TVET license format (TVET-2026-441), and QR verification.",
+        "description_ar": "قوالب طباعة رسمية للشهادات التدريبية تشمل مسمى مدير المعهد وترخيص التدريب المهني (TVET-2026-441) والتحقق عبر رمز QR.",
+        "payload_json": {
+            "document_branding": {
+                "principal_title_en": "Institute Director / Head of Training",
+                "principal_title_ar": "مدير المعهد / مدير التدريب",
+                "accountant_title_en": "Financial Controller",
+                "accountant_title_ar": "المدير المالي والمحاسب",
+                "license_ministry_no": "TVET-2026-441",
+                "footer_note_en": "Verified professional training certificate issued electronically and verifiable via QR code.",
+                "footer_note_ar": "شهادة تدريبية مهنية موثقة صادرة إلكترونياً ويمكن التحقق منها عبر مسح رمز QR المرفق.",
+                "watermark_enabled": True,
+                "paper_size": "A4",
+            }
+        },
+    },
+
+    # ================================================================
+    # D. KINDERGARTEN & NURSERY (EARLY CHILDHOOD)
+    # ================================================================
+    {
+        "code": "KG_COA_IFRS",
+        "pack_type": "COA",
+        "target_institution_types": ["KINDERGARTEN_NURSERY"],
+        "target_sectors": None,
+        "name_en": "Kindergarten & Nursery Chart of Accounts (IFRS)",
+        "name_ar": "الدليل المحاسبي لرياض الأطفال والحضانات (IFRS)",
+        "description_en": "Early childhood GL chart covering monthly care subscriptions, nutrition & meals, Montessori play kits, and child health & safety.",
+        "description_ar": "دليل محاسبي لرياض الأطفال يشمل الاشتراكات الشهرية، الوجبات والتغذية، الألعاب والوسائل التعليمية، ومستلزمات السلامة والرعاية.",
+        "payload_json": {
+            "accounts": [
+                {"code": "4110", "name_en": "Monthly Care & Kindergarten Subscriptions", "name_ar": "إيرادات الاشتراكات الشهرية للروضة والحضانة", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "4170", "name_en": "Child Nutrition & Meals Plan Revenue", "name_ar": "إيرادات برامج التغذية والوجبات الصحية", "account_type": "REVENUE", "parent_code": "4000"},
+                {"code": "5320", "name_en": "Montessori Toys & Early Learning Supplies", "name_ar": "مستلزمات الأنشطة والألعاب التعليمية", "account_type": "EXPENSE", "parent_code": "5000"},
+                {"code": "5330", "name_en": "Child Safety, Hygiene & Clinic Supplies", "name_ar": "مستلزمات السلامة والنظافة والعيادة", "account_type": "EXPENSE", "parent_code": "5000"},
+            ]
+        },
+    },
+    {
+        "code": "KG_MONTHLY_CARE_FEES",
+        "pack_type": "FEE_STRUCTURES",
+        "target_institution_types": ["KINDERGARTEN_NURSERY"],
+        "target_sectors": None,
+        "name_en": "Kindergarten Monthly Care, Nutrition & Activity Fee Pack",
+        "name_ar": "حزمة رسوم الاشتراكات الشهرية والرعاية اليومية للروضة",
+        "description_en": "Monthly childcare subscription, enrollment kit, nutrition & activities, and optional nursery transport.",
+        "description_ar": "بنود رسوم جاهزة للروضة والحضانة (الاشتراك الشهري للرعاية، التسجيل، التغذية والأنشطة، والنقل الآمن).",
+        "payload_json": {
+            "fee_items": [
+                {"fee_category": "REGISTRATION", "name_en": "Child Enrollment & Care Starter Kit", "name_ar": "رسوم التسجيل وحقيبة الطفل الترحيبية", "amount": 50.0, "is_mandatory": True, "is_deferred_revenue": False, "recognition_months": 1},
+                {"fee_category": "TUITION", "name_en": "Monthly Kindergarten Care Subscription", "name_ar": "الاشتراك الشهري للروضة والرعاية اليومية", "amount": 120.0, "is_mandatory": True, "is_deferred_revenue": False, "recognition_months": 1},
+                {"fee_category": "ACTIVITY", "name_en": "Healthy Meals & Montessori Activities Plan", "name_ar": "باقة الوجبات الصحية والأنشطة التعليمية", "amount": 35.0, "is_mandatory": False, "is_deferred_revenue": False, "recognition_months": 1},
+                {"fee_category": "TRANSPORT", "name_en": "Monthly Nursery Safe Bus Service", "name_ar": "اشتراك النقل الآمن الشهري للروضة", "amount": 40.0, "is_mandatory": False, "is_deferred_revenue": False, "recognition_months": 1},
+            ]
+        },
+    },
+    {
+        "code": "KG_CHILD_SAFETY_CHECKLISTS",
+        "pack_type": "CHECKLISTS",
+        "target_institution_types": ["KINDERGARTEN_NURSERY"],
+        "target_sectors": None,
+        "name_en": "Child Safety, Immunization & Authorized Pickup Checklists",
+        "name_ar": "قوائم وثائق سلامة الطفل والتطعيم والمخولين بالاستلام ومربيات الروضة",
+        "description_en": "Essential early-childhood documents: birth certificate, vaccination card, allergy/medical form, authorized pickup guardian IDs, and educator certificates.",
+        "description_ar": "الوثائق الإلزامية للروضة: شهادة الميلاد، كرت التطعيم، نموذج الحساسية والصحة، هويات المخولين بالاستلام، ومؤهلات المربيات.",
+        "payload_json": {
+            "checklists": [
+                {"target_role": "STUDENT", "category": "BIRTH_CERT", "title_en": "Child Birth Certificate", "title_ar": "شهادة ميلاد الطفل", "is_mandatory": True},
+                {"target_role": "STUDENT", "category": "MEDICAL", "title_en": "Immunization Card & Allergy Medical Form", "title_ar": "بطاقة التطعيم ونموذج الحساسية والصحة", "is_mandatory": True},
+                {"target_role": "STUDENT", "category": "ID_PASSPORT", "title_en": "Authorized Pickup Guardians ID Copies", "title_ar": "صور هويات ولي الأمر والمخولين بالاستلام", "is_mandatory": True},
+                {"target_role": "ADMISSION", "category": "OTHER", "title_en": "Child Recent Passport Photos", "title_ar": "صور شخصية حديثة للطفل", "is_mandatory": True},
+                {"target_role": "STAFF", "category": "CERTIFICATE", "title_en": "Early Childhood Educator & First-Aid Certificate", "title_ar": "شهادة تربية الطفولة المبكرة والإسعافات الأولية", "is_mandatory": True},
+                {"target_role": "STAFF", "category": "MEDICAL", "title_en": "Educator Health Fitness Clearance", "title_ar": "شهادة الخلو الطبي للمربية", "is_mandatory": True},
+            ]
+        },
+    },
+    {
+        "code": "KG_CERT_LAYOUTS",
+        "pack_type": "CERT_LAYOUTS",
+        "target_institution_types": ["KINDERGARTEN_NURSERY"],
+        "target_sectors": None,
+        "name_en": "Kindergarten Graduation & Care Report Print Layouts (QR)",
+        "name_ar": "حزمة قوالب شهادات التمهيدي وتقارير الرعاية الموثقة برمز QR",
+        "description_en": "Bilingual A4 print branding tailored for Kindergarten Principal & Care Supervisor with QR verification.",
+        "description_ar": "إعدادات طباعة رسمية لرياض الأطفال تشمل مسمى مديرة الروضة ومشرفة الرعاية والتحقق عبر رمز QR.",
+        "payload_json": {
+            "document_branding": {
+                "principal_title_en": "Kindergarten Principal / Care Director",
+                "principal_title_ar": "مديرة الروضة / مشرفة الرعاية",
+                "accountant_title_en": "Administrative Accountant",
+                "accountant_title_ar": "المحاسب الإداري",
+                "license_ministry_no": "MOE-KG-2026-441",
+                "footer_note_en": "Issued officially by the Kindergarten Administration and verifiable via the embedded QR code.",
+                "footer_note_ar": "صادرة رسمياً من إدارة الروضة ويمكن التحقق من صحتها عبر مسح رمز QR المرفق.",
                 "watermark_enabled": True,
                 "paper_size": "A4",
             }
@@ -3063,8 +3408,55 @@ DEFAULT_PLATFORM_TEMPLATE_PACKS: list[dict[str, Any]] = [
 ]
 
 
+def _normalize_target_list(values: Any, *, kind: Literal["inst", "sector"]) -> list[str] | None:
+    if values is None:
+        return None
+    if isinstance(values, str):
+        try:
+            values = json.loads(values)
+        except Exception:
+            values = [values]
+    if not isinstance(values, (list, tuple, set)):
+        return None
+    out: list[str] = []
+    for raw in values:
+        if not raw:
+            continue
+        try:
+            norm = (
+                normalize_institution_type(str(raw))
+                if kind == "inst"
+                else normalize_sector_type(str(raw))
+            )
+        except HTTPException:
+            continue
+        if norm not in out:
+            out.append(norm)
+    return out or None
+
+
+def _pack_matches_tenant(
+    pack_row: dict[str, Any],
+    institution_type: str | None,
+    sector_type: str | None,
+) -> bool:
+    """Strict (institution_type, sector_type) compatibility guard — prevents cross-institution leakage."""
+    norm_inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+    norm_sec = normalize_sector_type(sector_type or "PRIVATE")
+
+    allowed_insts = _normalize_target_list(pack_row.get("target_institution_types"), kind="inst")
+    if allowed_insts is not None and norm_inst not in allowed_insts:
+        return False
+
+    allowed_secs = _normalize_target_list(pack_row.get("target_sectors"), kind="sector")
+    if allowed_secs is not None and norm_sec not in allowed_secs:
+        return False
+
+    return True
+
+
 async def _ensure_platform_template_packs_table(ctrl_db: AsyncSession) -> None:
-    """Idempotently ensures `platform_template_packs` exists in Control Plane DB and seeds defaults."""
+    """Idempotently ensures `platform_template_packs` exists in Control Plane DB and seeds all institution packs."""
     await ctrl_db.execute(
         text(
             """
@@ -3077,6 +3469,8 @@ async def _ensure_platform_template_packs_table(ctrl_db: AsyncSession) -> None:
                 name_ar VARCHAR(200) NOT NULL,
                 description_en TEXT,
                 description_ar TEXT,
+                target_institution_types JSONB,
+                target_sectors JSONB,
                 payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
                 is_active BOOLEAN NOT NULL DEFAULT TRUE,
                 created_by VARCHAR(160),
@@ -3086,35 +3480,61 @@ async def _ensure_platform_template_packs_table(ctrl_db: AsyncSession) -> None:
             """
         )
     )
-    existing_count = int(
-        (await ctrl_db.execute(text("SELECT COUNT(*) FROM platform_template_packs"))).scalar_one() or 0
+    await ctrl_db.execute(
+        text(
+            """
+            ALTER TABLE platform_template_packs
+            ADD COLUMN IF NOT EXISTS target_institution_types JSONB
+            """
+        )
     )
-    if existing_count == 0:
-        for pack in DEFAULT_PLATFORM_TEMPLATE_PACKS:
-            await ctrl_db.execute(
-                text(
-                    """
-                    INSERT INTO platform_template_packs (
-                        code, pack_type, name_en, name_ar, description_en, description_ar,
-                        payload_json, is_active, created_by
+    await ctrl_db.execute(
+        text(
+            """
+            ALTER TABLE platform_template_packs
+            ADD COLUMN IF NOT EXISTS target_sectors JSONB
+            """
+        )
+    )
+    for pack in DEFAULT_PLATFORM_TEMPLATE_PACKS:
+        t_inst = pack.get("target_institution_types")
+        t_sec = pack.get("target_sectors")
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_template_packs (
+                    code, pack_type, name_en, name_ar, description_en, description_ar,
+                    target_institution_types, target_sectors,
+                    payload_json, is_active, created_by
+                )
+                VALUES (
+                    :code, :ptype, :nen, :nar, :den, :dar,
+                    CAST(:t_inst AS jsonb), CAST(:t_sec AS jsonb),
+                    CAST(:payload AS jsonb), TRUE, 'system_seed'
+                )
+                ON CONFLICT (code) DO UPDATE SET
+                    target_institution_types = COALESCE(
+                        platform_template_packs.target_institution_types,
+                        EXCLUDED.target_institution_types
+                    ),
+                    target_sectors = COALESCE(
+                        platform_template_packs.target_sectors,
+                        EXCLUDED.target_sectors
                     )
-                    VALUES (
-                        :code, :ptype, :nen, :nar, :den, :dar,
-                        CAST(:payload AS jsonb), TRUE, 'system_seed'
-                    )
-                    ON CONFLICT (code) DO NOTHING
-                    """
-                ),
-                {
-                    "code": pack["code"],
-                    "ptype": pack["pack_type"],
-                    "nen": pack["name_en"],
-                    "nar": pack["name_ar"],
-                    "den": pack["description_en"],
-                    "dar": pack["description_ar"],
-                    "payload": json.dumps(pack["payload_json"], ensure_ascii=False),
-                },
-            )
+                """
+            ),
+            {
+                "code": pack["code"],
+                "ptype": pack["pack_type"],
+                "nen": pack["name_en"],
+                "nar": pack["name_ar"],
+                "den": pack["description_en"],
+                "dar": pack["description_ar"],
+                "t_inst": json.dumps(t_inst) if t_inst is not None else None,
+                "t_sec": json.dumps(t_sec) if t_sec is not None else None,
+                "payload": json.dumps(pack["payload_json"], ensure_ascii=False),
+            },
+        )
     await ctrl_db.commit()
 
 
@@ -3127,6 +3547,8 @@ def _serialize_pack_row(row: dict[str, Any]) -> dict[str, Any]:
         "name_ar": row["name_ar"],
         "description_en": row.get("description_en"),
         "description_ar": row.get("description_ar"),
+        "target_institution_types": _normalize_target_list(row.get("target_institution_types"), kind="inst"),
+        "target_sectors": _normalize_target_list(row.get("target_sectors"), kind="sector"),
         "payload_json": row.get("payload_json") or {},
         "is_active": bool(row.get("is_active", True)),
         "created_by": row.get("created_by"),
@@ -3138,6 +3560,7 @@ def _serialize_pack_row(row: dict[str, Any]) -> dict[str, Any]:
 @super_admin_template_packs_router.get("")
 async def super_admin_list_template_packs(
     pack_type: str | None = Query(default=None),
+    institution_type: str | None = Query(default=None),
     _admin: str = Depends(require_platform_super_admin),
 ) -> list[dict[str, Any]]:
     async with ControlSessionLocal() as ctrl_db:
@@ -3162,7 +3585,14 @@ async def super_admin_list_template_packs(
                 params,
             )
         ).mappings().all()
-        return [_serialize_pack_row(dict(r)) for r in rows]
+        items = [_serialize_pack_row(dict(r)) for r in rows]
+        if isinstance(institution_type, str) and institution_type.strip():
+            norm_inst = normalize_institution_type(institution_type)
+            items = [
+                p for p in items
+                if p["target_institution_types"] is None or norm_inst in p["target_institution_types"]
+            ]
+        return items
 
 
 @super_admin_template_packs_router.post("", status_code=status.HTTP_201_CREATED)
@@ -3176,6 +3606,8 @@ async def super_admin_create_template_pack(
             status_code=422,
             detail="Template pack code must be 3-60 uppercase letters, digits, hyphens, or underscores.",
         )
+    t_inst = _normalize_target_list(payload.target_institution_types, kind="inst")
+    t_sec = _normalize_target_list(payload.target_sectors, kind="sector")
     async with ControlSessionLocal() as ctrl_db:
         await _ensure_platform_template_packs_table(ctrl_db)
         exists = (
@@ -3192,10 +3624,12 @@ async def super_admin_create_template_pack(
                     """
                     INSERT INTO platform_template_packs (
                         code, pack_type, name_en, name_ar, description_en, description_ar,
+                        target_institution_types, target_sectors,
                         payload_json, is_active, created_by
                     )
                     VALUES (
                         :code, :ptype, :nen, :nar, :den, :dar,
+                        CAST(:t_inst AS jsonb), CAST(:t_sec AS jsonb),
                         CAST(:payload AS jsonb), :act, :actor
                     )
                     RETURNING *
@@ -3208,6 +3642,8 @@ async def super_admin_create_template_pack(
                     "nar": payload.name_ar.strip(),
                     "den": payload.description_en.strip() if payload.description_en else None,
                     "dar": payload.description_ar.strip() if payload.description_ar else None,
+                    "t_inst": json.dumps(t_inst) if t_inst is not None else None,
+                    "t_sec": json.dumps(t_sec) if t_sec is not None else None,
                     "payload": json.dumps(payload.payload_json or {}, ensure_ascii=False),
                     "act": payload.is_active,
                     "actor": admin_actor,
@@ -3238,6 +3674,14 @@ async def super_admin_update_template_pack(
     if payload.description_ar is not None:
         updates.append("description_ar = :dar")
         params["dar"] = payload.description_ar.strip()
+    if payload.target_institution_types is not None:
+        t_inst = _normalize_target_list(payload.target_institution_types, kind="inst")
+        updates.append("target_institution_types = CAST(:t_inst AS jsonb)")
+        params["t_inst"] = json.dumps(t_inst) if t_inst is not None else None
+    if payload.target_sectors is not None:
+        t_sec = _normalize_target_list(payload.target_sectors, kind="sector")
+        updates.append("target_sectors = CAST(:t_sec AS jsonb)")
+        params["t_sec"] = json.dumps(t_sec) if t_sec is not None else None
     if payload.payload_json is not None:
         updates.append("payload_json = CAST(:payload AS jsonb)")
         params["payload"] = json.dumps(payload.payload_json, ensure_ascii=False)
@@ -3286,15 +3730,18 @@ async def super_admin_delete_template_pack(
 
 
 # ------------------------------------------------------------------
-# Tenant-Side Browse & One-Click Apply of Global Template Packs
+# Tenant-Side Browse & One-Click Apply of Institution-Aware Template Packs
 # ------------------------------------------------------------------
 @vault_router.get("/template-packs")
 async def tenant_browse_template_packs(
     pack_type: str | None = Query(default=None),
+    tenant: TenantContext | None = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    """Lists active Super Admin Global Template Packs available for one-click cloning into the tenant."""
+    """Lists active Platform Template Packs strictly filtered for the tenant's `(institution_type, sector_type)`."""
     _assert_vault_staff_read(current_user)
+    inst_type = tenant.institution_type if isinstance(tenant, TenantContext) else "K12_SCHOOL"
+    sec_type = tenant.institution_sector if isinstance(tenant, TenantContext) else "PRIVATE"
     async with ControlSessionLocal() as ctrl_db:
         await _ensure_platform_template_packs_table(ctrl_db)
         where = ["is_active = TRUE"]
@@ -3317,7 +3764,12 @@ async def tenant_browse_template_packs(
                 params,
             )
         ).mappings().all()
-        return [_serialize_pack_row(dict(r)) for r in rows]
+        matched: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            if _pack_matches_tenant(d, inst_type, sec_type):
+                matched.append(_serialize_pack_row(d))
+        return matched
 
 
 @vault_router.post("/template-packs/{pack_id}/apply")
@@ -3327,7 +3779,7 @@ async def tenant_apply_template_pack(
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Clones/applies a Super Admin Global Template Pack into the authenticated tenant database."""
+    """Clones/applies an institution-compatible Platform Template Pack idempotently into the tenant database."""
     _assert_vault_staff_write(current_user)
     async with ControlSessionLocal() as ctrl_db:
         await _ensure_platform_template_packs_table(ctrl_db)
@@ -3343,6 +3795,17 @@ async def tenant_apply_template_pack(
         raise HTTPException(status_code=404, detail="Active platform template pack not found.")
 
     pack = dict(pack_row)
+    if not _pack_matches_tenant(pack, tenant.institution_type, tenant.institution_sector):
+        norm_inst = normalize_institution_type(tenant.institution_type)
+        norm_sec = normalize_sector_type(tenant.institution_sector)
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"[TEMPLATE_PACK_INCOMPATIBLE] Template pack '{pack['code']}' is not allowed for "
+                f"institution_type='{norm_inst}' / sector='{norm_sec}'."
+            ),
+        )
+
     ptype = pack["pack_type"]
     payload = pack.get("payload_json") or {}
     applied = 0
@@ -3403,6 +3866,92 @@ async def tenant_apply_template_pack(
                 text("SELECT id::text FROM gl_accounts WHERE code = '4100' LIMIT 1")
             )
         ).scalar_one_or_none()
+
+        # Auto-generate real program-linked fee structures for University / Training Institute packs
+        if payload.get("link_to_active_programs") and isinstance(payload.get("per_program_fee_template"), dict):
+            tmpl = payload["per_program_fee_template"]
+            level_types = [str(lt).upper() for lt in (payload.get("program_level_types") or ["UNIVERSITY_PROGRAM"])]
+            prog_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, name_en, name_ar, required_credit_hours
+                        FROM programs_or_grades
+                        WHERE level_type = ANY(:ltypes)
+                        ORDER BY sequence_order ASC, code ASC
+                        """
+                    ),
+                    {"ltypes": level_types},
+                )
+            ).mappings().all()
+            default_cr = int(tmpl.get("default_credit_hours", 15) or 15)
+            rate_cr = float(tmpl.get("rate_per_credit", 65.0) or 65.0)
+            p_cat = str(tmpl.get("fee_category") or "TUITION").upper()
+            p_mand = bool(tmpl.get("is_mandatory", True))
+            p_def = bool(tmpl.get("is_deferred_revenue", True))
+            p_months = max(1, min(24, int(tmpl.get("recognition_months", 4))))
+            nen_tmpl = str(tmpl.get("name_en_template") or "{program_name_en} — Semester Credit-Hour Tuition ({credits} Cr)")
+            nar_tmpl = str(tmpl.get("name_ar_template") or "رسوم الساعات المعتمدة الفصلية — {program_name_ar} ({credits} ساعة)")
+
+            for pr in prog_rows:
+                prog_id = str(pr["id"])
+                p_name_en = str(pr.get("name_en") or pr.get("code") or "Program").strip()
+                p_name_ar = str(pr.get("name_ar") or p_name_en).strip()
+                credits_val = default_cr
+                amt_val = round(credits_val * rate_cr, 2)
+                fee_name_en = nen_tmpl.format(program_name_en=p_name_en, credits=credits_val)[:150]
+                fee_name_ar = nar_tmpl.format(program_name_ar=p_name_ar, credits=credits_val)[:150]
+
+                exists = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT 1 FROM fee_structures
+                            WHERE campus_id = CAST(:cid AS uuid)
+                              AND academic_year_id = CAST(:ayid AS uuid)
+                              AND program_grade_id = CAST(:pgid AS uuid)
+                              AND fee_category = :cat
+                              AND name_en = :nen
+                            LIMIT 1
+                            """
+                        ),
+                        {"cid": campus_id, "ayid": ay_id, "pgid": prog_id, "cat": p_cat, "nen": fee_name_en},
+                    )
+                ).scalar_one_or_none()
+                if exists:
+                    skipped += 1
+                    continue
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO fee_structures (
+                            campus_id, academic_year_id, program_grade_id, fee_category, name_en, name_ar,
+                            amount, revenue_account_id, is_mandatory, currency_code,
+                            is_deferred_revenue, recognition_months, is_active
+                        )
+                        VALUES (
+                            CAST(:cid AS uuid), CAST(:ayid AS uuid), CAST(:pgid AS uuid), :cat, :nen, :nar,
+                            :amt, CAST(:rev AS uuid), :mand, :curr, :defrev, :rmonths, TRUE
+                        )
+                        """
+                    ),
+                    {
+                        "cid": campus_id,
+                        "ayid": ay_id,
+                        "pgid": prog_id,
+                        "cat": p_cat,
+                        "nen": fee_name_en,
+                        "nar": fee_name_ar,
+                        "amt": amt_val,
+                        "rev": rev_acct_id,
+                        "mand": p_mand,
+                        "curr": tenant.currency_code or "USD",
+                        "defrev": p_def,
+                        "rmonths": p_months,
+                    },
+                )
+                applied += 1
+
         for item in payload.get("fee_items", []):
             name_en = str(item.get("name_en") or "").strip()
             cat = str(item.get("fee_category") or "TUITION").upper()
@@ -3415,6 +3964,7 @@ async def tenant_apply_template_pack(
                         SELECT 1 FROM fee_structures
                         WHERE campus_id = CAST(:cid AS uuid)
                           AND academic_year_id = CAST(:ayid AS uuid)
+                          AND program_grade_id IS NULL
                           AND fee_category = :cat
                           AND name_en = :nen
                         LIMIT 1
@@ -3515,6 +4065,7 @@ async def tenant_apply_template_pack(
                         principal_title_ar = COALESCE(:pt_ar, principal_title_ar),
                         accountant_title_en = COALESCE(:at_en, accountant_title_en),
                         accountant_title_ar = COALESCE(:at_ar, accountant_title_ar),
+                        license_ministry_no = COALESCE(NULLIF(license_ministry_no, ''), :lic_no),
                         footer_note_en = COALESCE(:fn_en, footer_note_en),
                         footer_note_ar = COALESCE(:fn_ar, footer_note_ar),
                         watermark_enabled = COALESCE(:wm_en, watermark_enabled),
@@ -3530,6 +4081,7 @@ async def tenant_apply_template_pack(
                     "pt_ar": doc_brand.get("principal_title_ar"),
                     "at_en": doc_brand.get("accountant_title_en"),
                     "at_ar": doc_brand.get("accountant_title_ar"),
+                    "lic_no": doc_brand.get("license_ministry_no"),
                     "fn_en": doc_brand.get("footer_note_en"),
                     "fn_ar": doc_brand.get("footer_note_ar"),
                     "wm_en": doc_brand.get("watermark_enabled"),
@@ -3544,19 +4096,21 @@ async def tenant_apply_template_pack(
                     INSERT INTO tenant_document_branding (
                         campus_id, principal_title_en, principal_title_ar,
                         accountant_title_en, accountant_title_ar,
+                        license_ministry_no,
                         footer_note_en, footer_note_ar,
                         watermark_enabled, paper_size, updated_by
                     )
                     VALUES (
-                        NULL, :pt_en, :pt_ar, :at_en, :at_ar, :fn_en, :fn_ar, :wm_en, :psize, CAST(:uid AS uuid)
+                        NULL, :pt_en, :pt_ar, :at_en, :at_ar, :lic_no, :fn_en, :fn_ar, :wm_en, :psize, CAST(:uid AS uuid)
                     )
                     """
                 ),
                 {
-                    "pt_en": doc_brand.get("principal_title_en") or "School Principal",
-                    "pt_ar": doc_brand.get("principal_title_ar") or "مدير المدرسة",
+                    "pt_en": doc_brand.get("principal_title_en") or "Institutional Director",
+                    "pt_ar": doc_brand.get("principal_title_ar") or "مدير المنشأة",
                     "at_en": doc_brand.get("accountant_title_en") or "Chief Accountant",
                     "at_ar": doc_brand.get("accountant_title_ar") or "المحاسب المالي",
+                    "lic_no": doc_brand.get("license_ministry_no"),
                     "fn_en": doc_brand.get("footer_note_en"),
                     "fn_ar": doc_brand.get("footer_note_ar"),
                     "wm_en": bool(doc_brand.get("watermark_enabled", False)),

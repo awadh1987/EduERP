@@ -53,7 +53,7 @@ export default function MediaPipelinePanel() {
         </h2>
         <p className="mt-1 text-slate-500">
           {isAr
-            ? "رفع مجزّأ للفيديوهات وحزم ZIP مع عزل كامل لمجلد /media/ لكل مدرسة وروابط تنزيل موقّتة."
+            ? "رفع مجزّأ للفيديوهات وحزم ZIP مع عزل كامل لمجلد /media/ لكل منشأة وروابط تنزيل موقّتة."
             : "Resumable chunked uploads for videos & ZIP archives strictly confined to each tenant's /media/ directory."}
         </p>
       </div>

@@ -70,6 +70,7 @@ from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
 from app.modules.media.media_pipeline_router import media_pipeline_router
 from app.modules.onboarding.router import (
+    get_tenant_setup_readiness,
     get_tenant_workspace_settings,
     patch_tenant_workspace_settings,
     public_onboarding_router,
@@ -225,6 +226,12 @@ app.add_api_route(
     "/api/v1/tenant/workspace-settings",
     patch_tenant_workspace_settings,
     methods=["PATCH"],
+    tags=["Tenant Workspace Policy"],
+)
+app.add_api_route(
+    "/api/v1/tenant/setup-readiness",
+    get_tenant_setup_readiness,
+    methods=["GET"],
     tags=["Tenant Workspace Policy"],
 )
 

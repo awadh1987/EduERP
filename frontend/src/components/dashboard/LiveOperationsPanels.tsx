@@ -135,7 +135,7 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
             is_active: form.is_active,
           }),
         });
-        setNotice(isAr ? "تم تحديث مسار النقل المدرسي." : "Transport route updated.");
+        setNotice(isAr ? `تم تحديث مسار ${terms.transportLabel}.` : `${terms.transportLabel} route updated.`);
       } else {
         const cid = await resolveDefaultCampusId(campusId, locale);
         await clientApiFetch("/api/v1/operations/transport/routes", {
@@ -150,7 +150,7 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
             seat_capacity: Number(form.seat_capacity),
           }),
         });
-        setNotice(isAr ? "تم إضافة خط النقل المدرسي وحفظه." : "Transport route created.");
+        setNotice(isAr ? `تم إضافة خط ${terms.transportLabel} وحفظه.` : `${terms.transportLabel} route created.`);
       }
       setModalOpen(false);
       await load();
@@ -208,18 +208,18 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
       <Banner notice={notice} error={error} />
       <CrudToolbar
         isAr={isAr}
-        title={isAr ? "مسارات الحافلات والنقل المدرسي" : "School Bus Routes & Transport"}
+        title={isAr ? `مسارات ${terms.transportLabel}` : `${terms.transportLabel} Routes`}
         totalCount={filtered.length}
         search={search}
         onSearchChange={setSearch}
         addLabelAr="إضافة مسار نقل"
-        addLabelEn="Add Bus Route"
+        addLabelEn="Add Route"
         onAdd={openAdd}
         onRefresh={load}
         refreshing={loading}
         onQuickPdfPack={() => void printTransportManifests("merged_pdf")}
-        quickPdfLabelAr="كشوف ركاب الحافلات PDF"
-        quickPdfLabelEn="Bus Manifests PDF"
+        quickPdfLabelAr="كشوف ركاب النقل PDF"
+        quickPdfLabelEn="Transport Manifests PDF"
       />
       <BulkActionBar
         isAr={isAr}
@@ -256,8 +256,13 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
       ) : filtered.length === 0 ? (
         <CrudEmptyState
           isAr={isAr}
-          titleAr="لا توجد مسارات نقل مدرسي بعد"
-          titleEn="No bus routes configured yet"
+          titleAr={`لا توجد مسارات ${terms.transportLabel} بعد`}
+          titleEn={`No ${terms.transportLabel.toLowerCase()} routes configured yet`}
+          workflowSteps={[
+            { ar: "1. أضف مسار النقل وسعة المركبة", en: "1. Add route & capacity" },
+            { ar: "2. وزّع الطلاب على المسارات", en: "2. Assign riders to routes" },
+            { ar: "3. اطبع كشوف الركاب PDF", en: "3. Print manifests PDF" },
+          ]}
           ctaLabelAr="إضافة أول مسار"
           ctaLabelEn="Add First Route"
           onAdd={openAdd}
@@ -303,7 +308,11 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
       )}
 
       <div className="rounded-xl border bg-white p-4 text-xs dark:border-white/10 dark:bg-slate-900">
-        <div className="font-bold">{isAr ? `توزيع الطلاب على الحافلات (${assignments.length})` : `Student Route Assignments (${assignments.length})`}</div>
+        <div className="font-bold">
+          {isAr
+            ? `توزيع الطلاب على مسارات ${terms.transportLabel} (${assignments.length})`
+            : `Student Route Assignments (${assignments.length})`}
+        </div>
         {assignments.length === 0 ? (
           <p className="mt-2 text-slate-400">{isAr ? "لا يوجد طلاب معيّنون على المسارات بعد." : "No students assigned to routes yet."}</p>
         ) : (
@@ -1118,7 +1127,7 @@ export function LiveCampusLifeModulePanel({
         }),
       });
       setEventModal(false);
-      setNotice(isAr ? "تمت جدولة الفعالية المدرسية." : "Campus event created.");
+      setNotice(isAr ? `تمت جدولة الفعالية في ${terms.eventsLabel}.` : "Campus event created.");
       await load();
     } catch (err: unknown) {
       setModalErr(err instanceof Error ? err.message : "Failed to create event.");
@@ -1149,7 +1158,7 @@ export function LiveCampusLifeModulePanel({
         <Banner notice={notice} error={error} />
         <CrudToolbar
           isAr={isAr}
-          title={isAr ? "العيادة المدرسية والإرشاد الطلابي" : "School Clinic & Counseling"}
+          title={terms.clinicTitle}
           totalCount={dataA.length + dataB.length}
           search={search}
           onSearchChange={setSearch}
@@ -1164,7 +1173,13 @@ export function LiveCampusLifeModulePanel({
         />
         <div className="grid gap-4 md:grid-cols-2">
           <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-            <div className="font-bold">{isAr ? `زيارات العيادة المدرسية (${dataA.length})` : `Clinic Visits (${dataA.length})`}</div>
+            <div className="font-bold">
+              {isAr
+                ? terms.type === "COLLEGE_UNIVERSITY"
+                  ? `زيارات العيادة الجامعية (${dataA.length})`
+                  : `زيارات العيادة (${dataA.length})`
+                : `Clinic Visits (${dataA.length})`}
+            </div>
             {dataA.length === 0 ? (
               <p className="mt-2 text-slate-400">{isAr ? "لا توجد زيارات مسجلة." : "No clinic visits recorded yet."}</p>
             ) : (
@@ -1181,7 +1196,15 @@ export function LiveCampusLifeModulePanel({
             )}
           </div>
           <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-            <div className="font-bold">{isAr ? `حالات الإرشاد والحماية (${dataB.length})` : `Counseling Cases (${dataB.length})`}</div>
+            <div className="font-bold">
+              {isAr
+                ? terms.type === "COLLEGE_UNIVERSITY"
+                  ? `حالات الإرشاد الأكاديمي والدعم الطلابي (${dataB.length})`
+                  : `حالات الإرشاد والحماية (${dataB.length})`
+                : terms.type === "COLLEGE_UNIVERSITY"
+                  ? `Academic Advising & Counseling Cases (${dataB.length})`
+                  : `Counseling Cases (${dataB.length})`}
+            </div>
             {dataB.length === 0 ? (
               <p className="mt-2 text-slate-400">{isAr ? "لا توجد حالات إرشاد مسجلة." : "No counseling cases recorded."}</p>
             ) : (
@@ -1219,7 +1242,7 @@ export function LiveCampusLifeModulePanel({
         <Banner notice={notice} error={error} />
         <CrudToolbar
           isAr={isAr}
-          title={isAr ? "المحفظة الرقمية والمقصف المدرسي" : "Student Wallets & Canteen POS"}
+          title={terms.walletCanteenTitle}
           totalCount={dataA.length}
           addLabelAr="إنشاء محفظة طالب"
           addLabelEn="Create Student Wallet"
@@ -1260,7 +1283,7 @@ export function LiveCampusLifeModulePanel({
             )}
           </div>
           <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-            <div className="font-bold">{isAr ? `عمليات المقصف (${dataB.length})` : `Canteen POS Transactions (${dataB.length})`}</div>
+            <div className="font-bold">{`${terms.walletPosTransactionsLabel} (${dataB.length})`}</div>
             {dataB.length === 0 ? (
               <p className="mt-2 text-slate-400">{isAr ? "لا توجد عمليات بيع مسجلة." : "No POS transactions logged yet."}</p>
             ) : (
@@ -1298,7 +1321,7 @@ export function LiveCampusLifeModulePanel({
       <Banner notice={notice} error={error} />
       <CrudToolbar
         isAr={isAr}
-        title={isAr ? "الاحتياط والسكن والفعاليات والجودة" : "Substitutions, Hostel, Events & QA Packs"}
+        title={terms.campusLifeHubTitle}
         totalCount={dataC.length + events.length}
         addLabelAr="إضافة ملف جودة"
         addLabelEn="Add QA Pack"
@@ -1361,7 +1384,7 @@ export function LiveCampusLifeModulePanel({
         </div>
 
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الفعاليات المدرسية (${events.length})` : `Campus Events (${events.length})`}</div>
+          <div className="font-bold">{`${terms.eventsLabel} (${events.length})`}</div>
           {events.length === 0 ? (
             <p className="mt-2 text-slate-400">{isAr ? "لا توجد فعاليات مجدولة." : "No campus events scheduled."}</p>
           ) : (
@@ -1383,14 +1406,22 @@ export function LiveCampusLifeModulePanel({
         </div>
 
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الاحتياط وتبديل المعلمين (${dataA.length})` : `Teacher Substitutions (${dataA.length})`}</div>
-          {dataA.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد بدائل مسجلة." : "No substitutions assigned yet."}</p> : (
+          <div className="font-bold">{`${terms.substitutionsLabel} (${dataA.length})`}</div>
+          {dataA.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد بدائل مسجلة." : "No substitute assignments yet."}</p> : (
             <ul className="mt-2 space-y-1">{dataA.map((s) => <li key={String(s.id)} className="rounded border p-2 dark:border-white/10">{String(s.sub_date)} · P{String(s.period_no)} ({String(s.status)})</li>)}</ul>
           )}
         </div>
 
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `السكن الطلابي (${dataB.length})` : `Hostel Allocations (${dataB.length})`}</div>
+          <div className="font-bold">
+            {isAr
+              ? terms.type === "COLLEGE_UNIVERSITY"
+                ? `السكن الجامعي (${dataB.length})`
+                : `السكن الطلابي (${dataB.length})`
+              : terms.type === "COLLEGE_UNIVERSITY"
+                ? `University Housing Allocations (${dataB.length})`
+                : `Hostel Allocations (${dataB.length})`}
+          </div>
           {dataB.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد غرف مسكنة." : "No hostel beds allocated yet."}</p> : (
             <ul className="mt-2 space-y-1">
               {dataB.map((h) => (
@@ -1413,7 +1444,7 @@ export function LiveCampusLifeModulePanel({
         </div>
       </CrudModal>
 
-      <CrudModal open={eventModal} isAr={isAr} title={isAr ? "جدولة فعالية مدرسية" : "Schedule Campus Event"} onClose={() => setEventModal(false)} onSubmit={handleSaveEvent} busy={busy} error={modalErr}>
+      <CrudModal open={eventModal} isAr={isAr} title={isAr ? `جدولة فعالية — ${terms.eventsLabel}` : "Schedule Campus Event"} onClose={() => setEventModal(false)} onSubmit={handleSaveEvent} busy={busy} error={modalErr}>
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           <input required value={eventForm.title_en} onChange={(e) => setEventForm({ ...eventForm, title_en: e.target.value })} placeholder="Event Title (EN)" className="rounded-lg border px-3 py-2" />
           <input required dir="rtl" value={eventForm.title_ar} onChange={(e) => setEventForm({ ...eventForm, title_ar: e.target.value })} placeholder="عنوان الفعالية (عربي)" className="rounded-lg border px-3 py-2" />

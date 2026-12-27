@@ -236,7 +236,7 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
           <p className="mt-1 text-xs text-slate-500">
             {isPlatform
               ? isAr
-                ? "أدخل بريدك الإلكتروني المدرسي أو حساب إدارة المنصة ليتم توجيهك تلقائياً إلى نطاق مدرستك"
+                ? "أدخل بريدك الإلكتروني المؤسسي أو حساب إدارة المنصة ليتم توجيهك تلقائياً إلى نطاق منشأتك"
                 : "Enter your school email or platform admin account to route automatically to your school subdomain"
               : isAr
                 ? "حسابات الإدارة، المعلمين، أولياء الأمور، والطلاب"
@@ -294,7 +294,7 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
             >
               {handoffPending
                 ? isAr
-                  ? "جارٍ نقلك إلى لوحة مدرستك..."
+                  ? "جارٍ نقلك إلى لوحة التحكم..."
                   : "Opening your school workspace..."
                 : submitting
                   ? isAr

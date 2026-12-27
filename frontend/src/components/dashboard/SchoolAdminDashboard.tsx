@@ -27,6 +27,7 @@ import TenantBillingInfraHub, {
   NextTenantBillingStatusBanner,
 } from "@/components/dashboard/TenantBillingInfraHub";
 import InstitutionPolicySettingsPanel from "@/components/dashboard/InstitutionPolicySettingsPanel";
+import InstitutionSetupGuideBanner from "@/components/dashboard/InstitutionSetupGuideBanner";
 import FinanceTuitionHub from "@/components/dashboard/FinanceTuitionHub";
 import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedgerHub";
 import FinanceTreasuryClosingHub from "@/components/dashboard/FinanceTreasuryClosingHub";
@@ -118,12 +119,12 @@ const MODULE_NAV: Array<{
   moduleKey?: string;
 }> = [
   { id: "group_executive", group: "academic", label_en: "Group HQ Cross-Campus Overview", label_ar: "النظرة التنفيذية الموحدة للفروع", moduleKey: "group_consolidation" },
-  { id: "university_admissions", group: "academic", label_en: "University Admissions & Affairs", label_ar: "القبول الجامعي وشؤون الطلاب" },
+  { id: "university_admissions", group: "academic", label_en: "University Admissions & Affairs", label_ar: "القبول الجامعي وشؤون الطلاب", moduleKey: "higher_ed_admissions" },
   { id: "admissions", group: "academic", label_en: "Admissions & Registration", label_ar: "القبول والتسجيل" },
   { id: "students", group: "academic", label_en: "Student Affairs", label_ar: "شؤون الطلاب" },
   { id: "academic_grades", group: "academic", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
   { id: "subjects_studio", group: "academic", label_en: "Subjects Studio", label_ar: "استوديو المواد الدراسية" },
-  { id: "attendance", group: "academic", label_en: "Attendance", label_ar: "الحضور والغياب" },
+  { id: "attendance", group: "academic", label_en: "Attendance", label_ar: "الحضور والغياب", moduleKey: "biometric_attendance" },
   { id: "nursery_care", group: "academic", label_en: "Daily Care & Pickup Log", label_ar: "سجل الرعاية اليومي والاستلام", moduleKey: "nursery_care_log" },
   { id: "timetable", group: "academic", label_en: "Timetable", label_ar: "الجدول الدراسي" },
   { id: "gradebook", group: "academic", label_en: "Gradebook", label_ar: "سجل الدرجات" },
@@ -133,9 +134,9 @@ const MODULE_NAV: Array<{
   { id: "live_classrooms", group: "academic", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة", moduleKey: "lms" },
   { id: "video_studio", group: "academic", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط", moduleKey: "lms" },
   { id: "lms_insights", group: "academic", label_en: "LMS Analytics", label_ar: "تحليلات التعلم الإلكتروني", moduleKey: "lms" },
-  { id: "stackable_credentials", group: "academic", label_en: "Stackable Programs & Credentials", label_ar: "البرامج التراكمية والشهادات الموثّقة", moduleKey: "lms" },
-  { id: "cefr_studio", group: "academic", label_en: "CEFR Language & Placement Studio", label_ar: "استوديو اختبارات اللغات (CEFR)", moduleKey: "lms" },
-  { id: "corporate_teams", group: "finance_ops", label_en: "Corporate For Teams Licenses", label_ar: "تراخيص مقاعد المؤسسات والفرق", moduleKey: "lms" },
+  { id: "stackable_credentials", group: "academic", label_en: "Stackable Programs & Credentials", label_ar: "البرامج التراكمية والشهادات الموثّقة", moduleKey: "stackable_credentials" },
+  { id: "cefr_studio", group: "academic", label_en: "CEFR Language & Placement Studio", label_ar: "استوديو اختبارات اللغات (CEFR)", moduleKey: "cefr_language_tests" },
+  { id: "corporate_teams", group: "finance_ops", label_en: "Corporate For Teams Licenses", label_ar: "تراخيص مقاعد المؤسسات والفرق", moduleKey: "corporate_team_licenses" },
   { id: "approvals", group: "finance_ops", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
   { id: "approval_workflows", group: "finance_ops", label_en: "Approval Workflows", label_ar: "مسارات الاعتماد والحدود" },
   { id: "finance_gl", group: "finance_ops", label_en: "General Ledger & Reports", label_ar: "المحاسبة العامة والتقارير" },
@@ -195,6 +196,9 @@ export default function SchoolAdminDashboard({
   );
   const [billingStatus, setBillingStatus] = useState<NextSubscriptionStatus>("ACTIVE");
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [setupGuideOpen, setSetupGuideOpen] = useState(true);
+  const [readinessSummary, setReadinessSummary] = useState<{ pct: number; completed: number; total: number } | null>(null);
+  const [readinessRefresh, setReadinessRefresh] = useState(0);
 
   const termsAr = useMemo(() => getInstitutionTerms(institutionType, "ar"), [institutionType]);
   const termsEn = useMemo(() => getInstitutionTerms(institutionType, "en"), [institutionType]);
@@ -272,8 +276,8 @@ export default function SchoolAdminDashboard({
   const [docBrandForm, setDocBrandForm] = useState({
     official_stamp_url: brand.official_stamp_url || "",
     principal_signature_url: brand.principal_signature_url || "",
-    principal_title_en: "School Principal",
-    principal_title_ar: "مدير المدرسة",
+    principal_title_en: termsEn.leaderTitle,
+    principal_title_ar: termsAr.leaderTitle,
     accountant_signature_url: "",
     accountant_title_en: "Chief Accountant",
     accountant_title_ar: "المحاسب المالي",
@@ -914,12 +918,17 @@ export default function SchoolAdminDashboard({
       if (m.id === "institution_policy") return true;
       if (m.id === "university_admissions") {
         const instNorm = (institutionType || "").toUpperCase();
-        return (
+        const isAllowedInst =
           instNorm === "COLLEGE_UNIVERSITY" ||
           instNorm === "COLLEGE" ||
-          (instNorm === "MULTI_CAMPUS_GROUP" &&
-            Boolean(enabledModules.higher_ed_admissions || enabledModules.credit_hour_registration))
-        );
+          instNorm === "MULTI_CAMPUS_GROUP" ||
+          instNorm === "MULTI_CAMPUS";
+        if (!isAllowedInst) return false;
+        if (enabledModules.higher_ed_admissions === false) return false;
+        if (instNorm === "MULTI_CAMPUS_GROUP" || instNorm === "MULTI_CAMPUS") {
+          return Boolean(enabledModules.higher_ed_admissions || enabledModules.credit_hour_registration);
+        }
+        return true;
       }
       if (m.id === "shareholders_equity") {
         const eqMode = tenantPolicy.equity_module_mode;
@@ -962,6 +971,15 @@ export default function SchoolAdminDashboard({
       }
       if (m.id === "transport") {
         return tLang.transportLabel;
+      }
+      if (m.id === "health_counseling") {
+        return tLang.clinicTitle;
+      }
+      if (m.id === "canteen_wallet") {
+        return tLang.walletCanteenTitle;
+      }
+      if (m.id === "campus_life_hub") {
+        return tLang.campusLifeHubTitle;
       }
       if (m.id === "backups") {
         return lang === "ar" ? "النسخ الاحتياطي" : "Tenant Backups";
@@ -1132,15 +1150,50 @@ export default function SchoolAdminDashboard({
 
           <div className="relative z-10 mt-1 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3.5 dark:border-white/10">
             <h1 className="text-lg font-extrabold tracking-tight">{navLabelFor(currentNav, locale)}</h1>
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 shadow-2xs dark:border-white/10 dark:bg-slate-900 dark:text-slate-200">
-              <span className="h-2 w-2 rounded-full bg-indigo-500" />
-              <span>{terms.entityTypeLabel}</span>
-              <span className="text-slate-400">•</span>
-              <span className="text-indigo-700 dark:text-indigo-300">
-                {isAr ? sectorMeta.short_ar : sectorMeta.short_en}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSetupGuideOpen((v) => !v)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-extrabold transition ${
+                  setupGuideOpen
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-500/40 dark:bg-indigo-950/60 dark:text-indigo-200"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200"
+                }`}
+              >
+                <span>✦</span>
+                <span>{isAr ? "دليل التهيئة الذكي" : "Smart Setup Guide"}</span>
+                {readinessSummary && (
+                  <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                    {readinessSummary.pct}%
+                  </span>
+                )}
+              </button>
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 shadow-2xs dark:border-white/10 dark:bg-slate-900 dark:text-slate-200">
+                <span className="h-2 w-2 rounded-full bg-indigo-500" />
+                <span>{terms.entityTypeLabel}</span>
+                <span className="text-slate-400">•</span>
+                <span className="text-indigo-700 dark:text-indigo-300">
+                  {isAr ? sectorMeta.short_ar : sectorMeta.short_en}
+                </span>
               </span>
-            </span>
+            </div>
           </div>
+
+          <InstitutionSetupGuideBanner
+            open={setupGuideOpen}
+            onToggleOpen={() => setSetupGuideOpen((v) => !v)}
+            onNavigateModule={(mod) => {
+              if (visibleModuleNav.some((m) => m.id === mod)) {
+                setActiveModule(mod as ModuleId);
+                setNotice(null);
+                setErrorMsg(null);
+              }
+            }}
+            onReadinessLoaded={(pct, completed, total) =>
+              setReadinessSummary({ pct, completed, total })
+            }
+            refreshTrigger={readinessRefresh}
+          />
 
           {notice && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
@@ -1223,12 +1276,18 @@ export default function SchoolAdminDashboard({
                   isAr={isAr}
                   titleAr="لا توجد طلبات قبول حالياً"
                   titleEn="No admission applications yet"
+                  workflowSteps={[
+                    { ar: "1. أضف أول طلب أو استورد قائمة Excel", en: "1. Add applicant or import Excel" },
+                    { ar: "2. راجع الوثائق والمؤهلات", en: "2. Review documents" },
+                    { ar: "3. اعتمد القبول والتسجيل تلقائياً", en: "3. Approve & auto-enroll" },
+                  ]}
                   ctaLabelAr="إضافة أول طلب قبول"
                   ctaLabelEn="Add First Applicant"
                   onAdd={() => {
                     setEditingApp(null);
                     setAppModalOpen(true);
                   }}
+                  onBulkImport={() => setImportModalOpen(true)}
                 />
               ) : (
                 <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
@@ -1394,7 +1453,21 @@ export default function SchoolAdminDashboard({
                 onRefresh={loadActiveModuleData}
               />
               {filteredBudgets.length === 0 ? (
-                <CrudEmptyState isAr={isAr} titleAr="لا توجد بنود ميزانية بعد" titleEn="No budget lines defined yet" onAdd={() => { setEditingBudget(null); setBudgetModalOpen(true); }} />
+                <CrudEmptyState
+                  isAr={isAr}
+                  titleAr="لا توجد بنود ميزانية بعد"
+                  titleEn="No budget lines defined yet"
+                  workflowSteps={[
+                    { ar: "1. طبّق الدليل المحاسبي (CoA)", en: "1. Apply CoA Starter Pack" },
+                    { ar: "2. أدخل بنود OPEX / CAPEX", en: "2. Add OPEX / CAPEX lines" },
+                    { ar: "3. تابع الفعلي مقابل المخطط لحظياً", en: "3. Track budget vs. actual live" },
+                  ]}
+                  onAdd={() => { setEditingBudget(null); setBudgetModalOpen(true); }}
+                  onBulkImport={() => setImportModalOpen(true)}
+                  onApplyStarterPack={() => setActiveModule("branding")}
+                  starterPackLabelAr="فتح مكتبة حزم الدليل المحاسبي"
+                  starterPackLabelEn="Open CoA Starter Packs"
+                />
               ) : (
                 <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
                   <table className="w-full text-start">
@@ -1706,7 +1779,11 @@ export default function SchoolAdminDashboard({
                   <input
                     value={docBrandForm.license_ministry_no}
                     onChange={(e) => setDocBrandForm({ ...docBrandForm, license_ministry_no: e.target.value })}
-                    placeholder={isAr ? "رقم الترخيص / الوزارة (مثال: MOE-2026-441)" : "Ministry / License Number (e.g. MOE-2026-441)"}
+                    placeholder={
+                      isAr
+                        ? `رقم الترخيص / الوزارة (مثال: ${terms.licensePlaceholder})`
+                        : `Ministry / License Number (e.g. ${terms.licensePlaceholder})`
+                    }
                     className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
                   />
                   <select
@@ -1773,7 +1850,7 @@ export default function SchoolAdminDashboard({
               </form>
 
               {/* Global Platform Template Packs — One-Click Apply inside Tenant Settings */}
-              <TenantTemplatePacksCard />
+              <TenantTemplatePacksCard onApplied={() => setReadinessRefresh((n) => n + 1)} />
             </div>
           )}
 

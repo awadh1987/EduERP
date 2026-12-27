@@ -39,7 +39,7 @@ from app.core.billing_gate import (
     load_tenant_entitlements,
 )
 from app.core.config import settings
-from app.core.security import AuthenticatedUser, hash_password, require_permission
+from app.core.security import AuthenticatedUser, get_current_user, hash_password, require_permission
 from app.core.state_machines import validate_uuidv4_idempotency_key
 from app.core.tenancy import (
     ControlSessionLocal,
@@ -2046,6 +2046,7 @@ def _format_workspace_settings_response(
     entitlements: Any | None,
     plan_included: dict[str, bool],
     locked_disabled: list[str],
+    campus_count: int = 1,
 ) -> dict[str, Any]:
     policy = get_sector_institution_policy(row["institution_type"], row["sector_type"])
     raw_mods = row.get("enabled_modules_json") or {}
@@ -2070,6 +2071,7 @@ def _format_workspace_settings_response(
         "slug": tenant.slug,
         "institution_type": policy.institution_type,
         "sector_type": policy.sector_type,
+        "campus_count": max(1, int(campus_count or 1)),
         "accounting_mode": row["accounting_mode"],
         "equity_module_mode": row["equity_module_mode"],
         "budget_enforcement": row["budget_enforcement"],
@@ -2100,6 +2102,7 @@ async def get_tenant_workspace_settings(
 ) -> dict[str, Any]:
     """Returns active institution & sector workspace settings, module switches, and SaaS plan boundaries."""
     row = await _ensure_workspace_settings_row(db, tenant)
+    campus_count = int((await db.execute(text("SELECT COUNT(*) FROM campuses"))).scalar_one() or 1)
     entitlements, plan_included, locked_disabled = await _load_plan_module_boundaries(tenant)
     return _format_workspace_settings_response(
         row,
@@ -2107,6 +2110,7 @@ async def get_tenant_workspace_settings(
         entitlements=entitlements,
         plan_included=plan_included,
         locked_disabled=locked_disabled,
+        campus_count=campus_count,
     )
 
 
@@ -2231,10 +2235,464 @@ async def patch_tenant_workspace_settings(
     except Exception:
         pass
 
+    campus_count = int((await db.execute(text("SELECT COUNT(*) FROM campuses"))).scalar_one() or 1)
     return _format_workspace_settings_response(
         updated_dict,
         tenant,
         entitlements=entitlements,
         plan_included=plan_included,
         locked_disabled=locked_disabled,
+        campus_count=campus_count,
     )
+
+
+# ------------------------------------------------------------------
+# D. Self-Guiding Setup Readiness Endpoint (`GET /api/v1/tenant/setup-readiness`)
+# ------------------------------------------------------------------
+async def _safe_scalar_count(db: AsyncSession, sql: str) -> int:
+    try:
+        async with db.begin_nested():
+            val = (await db.execute(text(sql))).scalar_one_or_none()
+            return int(val or 0)
+    except Exception:
+        return 0
+
+
+async def get_tenant_setup_readiness(
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Computes live PostgreSQL setup-readiness steps strictly tailored to `institution_type`."""
+    policy = get_sector_institution_policy(tenant.institution_type, tenant.institution_sector)
+    inst = policy.institution_type
+    sec = policy.sector_type
+    is_uni = inst == "COLLEGE_UNIVERSITY"
+    is_inst = inst == "TRAINING_INSTITUTE"
+    is_kg = inst == "KINDERGARTEN_NURSERY"
+
+    # 1. Branding & Official Seal
+    doc_brand_ready = await _safe_scalar_count(
+        db,
+        """
+        SELECT COUNT(*) FROM tenant_document_branding
+        WHERE COALESCE(NULLIF(official_stamp_url, ''), NULLIF(principal_signature_url, ''), NULLIF(license_ministry_no, '')) IS NOT NULL
+        """,
+    )
+    brand_logo_ready = await _safe_scalar_count(
+        db,
+        """
+        SELECT COUNT(*) FROM school_branding_settings
+        WHERE COALESCE(NULLIF(logo_light_url, ''), NULLIF(official_stamp_url, ''), NULLIF(brand_name_ar, '')) IS NOT NULL
+          AND (NULLIF(logo_light_url, '') IS NOT NULL OR NULLIF(official_stamp_url, '') IS NOT NULL)
+        """,
+    )
+    branding_count = doc_brand_ready + brand_logo_ready
+
+    # 2. Academic Year & Semesters / Terms
+    years_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM academic_years")
+    terms_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM academic_terms")
+    calendar_ready = years_count > 0 and terms_count > 0
+
+    # 3. Faculties / Specializations or Grades / Programs
+    if is_uni:
+        faculties_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM university_faculties")
+        specs_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM university_specializations")
+        uni_prog_count = await _safe_scalar_count(
+            db,
+            "SELECT COUNT(*) FROM programs_or_grades WHERE level_type IN ('UNIVERSITY_PROGRAM', 'COLLEGE_PROGRAM')",
+        )
+        structure_count = faculties_count + specs_count + uni_prog_count
+    else:
+        structure_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM programs_or_grades")
+
+    # 4. Tuition / Credit-Hour Fee Structures
+    fee_count = await _safe_scalar_count(
+        db, "SELECT COUNT(*) FROM fee_structures WHERE COALESCE(is_active, TRUE) = TRUE"
+    )
+
+    # 5. Annual Multi-Sheet Budget
+    budget_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM budget_lines")
+
+    # 6. Biometrics & Staff / HR Roster
+    staff_count = await _safe_scalar_count(
+        db, "SELECT COUNT(*) FROM staff_profiles WHERE COALESCE(is_active, TRUE) = TRUE"
+    )
+    staff_att_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM staff_attendance")
+
+    # 7. LMS / Live & Self-Paced Courses (or Early Learning Activities for KG)
+    if is_kg:
+        courses_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM subjects_courses")
+    else:
+        lms_courses_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM lms_courses")
+        live_sessions_count = await _safe_scalar_count(db, "SELECT COUNT(*) FROM lms_live_sessions")
+        courses_count = lms_courses_count + live_sessions_count
+
+    if is_uni:
+        steps = [
+            {
+                "key": "branding_and_seal",
+                "order": 1,
+                "completed": branding_count > 0,
+                "count": branding_count,
+                "title_ar": "الهوية الجامعية والختم الرسمي وترخيص MOHE",
+                "title_en": "University Branding, Official Seal & MOHE License",
+                "description_ar": "ارفع شعار الجامعة والختم الرسمي وتوقيع رئيس الجامعة ورقم ترخيص التعليم العالي للشهادات الموثقة بـ QR.",
+                "description_en": "Upload university logo, official seal, president/registrar signature, and MOHE license for QR transcripts.",
+                "target_module": "branding",
+                "recommended_pack_type": "CERT_LAYOUTS",
+            },
+            {
+                "key": "academic_calendar",
+                "order": 2,
+                "completed": calendar_ready,
+                "count": years_count + terms_count,
+                "title_ar": "العام الجامعي والفصول الدراسية",
+                "title_en": "Academic Year & Semesters",
+                "description_ar": "تهيئة العام الجامعي والفصول الدراسية (الأول، الثاني، الصيفي) وتواريخها المعتمدة.",
+                "description_en": "Configure active university academic year and semester periods.",
+                "target_module": "academic_grades",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "academic_structure",
+                "order": 3,
+                "completed": structure_count > 0,
+                "count": structure_count,
+                "title_ar": "الكليات والتخصصات والبرامج الجامعية",
+                "title_en": "Faculties, Specializations & Degree Programs",
+                "description_ar": "أنشئ الكليات والتخصصات المعتمدة والساعات المطلوبة للتخرج لربط القبول والرسوم.",
+                "description_en": "Define university faculties, accredited majors, and required credit hours.",
+                "target_module": "university_admissions",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "fee_structures",
+                "order": 4,
+                "completed": fee_count > 0,
+                "count": fee_count,
+                "title_ar": "هياكل الرسوم الجامعية والساعات المعتمدة",
+                "title_en": "Credit-Hour & Program Fee Structures",
+                "description_ar": "حدد سعر الساعة المعتمدة ورسوم المختبرات والتسجيل الفصلي أو طبّق حزمة الرسوم الجامعية بنقرة واحدة.",
+                "description_en": "Configure per-credit-hour tuition, labs, and semester fees or apply the University starter pack.",
+                "target_module": "finance",
+                "recommended_pack_type": "FEE_STRUCTURES",
+            },
+            {
+                "key": "annual_budget",
+                "order": 5,
+                "completed": budget_count > 0,
+                "count": budget_count,
+                "title_ar": "الميزانية السنوية متعددة الصفحات والدليل المحاسبي",
+                "title_en": "Annual Multi-Sheet Budget & University CoA",
+                "description_ar": "أدخل بنود الميزانية التقديرية (OPEX/CAPEX) والدليل المحاسبي الجامعي (4130، المختبرات، البحث العلمي).",
+                "description_en": "Set up annual OPEX/CAPEX budget lines and unified university Chart of Accounts.",
+                "target_module": "budget_vs_actual",
+                "recommended_pack_type": "COA",
+            },
+            {
+                "key": "hr_and_biometrics",
+                "order": 6,
+                "completed": staff_count > 0,
+                "count": staff_count,
+                "meta_count": staff_att_count,
+                "title_ar": "أعضاء هيئة التدريس والبصمة ومسير الرواتب",
+                "title_en": "Faculty Roster, Biometrics & HR Payroll",
+                "description_ar": "أضف أعضاء هيئة التدريس والدرجات الأكاديمية والكادر الإداري وفعّل ربط الحضور والرواتب.",
+                "description_en": "Onboard faculty members with academic ranks, staff roster, and biometric attendance sync.",
+                "target_module": "hr_payroll",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "lms_and_courses",
+                "order": 7,
+                "completed": courses_count > 0,
+                "count": courses_count,
+                "title_ar": "المقررات الرقمية والمحاضرات المباشرة والتعلم الذاتي",
+                "title_en": "LMS, Live Lectures & Self-Paced Courses",
+                "description_ar": "أنشئ أول مقرر جامعي مع فصول التعلم الذاتي أو جدول محاضرة مباشرة عبر استوديو LMS.",
+                "description_en": "Publish your first university course with self-paced chapters or live lecture rooms.",
+                "target_module": "online_learning",
+                "recommended_pack_type": None,
+            },
+        ]
+    elif is_inst:
+        steps = [
+            {
+                "key": "branding_and_seal",
+                "order": 1,
+                "completed": branding_count > 0,
+                "count": branding_count,
+                "title_ar": "هوية المعهد والختم الرسمي وترخيص TVET",
+                "title_en": "Institute Branding, Seal & TVET License",
+                "description_ar": "ارفع شعار المعهد وختمه الرسمي وتوقيع مدير المعهد للشهادات المهنية الموثقة بـ QR.",
+                "description_en": "Upload institute logo, official stamp, director signature, and TVET license.",
+                "target_module": "branding",
+                "recommended_pack_type": "CERT_LAYOUTS",
+            },
+            {
+                "key": "academic_calendar",
+                "order": 2,
+                "completed": calendar_ready,
+                "count": years_count + terms_count,
+                "title_ar": "السنة التدريبية والدورات والدفعات",
+                "title_en": "Training Year & Cycle Calendar",
+                "description_ar": "حدّد السنة التدريبية والفترات والدفعات المفتوحة للتسجيل.",
+                "description_en": "Configure active training cycles and cohort periods.",
+                "target_module": "academic_grades",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "academic_structure",
+                "order": 3,
+                "completed": structure_count > 0,
+                "count": structure_count,
+                "title_ar": "البرامج والدبلومات التدريبية",
+                "title_en": "Training Programs & Cohorts",
+                "description_ar": "أنشئ البرامج والدورات التدريبية وقاعات التدريب.",
+                "description_en": "Create training programs, tracks, and cohort rooms.",
+                "target_module": "academic_grades",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "fee_structures",
+                "order": 4,
+                "completed": fee_count > 0,
+                "count": fee_count,
+                "title_ar": "تسعير الدورات التدريبية والاختبارات",
+                "title_en": "Course, Cohort & Certification Fees",
+                "description_ar": "اضبط رسوم الدورات واختبارات تحديد المستوى أو طبّق حزمة المعهد بنقرة واحدة.",
+                "description_en": "Configure course fees and placement test pricing or apply the Institute starter pack.",
+                "target_module": "finance",
+                "recommended_pack_type": "FEE_STRUCTURES",
+            },
+            {
+                "key": "annual_budget",
+                "order": 5,
+                "completed": budget_count > 0,
+                "count": budget_count,
+                "title_ar": "الميزانية السنوية والدليل المحاسبي للمعهد",
+                "title_en": "Annual Budget & Institute CoA",
+                "description_ar": "أدخل بنود الميزانية السنوية وإيرادات التدريب والمؤسسات (4130).",
+                "description_en": "Configure annual OPEX/CAPEX budget lines and institute CoA.",
+                "target_module": "budget_vs_actual",
+                "recommended_pack_type": "COA",
+            },
+            {
+                "key": "hr_and_biometrics",
+                "order": 6,
+                "completed": staff_count > 0,
+                "count": staff_count,
+                "meta_count": staff_att_count,
+                "title_ar": "المدربون وكادر المعهد والبصمة والرواتب",
+                "title_en": "Trainers, Staff Roster & Biometrics",
+                "description_ar": "أضف المدربين المعتمدين والموظفين الإداريين لإدارة الجلسات والرواتب.",
+                "description_en": "Add certified trainers and administrative staff for payroll & biometric tracking.",
+                "target_module": "hr_payroll",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "lms_and_courses",
+                "order": 7,
+                "completed": courses_count > 0,
+                "count": courses_count,
+                "title_ar": "المحتوى التدريبي والجلسات المباشرة والتعلم الذاتي",
+                "title_en": "Training LMS, Live & Self-Paced Courses",
+                "description_ar": "أنشئ أول حقيبة تدريبية رقمية أو جلسة تدريب مباشرة للمتدربين.",
+                "description_en": "Publish your first online training course or live workshop room.",
+                "target_module": "online_learning",
+                "recommended_pack_type": None,
+            },
+        ]
+    elif is_kg:
+        steps = [
+            {
+                "key": "branding_and_seal",
+                "order": 1,
+                "completed": branding_count > 0,
+                "count": branding_count,
+                "title_ar": "هوية الروضة والختم الرسمي والترخيص",
+                "title_en": "Kindergarten Branding, Official Seal & License",
+                "description_ar": "ارفع شعار الروضة والختم الرسمي وتوقيع مديرة الروضة لتقارير الرعاية والشهادات.",
+                "description_en": "Upload kindergarten logo, stamp, and principal signature for care reports.",
+                "target_module": "branding",
+                "recommended_pack_type": "CERT_LAYOUTS",
+            },
+            {
+                "key": "academic_calendar",
+                "order": 2,
+                "completed": calendar_ready,
+                "count": years_count + terms_count,
+                "title_ar": "العام الدراسي وفترات الرعاية",
+                "title_en": "Academic Year & Care Terms",
+                "description_ar": "تهيئة العام الدراسي وفترات الروضة والتمهيدي.",
+                "description_en": "Configure active early-childhood year and terms.",
+                "target_module": "academic_grades",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "academic_structure",
+                "order": 3,
+                "completed": structure_count > 0,
+                "count": structure_count,
+                "title_ar": "الفئات العمرية وقاعات الروضة",
+                "title_en": "Age Groups & Kindergarten Classrooms",
+                "description_ar": "أنشئ فئات الحضانة والروضة والتمهيدي وقاعاتها.",
+                "description_en": "Define nursery, KG1, KG2 age groups and classrooms.",
+                "target_module": "academic_grades",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "fee_structures",
+                "order": 4,
+                "completed": fee_count > 0,
+                "count": fee_count,
+                "title_ar": "باقات الاشتراكات الشهرية والرعاية",
+                "title_en": "Monthly Care & Nutrition Fee Packages",
+                "description_ar": "حدد باقات الاشتراك الشهري والوجبات الصحية أو طبّق حزمة الروضة بنقرة واحدة.",
+                "description_en": "Configure monthly care subscriptions and meal plans or apply the KG starter pack.",
+                "target_module": "finance",
+                "recommended_pack_type": "FEE_STRUCTURES",
+            },
+            {
+                "key": "annual_budget",
+                "order": 5,
+                "completed": budget_count > 0,
+                "count": budget_count,
+                "title_ar": "الميزانية السنوية والدليل المحاسبي للروضة",
+                "title_en": "Annual Budget & Kindergarten CoA",
+                "description_ar": "أدخل بنود الميزانية السنوية لمصروفات الرعاية والأنشطة.",
+                "description_en": "Configure annual OPEX/CAPEX budget lines for nursery operations.",
+                "target_module": "budget_vs_actual",
+                "recommended_pack_type": "COA",
+            },
+            {
+                "key": "hr_and_biometrics",
+                "order": 6,
+                "completed": staff_count > 0,
+                "count": staff_count,
+                "meta_count": staff_att_count,
+                "title_ar": "المربيات وكادر الرعاية والبصمة والرواتب",
+                "title_en": "Educators, Care Staff & Biometrics",
+                "description_ar": "أضف المعلمات والمربيات وكادر الروضة لإدارة الحضور والرواتب.",
+                "description_en": "Onboard educators and care supervisors with attendance and payroll tracking.",
+                "target_module": "hr_payroll",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "lms_and_courses",
+                "order": 7,
+                "completed": courses_count > 0,
+                "count": courses_count,
+                "title_ar": "الأنشطة التعليمية وبرامج الطفولة المبكرة",
+                "title_en": "Early Childhood Activities & Programs",
+                "description_ar": "أضف الأنشطة التعليمية وبرامج الطفولة المبكرة اليومية.",
+                "description_en": "Configure early-learning activities and daily developmental programs.",
+                "target_module": "curricula",
+                "recommended_pack_type": None,
+            },
+        ]
+    else:
+        # K12_SCHOOL & MULTI_CAMPUS_GROUP
+        steps = [
+            {
+                "key": "branding_and_seal",
+                "order": 1,
+                "completed": branding_count > 0,
+                "count": branding_count,
+                "title_ar": "الهوية المدرسية والختم الرسمي وترخيص MOE",
+                "title_en": "School Branding, Official Seal & MOE License",
+                "description_ar": "ارفع الشعار والختم الرسمي وتوقيع المدير ورقم الترخيص الوزاري للشهادات والفواتير.",
+                "description_en": "Upload logo, official stamp, principal signature, and MOE license for QR documents.",
+                "target_module": "branding",
+                "recommended_pack_type": "CERT_LAYOUTS",
+            },
+            {
+                "key": "academic_calendar",
+                "order": 2,
+                "completed": calendar_ready,
+                "count": years_count + terms_count,
+                "title_ar": "العام الدراسي والفصول الدراسية",
+                "title_en": "Academic Year & Terms",
+                "description_ar": "تهيئة العام الدراسي والفصول الدراسية النشطة وتواريخها.",
+                "description_en": "Configure active academic year and school terms.",
+                "target_module": "academic_grades",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "academic_structure",
+                "order": 3,
+                "completed": structure_count > 0,
+                "count": structure_count,
+                "title_ar": "المراحل والصفوف والشعب الدراسية",
+                "title_en": "Stages, Grades & Sections",
+                "description_ar": "أنشئ المراحل التعليمية والصفوف الدراسية والشعب لبدء التسجيل.",
+                "description_en": "Define stages, K-12 grades, and classroom sections.",
+                "target_module": "academic_grades",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "fee_structures",
+                "order": 4,
+                "completed": fee_count > 0,
+                "count": fee_count,
+                "title_ar": "هياكل الرسوم الدراسية والأقساط",
+                "title_en": "Grade Tuition & Fee Structures",
+                "description_ar": "حدّد مكونات الرسوم لكل صف أو طبّق حزمة الرسوم القياسية بنقرة واحدة.",
+                "description_en": "Configure per-grade tuition fees or apply the K-12 starter fee pack.",
+                "target_module": "finance",
+                "recommended_pack_type": "FEE_STRUCTURES",
+            },
+            {
+                "key": "annual_budget",
+                "order": 5,
+                "completed": budget_count > 0,
+                "count": budget_count,
+                "title_ar": "الميزانية السنوية متعددة الصفحات والدليل المحاسبي",
+                "title_en": "Annual Multi-Sheet Budget & Chart of Accounts",
+                "description_ar": "أدخل بنود الميزانية السنوية (OPEX/CAPEX) لمتابعة الانحرافات والمصروفات.",
+                "description_en": "Configure annual OPEX/CAPEX budget lines and standardized Chart of Accounts.",
+                "target_module": "budget_vs_actual",
+                "recommended_pack_type": "COA",
+            },
+            {
+                "key": "hr_and_biometrics",
+                "order": 6,
+                "completed": staff_count > 0,
+                "count": staff_count,
+                "meta_count": staff_att_count,
+                "title_ar": "كادر المعلمين والموظفين والبصمة والرواتب",
+                "title_en": "Teachers, Staff Roster & Biometrics",
+                "description_ar": "أضف المعلمين والموظفين وفعّل حضور البصمة ومسير الرواتب الشهري.",
+                "description_en": "Onboard teachers and staff with biometric attendance and payroll runs.",
+                "target_module": "hr_payroll",
+                "recommended_pack_type": None,
+            },
+            {
+                "key": "lms_and_courses",
+                "order": 7,
+                "completed": courses_count > 0,
+                "count": courses_count,
+                "title_ar": "التعليم الإلكتروني والفصول المباشرة والتعلم الذاتي",
+                "title_en": "LMS, Live Classrooms & Self-Paced Courses",
+                "description_ar": "أنشئ أول مقرر إلكتروني أو فصل افتراضي مباشر عبر استوديو LMS.",
+                "description_en": "Publish your first digital course or live classroom via LMS Studio.",
+                "target_module": "online_learning",
+                "recommended_pack_type": None,
+            },
+        ]
+
+    completed_steps = sum(1 for s in steps if s["completed"])
+    total_steps = len(steps)
+    overall_readiness_pct = int(round((completed_steps / total_steps) * 100)) if total_steps else 100
+
+    return {
+        "tenant_id": tenant.tenant_id,
+        "slug": tenant.slug,
+        "institution_type": inst,
+        "sector_type": sec,
+        "overall_readiness_pct": overall_readiness_pct,
+        "completed_steps": completed_steps,
+        "total_steps": total_steps,
+        "steps": steps,
+    }

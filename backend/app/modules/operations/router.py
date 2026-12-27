@@ -2570,7 +2570,7 @@ def _build_handover_receipt_spec(row: dict[str, Any], locale: str) -> dict[str, 
     return {
         "doc_type": "TEXTBOOK_HANDOVER_RECEIPT",
         "title_en": "Official Textbook & Kit Handover Receipt",
-        "title_ar": "سند تسليم الكتب والزي المدرسي للطالب",
+        "title_ar": "سند تسليم الكتب والمستلزمات للطالب",
         "subtitle_en": f"{kit_name} · {row['distribution_no']}",
         "subtitle_ar": f"{kit_name} · {row['distribution_no']}",
         "issued_to": student_name,

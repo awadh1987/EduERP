@@ -828,6 +828,17 @@ export interface CrudEmptyStateProps {
   ctaLabelAr?: string;
   ctaLabelEn?: string;
   onAdd?: () => void;
+  /** Optional 3-Step Self-Guiding Workflow Pill shown above the action buttons */
+  workflowSteps?: Array<{ ar: string; en: string }>;
+  /** Optional 1-click Bulk Import shortcut */
+  onBulkImport?: () => void;
+  bulkImportLabelAr?: string;
+  bulkImportLabelEn?: string;
+  /** Optional 1-click Starter Template Pack shortcut */
+  onApplyStarterPack?: () => void;
+  starterPackLabelAr?: string;
+  starterPackLabelEn?: string;
+  starterPackBusy?: boolean;
 }
 
 export function CrudEmptyState({
@@ -839,23 +850,94 @@ export function CrudEmptyState({
   ctaLabelAr = "إضافة أول سجل",
   ctaLabelEn = "Add First Record",
   onAdd,
+  workflowSteps,
+  onBulkImport,
+  bulkImportLabelAr = "استيراد جماعي (Excel / CSV)",
+  bulkImportLabelEn = "Bulk Import (Excel / CSV)",
+  onApplyStarterPack,
+  starterPackLabelAr = "تطبيق حزمة البداية الجاهزة",
+  starterPackLabelEn = "Apply Starter Pack",
+  starterPackBusy = false,
 }: CrudEmptyStateProps) {
+  const steps =
+    workflowSteps && workflowSteps.length > 0
+      ? workflowSteps
+      : [
+          { ar: "1. أضف أول سجل أو استورد ملفاً", en: "1. Add first record or import" },
+          { ar: "2. راجع البيانات والربط", en: "2. Review & verify mapping" },
+          { ar: "3. ابدأ التشغيل والتقارير الفورية", en: "3. Go live with instant reports" },
+        ];
+
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-10 text-center">
-      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-600">
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-9 text-center dark:border-white/15 dark:bg-slate-900/40">
+      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-xl font-bold text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300">
         +
       </div>
-      <h4 className="text-sm font-bold text-slate-800">{isAr ? titleAr : titleEn}</h4>
-      <p className="mt-1 max-w-md text-xs text-slate-500">{isAr ? descAr : descEn}</p>
-      {onAdd && (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
-        >
-          <span>+</span>
-          <span>{isAr ? ctaLabelAr : ctaLabelEn}</span>
-        </button>
+      <h4 className="text-sm font-extrabold text-slate-800 dark:text-white">
+        {isAr ? titleAr : titleEn}
+      </h4>
+      <p className="mt-1 max-w-lg text-xs text-slate-500 dark:text-slate-400">
+        {isAr ? descAr : descEn}
+      </p>
+
+      {/* Self-Guiding 3-Step Workflow Pill */}
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-indigo-200/80 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-2xs dark:border-indigo-500/30 dark:bg-slate-900 dark:text-slate-200">
+        {steps.map((st, idx) => (
+          <React.Fragment key={idx}>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
+              <span>{isAr ? st.ar : st.en}</span>
+            </span>
+            {idx < steps.length - 1 && (
+              <span className="px-1 text-slate-300 dark:text-slate-600">{isAr ? "←" : "→"}</span>
+            )}
+          </React.Fragment>
+        ))}
+      </div>
+
+      {/* Primary Action + Optional 1-Click Import / Starter Pack Shortcuts */}
+      {(onAdd || onBulkImport || onApplyStarterPack) && (
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+          {onAdd && (
+            <button
+              type="button"
+              onClick={onAdd}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
+            >
+              <span>+</span>
+              <span>{isAr ? ctaLabelAr : ctaLabelEn}</span>
+            </button>
+          )}
+          {onBulkImport && (
+            <button
+              type="button"
+              onClick={onBulkImport}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <span>⇪</span>
+              <span>{isAr ? bulkImportLabelAr : bulkImportLabelEn}</span>
+            </button>
+          )}
+          {onApplyStarterPack && (
+            <button
+              type="button"
+              disabled={starterPackBusy}
+              onClick={onApplyStarterPack}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+            >
+              <span>✦</span>
+              <span>
+                {starterPackBusy
+                  ? isAr
+                    ? "جاري التطبيق..."
+                    : "Applying..."
+                  : isAr
+                    ? starterPackLabelAr
+                    : starterPackLabelEn}
+              </span>
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

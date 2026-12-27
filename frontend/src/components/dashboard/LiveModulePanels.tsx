@@ -1135,7 +1135,9 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
 // 3. Live Attendance, Timetable & Gradebook Panels (Full CRUD)
 // ------------------------------------------------------------------
 export function LiveAttendancePanel() {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
+  const isHigherEd = terms.type === "COLLEGE_UNIVERSITY" || terms.type === "TRAINING_INSTITUTE";
   const [dateVal, setDateVal] = useState(new Date().toISOString().slice(0, 10));
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
   const [behavior, setBehavior] = useState<Array<Record<string, unknown>>>([]);
@@ -1226,7 +1228,7 @@ export function LiveAttendancePanel() {
         body: JSON.stringify(behForm),
       });
       setBehModal(false);
-      setNotice(isAr ? "تم تسجيل الملاحظة السلوكية." : "Behavior log saved.");
+      setNotice(isAr ? `تم تسجيل ${terms.behaviorLogLabel}.` : `${terms.behaviorLogLabel} saved.`);
       await load();
     } catch (err: unknown) {
       setModalErr(err instanceof Error ? err.message : "Failed to save behavior log.");
@@ -1256,7 +1258,15 @@ export function LiveAttendancePanel() {
       <Banner notice={notice} error={error} />
       <CrudToolbar
         isAr={isAr}
-        title={isAr ? "الحضور والغياب والسلوك" : "Attendance & Behavior"}
+        title={
+          isHigherEd
+            ? isAr
+              ? "الحضور والغياب والانضباط الأكاديمي"
+              : "Attendance & Academic Conduct"
+            : isAr
+              ? "الحضور والغياب والسلوك"
+              : "Attendance & Behavior"
+        }
         totalCount={rows.length}
         addLabelAr="تسجيل حضور"
         addLabelEn="Record Attendance"
@@ -1297,7 +1307,7 @@ export function LiveAttendancePanel() {
               {isAr ? "كشف الحضور XLSX" : "Sheet XLSX"}
             </button>
             <button type="button" onClick={() => { setModalErr(null); setBehModal(true); }} className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
-              {isAr ? "+ ملاحظة سلوكية" : "+ Behavior Log"}
+              {`+ ${terms.behaviorLogLabel}`}
             </button>
           </div>
         }
@@ -1334,8 +1344,26 @@ export function LiveAttendancePanel() {
       )}
 
       <div className="rounded-xl border bg-white p-4 text-xs dark:border-white/10 dark:bg-slate-900">
-        <div className="font-bold">{isAr ? `سجل السلوك والمخالفات (${behavior.length})` : `Behavior Logs (${behavior.length})`}</div>
-        {behavior.length === 0 ? <div className="mt-2 text-slate-400">{isAr ? "لا توجد ملاحظات سلوكية." : "No behavior logs recorded."}</div> : (
+        <div className="font-bold">
+          {isHigherEd
+            ? isAr
+              ? `سجل الانضباط والتفوق الأكاديمي (${behavior.length})`
+              : `Academic Conduct & Advising Notes (${behavior.length})`
+            : isAr
+              ? `سجل السلوك والمخالفات (${behavior.length})`
+              : `Behavior Logs (${behavior.length})`}
+        </div>
+        {behavior.length === 0 ? (
+          <div className="mt-2 text-slate-400">
+            {isHigherEd
+              ? isAr
+                ? "لا توجد ملاحظات انضباطية أو أكاديمية مسجلة."
+                : "No academic conduct or advising notes recorded."
+              : isAr
+                ? "لا توجد ملاحظات سلوكية."
+                : "No behavior logs recorded."}
+          </div>
+        ) : (
           <div className="mt-2 space-y-1.5">
             {behavior.map((b) => (
               <div key={String(b.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
@@ -1350,7 +1378,7 @@ export function LiveAttendancePanel() {
       <CrudModal open={attModal} isAr={isAr} title={isAr ? "تسجيل حضور طالب" : "Record Student Attendance"} onClose={() => setAttModal(false)} onSubmit={saveAttendance} busy={busy} error={modalErr}>
         <div className="space-y-3 text-xs">
           <select required value={attForm.section_id} onChange={(e) => setAttForm({ ...attForm, section_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
-            <option value="">{isAr ? "اختر الشعبة..." : "Select Section..."}</option>
+            <option value="">{isAr ? `اختر ${terms.sectionSingular}...` : `Select ${terms.sectionSingular}...`}</option>
             {sections.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
           </select>
           <select required value={attForm.student_id} onChange={(e) => setAttForm({ ...attForm, student_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
@@ -1366,7 +1394,7 @@ export function LiveAttendancePanel() {
         </div>
       </CrudModal>
 
-      <CrudModal open={behModal} isAr={isAr} title={isAr ? "إضافة ملاحظة سلوكية" : "Add Behavior Log"} onClose={() => setBehModal(false)} onSubmit={saveBehavior} busy={busy} error={modalErr}>
+      <CrudModal open={behModal} isAr={isAr} title={isAr ? `إضافة ${terms.behaviorLogLabel}` : `Add ${terms.behaviorLogLabel}`} onClose={() => setBehModal(false)} onSubmit={saveBehavior} busy={busy} error={modalErr}>
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           <select required value={behForm.student_id} onChange={(e) => setBehForm({ ...behForm, student_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
             <option value="">{isAr ? "اختر الطالب..." : "Select Student..."}</option>
@@ -2022,8 +2050,22 @@ export function LiveApprovalsPanel({ mode, onApprovalsChanged }: { mode: "inbox"
 // ------------------------------------------------------------------
 // 5. Live HR & Payroll Panel (Full 3-Tab CRUD: Staff, Leaves, Payroll Runs)
 // ------------------------------------------------------------------
+const UNIVERSITY_ACADEMIC_RANKS: Array<{ ar: string; en: string }> = [
+  { ar: "أستاذ", en: "Professor" },
+  { ar: "أستاذ مشارك", en: "Associate Professor" },
+  { ar: "أستاذ مساعد", en: "Assistant Professor" },
+  { ar: "محاضر", en: "Lecturer" },
+  { ar: "معيد", en: "Teaching Assistant" },
+  { ar: "إداري", en: "Administrative Staff" },
+];
+
 export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
+  const isUniversity = terms.type === "COLLEGE_UNIVERSITY";
+  const isInstitute = terms.type === "TRAINING_INSTITUTE";
+  const defaultDesigEn = isUniversity ? "Assistant Professor" : isInstitute ? "Trainer" : "Teacher";
+  const defaultDesigAr = isUniversity ? "أستاذ مساعد" : isInstitute ? "مدرب" : "معلم";
   const [subTab, setSubTab] = useState<"staff" | "leaves" | "payroll">("staff");
   const [staff, setStaff] = useState<Array<Record<string, unknown>>>([]);
   const [leaves, setLeaves] = useState<Array<Record<string, unknown>>>([]);
@@ -2120,13 +2162,13 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       full_name_ar: "",
       phone: "",
       employee_code: "",
-      designation_en: "Teacher",
-      designation_ar: "معلم",
+      designation_en: defaultDesigEn,
+      designation_ar: defaultDesigAr,
       contract_type: "FULL_TIME",
       civil_service_grade: "",
       basic_salary: 600,
       bank_iban: "",
-      max_weekly_periods: 24,
+      max_weekly_periods: isUniversity ? 12 : 24,
       is_active: true,
     });
     setStaffModal(true);
@@ -2378,7 +2420,19 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
         <>
           <CrudToolbar
             isAr={isAr}
-            title={isAr ? "إدارة الموظفين والعقود والرواتب" : "Employees, Contracts & Compensation"}
+            title={
+              isUniversity
+                ? isAr
+                  ? "أعضاء هيئة التدريس والكادر الإداري والعقود والرواتب"
+                  : "Faculty, Academic Ranks, Staff Contracts & Payroll"
+                : isInstitute
+                  ? isAr
+                    ? "المدربون وكادر المعهد والعقود والرواتب"
+                    : "Trainers, Institute Staff & Compensation"
+                  : isAr
+                    ? "إدارة الموظفين والعقود والرواتب"
+                    : "Employees, Contracts & Compensation"
+            }
             totalCount={filteredStaff.length}
             search={search}
             onSearchChange={setSearch}
@@ -2692,7 +2746,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           <label className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "البريد الإلكتروني" : "Email"}</span>
-            <input required type="email" dir="ltr" disabled={Boolean(editingStaff)} value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder="teacher@school.edu" className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+            <input required type="email" dir="ltr" disabled={Boolean(editingStaff)} value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder={isUniversity ? "faculty@university.edu" : isInstitute ? "trainer@institute.edu" : "teacher@school.edu"} className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
           </label>
           <label className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "رقم الهاتف" : "Phone"}</span>
@@ -2706,12 +2760,44 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             <span className="font-semibold text-slate-600">{isAr ? "الاسم بالعربية" : "Full Name (AR)"}</span>
             <input required dir="rtl" value={staffForm.full_name_ar} onChange={(e) => setStaffForm({ ...staffForm, full_name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
+          {isUniversity && (
+            <div className="space-y-1 sm:col-span-2">
+              <span className="font-semibold text-slate-600">
+                {isAr ? "الرتبة الأكاديمية / الوظيفية (اختيار سريع)" : "Academic Rank / Faculty Title (Quick Select)"}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {UNIVERSITY_ACADEMIC_RANKS.map((rk) => {
+                  const active = staffForm.designation_ar === rk.ar || staffForm.designation_en === rk.en;
+                  return (
+                    <button
+                      key={rk.en}
+                      type="button"
+                      onClick={() =>
+                        setStaffForm((prev) => ({ ...prev, designation_ar: rk.ar, designation_en: rk.en }))
+                      }
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                        active
+                          ? "border-indigo-600 bg-indigo-600 text-white"
+                          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                      }`}
+                    >
+                      {isAr ? rk.ar : rk.en}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "المسمى الوظيفي (EN)" : "Designation (EN)"}</span>
+            <span className="font-semibold text-slate-600">
+              {isUniversity ? (isAr ? "الرتبة الأكاديمية / المسمى (EN)" : "Academic Rank / Designation (EN)") : isAr ? "المسمى الوظيفي (EN)" : "Designation (EN)"}
+            </span>
             <input required value={staffForm.designation_en} onChange={(e) => setStaffForm({ ...staffForm, designation_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
           <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "المسمى الوظيفي (AR)" : "Designation (AR)"}</span>
+            <span className="font-semibold text-slate-600">
+              {isUniversity ? (isAr ? "الرتبة الأكاديمية / المسمى (AR)" : "Academic Rank / Designation (AR)") : isAr ? "المسمى الوظيفي (AR)" : "Designation (AR)"}
+            </span>
             <input required dir="rtl" value={staffForm.designation_ar} onChange={(e) => setStaffForm({ ...staffForm, designation_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
           <label className="space-y-1">
@@ -2732,7 +2818,15 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             <input required type="number" min={0} step="0.01" value={staffForm.basic_salary} onChange={(e) => setStaffForm({ ...staffForm, basic_salary: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
           <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "النصاب الأسبوعي للحصص" : "Max Weekly Periods"}</span>
+            <span className="font-semibold text-slate-600">
+              {isUniversity
+                ? isAr
+                  ? "النصاب الأسبوعي للساعات التدريسية"
+                  : "Max Weekly Teaching Hours"
+                : isAr
+                  ? "النصاب الأسبوعي للحصص"
+                  : "Max Weekly Periods"}
+            </span>
             <input type="number" min={1} max={60} value={staffForm.max_weekly_periods} onChange={(e) => setStaffForm({ ...staffForm, max_weekly_periods: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
           </label>
           <label className="space-y-1 sm:col-span-2">

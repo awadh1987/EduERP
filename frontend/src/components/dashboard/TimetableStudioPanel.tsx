@@ -573,7 +573,19 @@ export default function TimetableStudioPanel({
             </div>
           </div>
           <div className="rounded-xl border bg-white p-3 dark:border-white/10 dark:bg-slate-900">
-            <div className="text-slate-400">{isAr ? "حصص الاحتياط" : "Substituted"}</div>
+            <div className="text-slate-400">
+              {terms.type === "COLLEGE_UNIVERSITY"
+                ? isAr
+                  ? "محاضرات بديلة"
+                  : "Substituted"
+                : terms.type === "TRAINING_INSTITUTE"
+                  ? isAr
+                    ? "جلسات بديلة"
+                    : "Substituted"
+                  : isAr
+                    ? "حصص الاحتياط"
+                    : "Substituted"}
+            </div>
             <div className="mt-0.5 font-mono text-lg font-extrabold text-amber-600">{view.summary.substituted}</div>
           </div>
         </div>

@@ -478,7 +478,11 @@ def adapt_module_spec_for_institution(
                 "example_2": "مدرب لغة إنجليزية",
             },
         }
-        module_col_overrides = {}
+        module_col_overrides = {
+            ("inventory_items", "item_category"): {"example_1": "LAB_ASSET", "example_2": "STATIONERY"},
+            ("inventory_items", "name_en"): {"example_1": "Training Workshop Lab Kit", "example_2": "Trainee Printed Manual"},
+            ("inventory_items", "name_ar"): {"example_1": "حقيبة معمل التدريب العملي", "example_2": "دليل المتدرب المطبوع"},
+        }
     else:  # KINDERGARTEN_NURSERY
         title_overrides = {
             "students_and_guardians": ("Children & Parents Directory", "الأطفال وأولياء الأمور"),
@@ -515,7 +519,11 @@ def adapt_module_spec_for_institution(
                 "example_2": "EARLY_CHILDHOOD",
             },
         }
-        module_col_overrides = {}
+        module_col_overrides = {
+            ("inventory_items", "item_category"): {"example_1": "TEXTBOOK", "example_2": "STATIONERY"},
+            ("inventory_items", "name_en"): {"example_1": "Montessori Activity Kit", "example_2": "Illustrated Storybook Pack"},
+            ("inventory_items", "name_ar"): {"example_1": "حقيبة أنشطة مونتيسوري", "example_2": "مجموعة القصص المصورة"},
+        }
 
     new_title_en, new_title_ar = title_overrides.get(spec.module_key, (spec.title_en, spec.title_ar))
     adapted_cols: list[ColumnSpec] = []

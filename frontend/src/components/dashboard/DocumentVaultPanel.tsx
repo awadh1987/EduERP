@@ -253,7 +253,11 @@ function DocumentPreviewModal({
 // ------------------------------------------------------------------
 // Reusable Tenant Template Packs Browser (One-Click Apply)
 // ------------------------------------------------------------------
-export function TenantTemplatePacksCard() {
+export function TenantTemplatePacksCard({
+  onApplied,
+}: {
+  onApplied?: () => void;
+} = {}) {
   const { locale, isAr, brand } = useLocale();
   const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [packs, setPacks] = useState<TemplatePackRow[]>([]);
@@ -293,6 +297,7 @@ export function TenantTemplatePacksCard() {
           ? `تم تطبيق الحزمة (${pack.name_ar}): تم إنشاء/تحديث ${res.applied_count} عنصر وتجاوز ${res.skipped_count} موجود مسبقاً.`
           : `Applied pack (${pack.name_en}): ${res.applied_count} applied, ${res.skipped_count} already existed.`,
       );
+      onApplied?.();
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "Failed to apply template pack.");
     } finally {
@@ -304,13 +309,18 @@ export function TenantTemplatePacksCard() {
     <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-extrabold">
-            {isAr ? "مكتبة حزم القوالب الجاهزة من المنصة (تطبيق بنقرة واحدة)" : "Platform Global Template Packs (One-Click Apply)"}
-          </h3>
-          <p className="text-[11px] text-slate-500">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-extrabold">
+              {isAr ? "مكتبة حزم القوالب الجاهزة من المنصة (تطبيق بنقرة واحدة)" : "Platform Global Template Packs (One-Click Apply)"}
+            </h3>
+            <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200">
+              {terms.entityTypeLabel}
+            </span>
+          </div>
+          <p className="mt-0.5 text-[11px] text-slate-500">
             {isAr
-              ? "استورد دليل الحسابات الموحد، هياكل الرسوم الدراسية، قوائم الوثائق الإلزامية، وقوالب الشهادات الرسمية مباشرة إلى مدرستك."
-              : "Clone standard Chart of Accounts, Tuition Fee Structures, Compliance Checklists, and Official Certificate Layouts directly into your school."}
+              ? `استورد الدليل المحاسبي، هياكل الرسوم، قوائم الوثائق الإلزامية، وقوالب الشهادات الرسمية المخصصة مباشرة إلى ${terms.possessiveEntityAr}.`
+              : `Clone institution-tailored Chart of Accounts, Fee Structures, Compliance Checklists, and Official Certificate Layouts directly into ${terms.possessiveEntityEn}.`}
           </p>
         </div>
         <button

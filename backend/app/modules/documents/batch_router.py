@@ -443,10 +443,16 @@ async def batch_print_students(
             gkey = st.get("section_id") or st.get("grade_id") or "ALL"
             groups.setdefault(gkey, []).append(st)
 
+        is_uni_batch = str(tenant.institution_type or "").upper() in {"COLLEGE_UNIVERSITY", "COLLEGE"}
+        is_inst_batch = str(tenant.institution_type or "").upper() == "TRAINING_INSTITUTE"
         for gkey, grp in groups.items():
             first = grp[0]
-            grade_en = first.get("grade_name_en") or "All Grades"
-            grade_ar = first.get("grade_name_ar") or "جميع الصفوف"
+            grade_en = first.get("grade_name_en") or (
+                "All Programs" if is_uni_batch else "All Courses" if is_inst_batch else "All Grades"
+            )
+            grade_ar = first.get("grade_name_ar") or (
+                "جميع التخصصات والبرامج" if is_uni_batch else "جميع الدورات" if is_inst_batch else "جميع الصفوف"
+            )
             sec_en = first.get("section_name_en") or "Unassigned"
             sec_ar = first.get("section_name_ar") or "غير موزع"
             cols = (
@@ -1398,11 +1404,15 @@ async def batch_print_operations(
             if not trows:
                 trows = [["—", "—", "لا يوجد طلاب مخصصون لهذا المسار حالياً" if is_ar else "No students currently assigned", "—", "—", "—", "—"]]
 
+            is_uni_tr = str(tenant.institution_type or "").upper() in {"COLLEGE_UNIVERSITY", "COLLEGE"}
+            is_inst_tr = str(tenant.institution_type or "").upper() == "TRAINING_INSTITUTE"
+            transport_ar = "النقل الجامعي" if is_uni_tr else "نقل المعهد" if is_inst_tr else "النقل المدرسي"
+            transport_en = "University Shuttle" if is_uni_tr else "Institute Shuttle" if is_inst_tr else "Bus Route"
             items.append(
                 {
                     "doc_type": "TRANSPORT_MANIFEST",
-                    "title_en": f"Bus Route Boarding Manifest — {rt['route_code']}",
-                    "title_ar": f"كشف ركاب حافلة النقل المدرسي — {rt['route_code']}",
+                    "title_en": f"{transport_en} Boarding Manifest — {rt['route_code']}",
+                    "title_ar": f"كشف ركاب {transport_ar} — {rt['route_code']}",
                     "issued_to": rt["name_ar"] if is_ar else rt["name_en"],
                     "document_no": f"BUS-{rt['route_code']}",
                     "entity_id": rt["id"],

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   CrudEmptyState,
   CrudModal,
@@ -60,7 +61,14 @@ export default function AppropriationsGrantsPanel({
   activeCampusId,
   currencyCode = "USD",
 }: AppropriationsGrantsPanelProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
+  const grantPrefix =
+    terms.type === "COLLEGE_UNIVERSITY"
+      ? "MOHE"
+      : terms.type === "TRAINING_INSTITUTE"
+        ? "TVET"
+        : "MOE";
   const isPublicMode = mode === "GOVERNMENT_APPROPRIATIONS";
 
   const [rows, setRows] = useState<GrantRow[]>([]);
@@ -524,12 +532,24 @@ export default function AppropriationsGrantsPanel({
           setModalErr(null);
           setForm({
             grant_code: isPublicMode
-              ? `MOE-${new Date().getFullYear()}-${String(rows.length + 1).padStart(2, "0")}`
+              ? `${grantPrefix}-${new Date().getFullYear()}-${String(rows.length + 1).padStart(2, "0")}`
               : `WAQF-${new Date().getFullYear()}-${String(rows.length + 1).padStart(2, "0")}`,
             title_en: "",
             title_ar: "",
-            source_entity_en: isPublicMode ? "Ministry of Education" : "",
-            source_entity_ar: isPublicMode ? "وزارة التربية والتعليم" : "",
+            source_entity_en: isPublicMode
+              ? terms.type === "COLLEGE_UNIVERSITY"
+                ? "Ministry of Higher Education"
+                : terms.type === "TRAINING_INSTITUTE"
+                  ? "TVET Authority"
+                  : "Ministry of Education"
+              : "",
+            source_entity_ar: isPublicMode
+              ? terms.type === "COLLEGE_UNIVERSITY"
+                ? "وزارة التعليم العالي"
+                : terms.type === "TRAINING_INSTITUTE"
+                  ? "وزارة التعليم الفني والتدريب المهني"
+                  : "وزارة التربية والتعليم"
+              : "",
             source_type: isPublicMode ? "MINISTRY" : "ENDOWMENT",
             fiscal_year: `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`,
             restricted_fund_flag: !isPublicMode,
@@ -745,7 +765,7 @@ export default function AppropriationsGrantsPanel({
             disabled={Boolean(editing)}
             value={form.grant_code}
             onChange={(e) => setForm({ ...form, grant_code: e.target.value.toUpperCase() })}
-            placeholder="MOE-2026-01"
+            placeholder={`${grantPrefix}-2026-01`}
             className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100"
           />
           <input

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   issueExamAdmissionPermitApi,
   reviewFlaggedExamAttemptApi,
@@ -56,7 +57,8 @@ export function NextCurriculaStudioPanel({
 }: {
   onOpenLms?: () => void;
 }) {
-  const { isAr } = useLocale();
+  const { isAr, locale, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const [roleView, setRoleView] = useState<"ministry" | "principal" | "teacher" | "parent">("principal");
   const [units, setUnits] = useState([
     {
@@ -267,7 +269,8 @@ export function NextRemoteExamsProctorConsole({
 }: {
   onOpenBulkExamRoster: () => void;
 }) {
-  const { isAr } = useLocale();
+  const { isAr, locale, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const [policies, setPolicies] = useState(SEPARATED_35_POLICIES);
   const [flaggedStatus, setFlaggedStatus] = useState<"FLAGGED" | "CLEARED" | "INVALIDATED">("FLAGGED");
   const [synced, setSynced] = useState(false);
@@ -430,7 +433,7 @@ export function NextRemoteExamsProctorConsole({
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white p-5">
         <div className="mb-3 text-xs font-bold text-slate-900">
           {isAr
-            ? `مصفوفة سياسات المراقبة لجميع الصفوف والشعب (${policies.length})`
+            ? `مصفوفة سياسات المراقبة لجميع ${terms.programPlural} و${terms.sectionPlural} (${policies.length})`
             : `All ${policies.length} Separated Grade Entries — Proctoring Policy Matrix`}
         </div>
         <table className="w-full text-start text-xs">
@@ -488,7 +491,8 @@ export function NextStudentExamRunnerAndSyllabus({
   studentNameAr: string;
   admissionNo: string;
 }) {
-  const { isAr } = useLocale();
+  const { isAr, locale, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const [started, setStarted] = useState(false);
   const [remaining, setRemaining] = useState(3600);
   const [selectedAns, setSelectedAns] = useState<string>("");

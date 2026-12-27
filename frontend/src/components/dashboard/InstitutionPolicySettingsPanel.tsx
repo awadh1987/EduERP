@@ -6,7 +6,7 @@ import { useLocale } from "@/lib/i18n";
 import {
   POLICY_LABELS,
   SECTOR_CATALOG,
-  WORKSPACE_MODULE_CATALOG,
+  getAdaptiveWorkspaceModules,
   getInstitutionTerms,
   type AccountingMode,
   type BudgetEnforcementMode,
@@ -22,6 +22,7 @@ interface WorkspaceSettingsResponse {
   slug: string;
   institution_type: string;
   sector_type: CanonicalSectorType;
+  campus_count?: number;
   accounting_mode: AccountingMode;
   equity_module_mode: EquityModuleMode;
   budget_enforcement: BudgetEnforcementMode;
@@ -216,6 +217,12 @@ export default function InstitutionPolicySettingsPanel({
 
   const sectorMeta = SECTOR_CATALOG.find((s) => s.code === data?.sector_type) || SECTOR_CATALOG[0];
   const instTerms = getInstitutionTerms(data?.institution_type, locale);
+  const adaptiveModules = getAdaptiveWorkspaceModules(
+    data?.institution_type,
+    data?.sector_type,
+    data?.campus_count ?? 1,
+  );
+  const activeVisibleCount = adaptiveModules.filter((m) => Boolean(form.enabled_modules_json[m.key])).length;
 
   return (
     <form onSubmit={handleSave} className="space-y-6 text-xs">
@@ -318,7 +325,7 @@ export default function InstitutionPolicySettingsPanel({
             <input
               value={form.ministry_license_no}
               onChange={(e) => setForm({ ...form, ministry_license_no: e.target.value })}
-              placeholder="MOE-2026-8841"
+              placeholder={instTerms.licensePlaceholder}
               className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono dark:border-white/15 dark:bg-slate-950"
             />
           </label>
@@ -340,7 +347,7 @@ export default function InstitutionPolicySettingsPanel({
             <input
               value={form.accreditation_body}
               onChange={(e) => setForm({ ...form, accreditation_body: e.target.value })}
-              placeholder={isAr ? "وزارة التربية والتعليم / هيئة الاعتماد" : "Ministry of Education / Cognia"}
+              placeholder={isAr ? instTerms.accreditationPlaceholderAr : instTerms.accreditationPlaceholderEn}
               className="w-full rounded-xl border border-slate-300 px-3 py-2 dark:border-white/15 dark:bg-slate-950"
             />
           </label>
@@ -466,9 +473,31 @@ export default function InstitutionPolicySettingsPanel({
             />
           </label>
         </div>
+
+        {/* Active Sector Funding Engine Explanation */}
+        <div className="mt-4 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-4 py-3 text-[11px] text-indigo-950 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-100">
+          <div className="font-extrabold">
+            {isAr
+              ? `محرك التمويل والملكية النشط للقطاع (${sectorMeta.short_ar}): ${POLICY_LABELS.equity_module_mode[form.equity_module_mode].ar}`
+              : `Active Sector Funding Engine (${sectorMeta.short_en}): ${POLICY_LABELS.equity_module_mode[form.equity_module_mode].en}`}
+          </div>
+          <p className="mt-1 text-indigo-800/90 dark:text-indigo-200/90">
+            {data?.sector_type === "PUBLIC"
+              ? isAr
+                ? "تم تفعيل محرك المخصصات والمنح الحكومية (4115) مع إخفاء بطاقات حقوق الشركاء والأوقاف غير المتوافقة تلقائياً، وتطبيق معايير IPSAS ورقابة الموازنة الصارمة."
+                : "Government Appropriations (GL 4115) is active under IPSAS strict budget controls; non-applicable Private equity and Non-Profit donor cards are automatically hidden."
+              : data?.sector_type === "NON_PROFIT"
+                ? isAr
+                  ? "تم تفعيل محرك الأوقاف وصناديق المانحين (3115/4125) مع إخفاء بطاقات الشركاء والمخصصات الحكومية غير المتوافقة تلقائياً، وتطبيق رقابة الصناديق المقيدة."
+                  : "Endowments & Donor Funds (GL 3115/4125) is active under fund-restricted controls; non-applicable Private equity and Government appropriation cards are hidden."
+                : isAr
+                  ? "تم تفعيل محرك الشركاء وحقوق الملكية (3100) وفق معايير IFRS التجارية، مع إخفاء بطاقات المخصصات الحكومية والأوقاف غير المتوافقة تلقائياً للحفاظ على بساطة مساحة العمل."
+                  : "Shareholders & Equity (GL 3100) is active under IFRS commercial standards; non-applicable Public appropriations and Non-Profit fund cards are automatically hidden."}
+          </p>
+        </div>
       </div>
 
-      {/* 3. Interactive Module Feature Toggles Grid */}
+      {/* 3. Interactive Module Feature Toggles Grid (Smart Institution-Filtered) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -477,18 +506,19 @@ export default function InstitutionPolicySettingsPanel({
             </h3>
             <p className="mt-0.5 text-[11px] text-slate-500">
               {isAr
-                ? "فعّل أو عطّل الوحدات التي تناسب هيكل منشأتك. الوحدات المقفلة تتطلب ترقية باقة الاشتراك."
-                : "Enable or disable workspace modules tailored to your institution. Plan-locked modules require an upgrade."}
+                ? `يتم عرض الوحدات المتوافقة هيكلياً مع (${instTerms.entityTypeLabel} • ${sectorMeta.short_ar}) فقط. الوحدات المقفلة تتطلب ترقية الباقة.`
+                : `Showing only modules structurally compatible with (${instTerms.entityTypeLabel} • ${sectorMeta.short_en}). Plan-locked modules require an upgrade.`}
             </p>
           </div>
           <span className="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
-            {Object.values(form.enabled_modules_json).filter(Boolean).length} {isAr ? "وحدة مفعّلة" : "Active Modules"}
+            {activeVisibleCount} / {adaptiveModules.length} {isAr ? "وحدة مفعّلة" : "Active Modules"}
           </span>
         </div>
 
         <div className="mt-5 space-y-5">
           {(["academics", "finance", "operations", "portal"] as const).map((groupKey) => {
-            const mods = WORKSPACE_MODULE_CATALOG.filter((m) => m.group === groupKey);
+            const mods = adaptiveModules.filter((m) => m.group === groupKey);
+            if (mods.length === 0) return null;
             const gMeta = GROUP_LABELS[groupKey];
             return (
               <div key={groupKey} className="space-y-2.5">

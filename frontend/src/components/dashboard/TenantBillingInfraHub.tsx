@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import {
   ConfirmDeleteModal,
@@ -113,6 +114,7 @@ export default function TenantBillingInfraHub({
   onSubscriptionStatusChange: (next: NextSubscriptionStatus) => void;
 }) {
   const { locale, isAr, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const slug =
     brand.slug ||
     (typeof window !== "undefined" &&
@@ -389,7 +391,9 @@ export default function TenantBillingInfraHub({
           {tab === "custom_domain" && (
             <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900/70">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-bold">{isAr ? "النطاق المخصص للمدرسة" : "Custom Domain Manager"}</div>
+                <div className="text-sm font-bold">
+                  {isAr ? `النطاق المخصص ${terms.entityForAr}` : `${terms.entityName} Custom Domain Manager`}
+                </div>
                 <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800">{domainStatus}</span>
               </div>
               <div className="text-xs text-slate-500">
@@ -472,7 +476,7 @@ export default function TenantBillingInfraHub({
             <div className="space-y-4">
               <CrudToolbar
                 isAr={isAr}
-                title={isAr ? "بوابات الدفع الخاصة بالمدرسة" : "School Payment Gateways"}
+                title={isAr ? `بوابات الدفع الخاصة ${terms.entityForAr}` : `${terms.entityName} Payment Gateways`}
                 totalCount={gateways.length}
                 addLabelAr="إضافة بوابة دفع"
                 addLabelEn="Add Gateway"
@@ -496,8 +500,8 @@ export default function TenantBillingInfraHub({
               {gateways.length === 0 ? (
                 <CrudEmptyState
                   isAr={isAr}
-                  titleAr="لا توجد بوابات دفع مهيأة للمدرسة"
-                  titleEn="No school payment gateways configured"
+                  titleAr={`لا توجد بوابات دفع مهيأة ${terms.entityForAr}`}
+                  titleEn={`No ${terms.entityName.toLowerCase()} payment gateways configured`}
                   ctaLabelAr="إضافة أول بوابة دفع"
                   ctaLabelEn="Add First Gateway"
                   onAdd={() => {
@@ -570,7 +574,15 @@ export default function TenantBillingInfraHub({
               <CrudModal
                 open={gwModalOpen}
                 isAr={isAr}
-                title={editingGw ? (isAr ? `تعديل بوابة (${editingGw.provider})` : `Edit Gateway (${editingGw.provider})`) : isAr ? "إضافة بوابة دفع للمدرسة" : "Add School Payment Gateway"}
+                title={
+                  editingGw
+                    ? isAr
+                      ? `تعديل بوابة (${editingGw.provider})`
+                      : `Edit Gateway (${editingGw.provider})`
+                    : isAr
+                      ? `إضافة بوابة دفع ${terms.entityForAr}`
+                      : `Add ${terms.entityName} Payment Gateway`
+                }
                 onClose={() => setGwModalOpen(false)}
                 onSubmit={async () => {
                   setGwBusy(true);

@@ -46,6 +46,7 @@ interface YearRow {
 interface GradeRow {
   id: string;
   code?: string;
+  level_type?: string;
   name_en?: string;
   name_ar?: string;
 }
@@ -314,12 +315,14 @@ export default function FinanceTuitionHub({
 
   // University Per-Credit-Hour Calculator Helper state
   const [creditCalc, setCreditCalc] = useState({
+    program_grade_id: "",
     creditHours: 15,
     ratePerCredit: 75,
     labAndRegFees: 120,
     programNameEn: "Semester Credit-Hour Tuition",
     programNameAr: "رسوم الساعات المعتمدة للفصل الدراسي",
   });
+  const [savingCreditCalc, setSavingCreditCalc] = useState(false);
   const creditCalcTotal = useMemo(
     () =>
       Math.max(
@@ -606,7 +609,7 @@ export default function FinanceTuitionHub({
             recognition_months: Number(feeForm.recognition_months),
           }),
         });
-        setNotice(isAr ? "تم تحديث هيكل الرسوم بنجاح." : "Grade fee structure updated.");
+        setNotice(isAr ? "تم تحديث هيكل الرسوم بنجاح." : "Fee structure updated.");
       } else {
         if (!effectiveCampusId || !effectiveYearId) {
           throw new Error(isAr ? "يرجى التأكد من وجود فرع وسنة دراسية فعّالة." : "Active campus and academic year are required.");
@@ -629,7 +632,11 @@ export default function FinanceTuitionHub({
             recognition_months: Number(feeForm.recognition_months),
           }),
         });
-        setNotice(isAr ? "تمت إضافة هيكل الرسوم للصف بنجاح." : "Grade fee structure created.");
+        setNotice(
+          isAr
+            ? `تمت إضافة هيكل الرسوم لـ${terms.programSingular} بنجاح.`
+            : `${terms.programSingular} fee structure created.`,
+        );
       }
       setFeeModalOpen(false);
       await loadTabData();
@@ -637,6 +644,59 @@ export default function FinanceTuitionHub({
       setModalErr(err instanceof Error ? err.message : "Failed to save fee structure.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  // Direct persistence from University Per-Credit-Hour Calculator to PostgreSQL
+  async function handlePersistCreditCalcFee() {
+    setSavingCreditCalc(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      if (!effectiveCampusId || !effectiveYearId) {
+        throw new Error(
+          isAr
+            ? "يرجى التأكد من وجود فرع وعام جامعي فعّال أولاً."
+            : "An active campus and academic year are required first.",
+        );
+      }
+      const universityPrograms = grades.filter(
+        (g) => g.level_type === "UNIVERSITY_PROGRAM" || g.level_type === "COLLEGE_PROGRAM",
+      );
+      const targetProgramId =
+        creditCalc.program_grade_id || universityPrograms[0]?.id || grades[0]?.id || null;
+      const targetProgram = grades.find((g) => g.id === targetProgramId);
+      const progLabelEn = targetProgram?.name_en || creditCalc.programNameEn;
+      const progLabelAr = targetProgram?.name_ar || creditCalc.programNameAr;
+
+      await clientApiFetch("/api/v1/finance/tuition/fee-structures", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          campus_id: effectiveCampusId,
+          academic_year_id: effectiveYearId,
+          program_grade_id: targetProgramId,
+          fee_category: "TUITION",
+          name_en: `${progLabelEn} (${creditCalc.creditHours} Cr × ${creditCalc.ratePerCredit})`.slice(0, 150),
+          name_ar: `${progLabelAr} (${creditCalc.creditHours} ساعة × ${creditCalc.ratePerCredit})`.slice(0, 150),
+          amount: Number(creditCalcTotal.toFixed(2)),
+          currency_code: "USD",
+          revenue_account_code: "4100",
+          is_mandatory: true,
+          is_deferred_revenue: true,
+          recognition_months: 4,
+        }),
+      });
+      setNotice(
+        isAr
+          ? `تم اعتماد وحفظ رسم الساعات المعتمدة لـ (${progLabelAr}) بمبلغ ${creditCalcTotal.toFixed(2)} USD في قاعدة البيانات.`
+          : `Persisted credit-hour fee structure for (${progLabelEn}) at ${creditCalcTotal.toFixed(2)} USD.`,
+      );
+      await loadTabData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to persist credit-hour fee.");
+    } finally {
+      setSavingCreditCalc(false);
     }
   }
 
@@ -1251,7 +1311,34 @@ export default function FinanceTuitionHub({
                   </div>
                 </div>
               </div>
-              <div className="mt-3 grid gap-3 sm:grid-cols-4">
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {isAr ? `اختر ${terms.programSingular}` : `Target ${terms.programSingular}`}
+                  </span>
+                  <select
+                    value={creditCalc.program_grade_id}
+                    onChange={(e) =>
+                      setCreditCalc((p) => ({ ...p, program_grade_id: e.target.value }))
+                    }
+                    className="w-full rounded-lg border px-3 py-1.5 dark:bg-slate-950"
+                  >
+                    <option value="">
+                      {grades[0]
+                        ? isAr
+                          ? `افتراضي: ${grades[0].name_ar || grades[0].name_en}`
+                          : `Default: ${grades[0].name_en || grades[0].name_ar}`
+                        : isAr
+                          ? `عام — ${terms.allPrograms}`
+                          : terms.allPrograms}
+                    </option>
+                    {grades.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {isAr ? g.name_ar || g.name_en || g.code : g.name_en || g.name_ar || g.code}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <label className="space-y-1">
                   <span className="font-semibold text-slate-600 dark:text-slate-300">
                     {isAr ? "عدد الساعات المعتمدة" : "Credit Hours"}
@@ -1297,29 +1384,20 @@ export default function FinanceTuitionHub({
                     className="w-full rounded-lg border px-3 py-1.5 font-mono dark:bg-slate-950"
                   />
                 </label>
-                <div className="flex items-end">
+                <div className="flex items-end gap-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingFee(null);
-                      setModalErr(null);
-                      setFeeForm({
-                        program_grade_id: grades[0]?.id || "",
-                        fee_category: "TUITION",
-                        name_en: `${creditCalc.programNameEn} (${creditCalc.creditHours} Cr × ${creditCalc.ratePerCredit})`,
-                        name_ar: `${creditCalc.programNameAr} (${creditCalc.creditHours} ساعة × ${creditCalc.ratePerCredit})`,
-                        amount: String(creditCalcTotal.toFixed(2)),
-                        currency_code: "USD",
-                        revenue_account_code: "4100",
-                        is_mandatory: true,
-                        is_deferred_revenue: true,
-                        recognition_months: 4,
-                      });
-                      setFeeModalOpen(true);
-                    }}
-                    className="w-full rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-700"
+                    disabled={savingCreditCalc}
+                    onClick={() => void handlePersistCreditCalcFee()}
+                    className="w-full rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
                   >
-                    {isAr ? "+ اعتماد كرسم برنامج" : "+ Create Program Fee"}
+                    {savingCreditCalc
+                      ? isAr
+                        ? "جاري الحفظ..."
+                        : "Saving..."
+                      : isAr
+                        ? "+ اعتماد كرسم برنامج"
+                        : "+ Create Program Fee"}
                   </button>
                 </div>
               </div>
@@ -1346,13 +1424,13 @@ export default function FinanceTuitionHub({
                         ? "هياكل رسوم الكليات والبرامج والساعات المعتمدة"
                         : "Faculty, Program & Credit-Hour Fee Structures"
                       : isAr
-                        ? "تسعير المراحل والصفوف الدراسية"
-                        : "Per-Grade Pricing & Fee Structures"
+                        ? `تسعير ${terms.academicUnits}`
+                        : `${terms.academicUnits} Pricing & Fee Structures`
             }
             subtitle={
               isAr
-                ? "تحديد مكونات الرسوم لكل صف مع ربط حساب الإيراد والإيراد المؤجل وفق IFRS 15"
-                : "Configure itemized fees per grade with GL revenue mapping and IFRS 15 deferral rules"
+                ? `تحديد مكونات الرسوم لكل ${terms.programSingular} مع ربط حساب الإيراد والإيراد المؤجل وفق IFRS 15`
+                : `Configure itemized fees per ${terms.programSingular} with GL revenue mapping and IFRS 15 deferral rules`
             }
             totalCount={filteredFees.length}
             search={feeSearch}
@@ -1360,15 +1438,15 @@ export default function FinanceTuitionHub({
             filterValue={gradeFilter}
             onFilterChange={setGradeFilter}
             filterOptions={[
-              { value: "", labelAr: "جميع الصفوف", labelEn: "All Grades" },
+              { value: "", labelAr: terms.allPrograms, labelEn: terms.allPrograms },
               ...grades.map((g) => ({
                 value: g.id,
                 labelAr: g.name_ar || g.name_en || g.code || g.id,
                 labelEn: g.name_en || g.name_ar || g.code || g.id,
               })),
             ]}
-            addLabelAr="إضافة رسم للصف"
-            addLabelEn="Add Grade Fee"
+            addLabelAr={`إضافة رسم لـ ${terms.programSingular}`}
+            addLabelEn={`Add ${terms.programSingular} Fee`}
             onAdd={() => {
               setEditingFee(null);
               setModalErr(null);
@@ -1426,8 +1504,15 @@ export default function FinanceTuitionHub({
           {filteredFees.length === 0 ? (
             <CrudEmptyState
               isAr={isAr}
-              titleAr="لا توجد هياكل رسوم مهيأة بعد"
-              titleEn="No grade fee structures configured yet"
+              titleAr={`لا توجد هياكل رسوم مهيأة لـ ${terms.programPlural} بعد`}
+              titleEn={`No ${terms.programSingular.toLowerCase()} fee structures configured yet`}
+              workflowSteps={[
+                { ar: `1. اختر ${terms.programSingular}`, en: `1. Pick ${terms.programSingular}` },
+                { ar: "2. حدد المبلغ وحساب GL", en: "2. Set amount & GL code" },
+                { ar: "3. اربط خطة الأقساط والفوترة", en: "3. Link installment billing" },
+              ]}
+              ctaLabelAr={`إضافة رسم لـ ${terms.programSingular}`}
+              ctaLabelEn={`Add ${terms.programSingular} Fee`}
               onAdd={() => {
                 setEditingFee(null);
                 setFeeModalOpen(true);
@@ -1441,7 +1526,7 @@ export default function FinanceTuitionHub({
                     <th className="w-10 px-3 py-2.5">
                       <input type="checkbox" checked={feeSel.allVisibleSelected} onChange={feeSel.selectAllVisible} />
                     </th>
-                    <th className="px-3 py-2.5">{isAr ? "الصف / المرحلة" : "Grade"}</th>
+                    <th className="px-3 py-2.5">{terms.programSingular}</th>
                     <th className="px-3 py-2.5">{isAr ? "البند" : "Fee Component"}</th>
                     <th className="px-3 py-2.5">{isAr ? "الفئة" : "Category"}</th>
                     <th className="px-3 py-2.5">{isAr ? "المبلغ" : "Amount"}</th>
@@ -2358,46 +2443,65 @@ export default function FinanceTuitionHub({
       <CrudModal
         open={feeModalOpen}
         isAr={isAr}
-        title={editingFee ? (isAr ? "تعديل رسم الصف" : "Edit Grade Fee Structure") : isAr ? "إضافة رسم جديد للصف" : "Add Grade Fee Structure"}
+        title={
+          editingFee
+            ? isAr
+              ? `تعديل رسم ${terms.programSingular}`
+              : `Edit ${terms.programSingular} Fee Structure`
+            : isAr
+              ? `إضافة رسم جديد لـ ${terms.programSingular}`
+              : `Add ${terms.programSingular} Fee Structure`
+        }
         onClose={() => setFeeModalOpen(false)}
         onSubmit={handleSaveFee}
         busy={busy}
         error={modalErr}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <select
-            value={feeForm.program_grade_id}
-            onChange={(e) => setFeeForm({ ...feeForm, program_grade_id: e.target.value })}
-            className="rounded-lg border px-3 py-2"
-          >
-            <option value="">{isAr ? "عام لجميع الصفوف" : "All Grades (School-wide)"}</option>
-            {grades.map((g) => (
-              <option key={g.id} value={g.id}>
-                {isAr ? g.name_ar || g.name_en : g.name_en || g.name_ar}
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{terms.programSingular}</span>
+            <select
+              value={feeForm.program_grade_id}
+              onChange={(e) => setFeeForm({ ...feeForm, program_grade_id: e.target.value })}
+              className="w-full rounded-lg border px-3 py-2"
+            >
+              <option value="">
+                {isAr ? `عام — ${terms.allPrograms}` : `${terms.allPrograms} (${terms.wholeEntityLabel})`}
               </option>
-            ))}
-          </select>
-          <select
-            value={feeForm.fee_category}
-            onChange={(e) => {
-              const cat = e.target.value;
-              setFeeForm({
-                ...feeForm,
-                fee_category: cat,
-                is_deferred_revenue: cat === "TUITION",
-                revenue_account_code:
-                  cat === "TRANSPORT" ? "4200" : cat === "BOOKS" || cat === "UNIFORM" ? "4300" : "4100",
-              });
-            }}
-            className="rounded-lg border px-3 py-2"
-          >
-            <option value="TUITION">TUITION</option>
-            <option value="REGISTRATION">REGISTRATION</option>
-            <option value="BOOKS">BOOKS</option>
-            <option value="UNIFORM">UNIFORM</option>
-            <option value="TRANSPORT">TRANSPORT</option>
-            <option value="ACTIVITY">ACTIVITY</option>
-          </select>
+              {grades.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {isAr ? g.name_ar || g.name_en : g.name_en || g.name_ar}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "فئة الرسم" : "Fee Category"}</span>
+            <select
+              value={feeForm.fee_category}
+              onChange={(e) => {
+                const cat = e.target.value;
+                setFeeForm({
+                  ...feeForm,
+                  fee_category: cat,
+                  is_deferred_revenue: cat === "TUITION",
+                  revenue_account_code:
+                    cat === "TRANSPORT" ? "4200" : cat === "BOOKS" || cat === "UNIFORM" ? "4300" : "4100",
+                });
+              }}
+              className="w-full rounded-lg border px-3 py-2"
+            >
+              <option value="TUITION">TUITION</option>
+              <option value="REGISTRATION">REGISTRATION</option>
+              <option value="BOOKS">BOOKS</option>
+              {(terms.type === "K12_SCHOOL" ||
+                terms.type === "MULTI_CAMPUS_GROUP" ||
+                terms.type === "KINDERGARTEN_NURSERY" ||
+                feeForm.fee_category === "UNIFORM") && <option value="UNIFORM">UNIFORM</option>}
+              <option value="TRANSPORT">TRANSPORT</option>
+              <option value="ACTIVITY">ACTIVITY</option>
+            </select>
+          </label>
           <input
             required
             value={feeForm.name_en}
