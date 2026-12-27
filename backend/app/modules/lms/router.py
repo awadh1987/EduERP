@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import Response, APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -930,12 +930,12 @@ async def update_lms_course(
     return dict(row)
 
 
-@lms_router.delete("/courses/{course_id}", status_code=status.HTTP_204_NO_CONTENT)
+@lms_router.delete("/courses/{course_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_lms_course(
     course_id: UUID,
     current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
     db: AsyncSession = Depends(get_tenant_db),
-) -> None:
+):
     course = await _resolve_course_with_campus(db, str(course_id))
     assert_campus_access(current_user, course["campus_id"])
     await db.execute(text("DELETE FROM lms_courses WHERE id = CAST(:cid AS uuid)"), {"cid": str(course_id)})
@@ -1084,12 +1084,12 @@ async def update_lms_module(
     return dict(row)
 
 
-@lms_router.delete("/modules/{module_id}", status_code=status.HTTP_204_NO_CONTENT)
+@lms_router.delete("/modules/{module_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_lms_module(
     module_id: UUID,
     current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
     db: AsyncSession = Depends(get_tenant_db),
-) -> None:
+):
     mod = (
         await db.execute(
             text("SELECT course_id::text AS course_id FROM lms_modules WHERE id = CAST(:mid AS uuid)"),
@@ -1242,12 +1242,12 @@ async def update_lms_lesson(
     return dict(row)
 
 
-@lms_router.delete("/lessons/{lesson_id}", status_code=status.HTTP_204_NO_CONTENT)
+@lms_router.delete("/lessons/{lesson_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_lms_lesson(
     lesson_id: UUID,
     current_user: AuthenticatedUser = Depends(require_permission("lms.courses.write")),
     db: AsyncSession = Depends(get_tenant_db),
-) -> None:
+):
     existing = (
         await db.execute(
             text("SELECT course_id::text AS course_id FROM lms_lessons WHERE id = CAST(:lid AS uuid)"),
