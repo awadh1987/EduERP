@@ -124,9 +124,16 @@ celery_app.conf.update(
 )
 
 
+_WORKER_LOOP: asyncio.AbstractEventLoop | None = None
+
+
 def _run_async(coro):
-    """Runs an async coroutine safely inside a synchronous Celery worker process."""
-    return asyncio.run(coro)
+    """Runs an async coroutine on a persistent event loop per Celery worker process."""
+    global _WORKER_LOOP
+    if _WORKER_LOOP is None or _WORKER_LOOP.is_closed():
+        _WORKER_LOOP = asyncio.new_event_loop()
+        asyncio.set_event_loop(_WORKER_LOOP)
+    return _WORKER_LOOP.run_until_complete(coro)
 
 
 # ------------------------------------------------------------------
