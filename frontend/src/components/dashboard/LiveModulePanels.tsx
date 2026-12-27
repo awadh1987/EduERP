@@ -1,8 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import {
+  ConfirmDeleteModal,
+  CrudEmptyState,
+  CrudModal,
+  CrudToolbar,
+} from "@/components/shared/CrudPrimitives";
+
+export {
+  LiveCampusLifeModulePanel,
+  LiveLibraryInventoryPanel,
+  LiveTransportPanel,
+} from "./LiveOperationsPanels";
 
 interface GenericModuleProps {
   campusId?: string;
@@ -27,16 +39,33 @@ function Banner({ notice, error }: { notice: string | null; error: string | null
   );
 }
 
-function EmptyBox({ text }: { text: string }) {
-  return (
-    <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 dark:border-white/15 dark:bg-slate-900">
-      {text}
-    </div>
-  );
+async function resolveCampusAndYear(
+  campusId: string | undefined,
+  yearId: string | undefined,
+  locale: "ar" | "en",
+): Promise<{ cid?: string; yid?: string }> {
+  let cid = campusId || undefined;
+  let yid = yearId || undefined;
+  if (!cid) {
+    try {
+      const list = await clientApiFetch<Array<{ id: string }>>("/api/v1/campuses", { locale });
+      if (Array.isArray(list) && list[0]?.id) cid = String(list[0].id);
+    } catch {}
+  }
+  if (!yid) {
+    try {
+      const list = await clientApiFetch<Array<{ id: string; is_current?: boolean }>>("/api/v1/academics/years", { locale });
+      if (Array.isArray(list) && list.length > 0) {
+        const cur = list.find((y) => y.is_current) || list[0];
+        yid = String(cur.id);
+      }
+    } catch {}
+  }
+  return { cid, yid };
 }
 
 // ------------------------------------------------------------------
-// 1. Live Students Panel (GET / POST / DELETE /api/v1/sis/students)
+// 1. Live Students Panel (Full CRUD: Add, Search, Filter, Edit, Withdraw)
 // ------------------------------------------------------------------
 export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
   const { locale, isAr } = useLocale();
@@ -44,13 +73,22 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [q, setQ] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Record<string, unknown> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+  const [withdrawing, setWithdrawing] = useState<Record<string, unknown> | null>(null);
+
   const [form, setForm] = useState({
     full_name_en: "",
     full_name_ar: "",
     date_of_birth: "2014-05-01",
     gender: "MALE" as "MALE" | "FEMALE",
     national_id: "",
+    status: "ACTIVE",
   });
 
   const load = useCallback(async () => {
@@ -59,7 +97,6 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
     try {
       const qs = new URLSearchParams();
       if (campusId) qs.set("campus_id", campusId);
-      if (q.trim()) qs.set("q", q.trim());
       const res = await clientApiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
         `/api/v1/sis/students${qs.toString() ? `?${qs.toString()}` : ""}`,
         { locale },
@@ -70,75 +107,143 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
     } finally {
       setLoading(false);
     }
-  }, [campusId, q, locale]);
+  }, [campusId, locale]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((s) => {
+      if (statusFilter && String(s.status || "ACTIVE") !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        String(s.admission_no || "").toLowerCase().includes(q) ||
+        String(s.full_name_en || "").toLowerCase().includes(q) ||
+        String(s.full_name_ar || "").toLowerCase().includes(q) ||
+        String(s.national_id || "").toLowerCase().includes(q)
+      );
+    });
+  }, [rows, search, statusFilter]);
+
+  function openAdd() {
+    setEditing(null);
+    setModalErr(null);
+    setForm({ full_name_en: "", full_name_ar: "", date_of_birth: "2014-05-01", gender: "MALE", national_id: "", status: "ACTIVE" });
+    setModalOpen(true);
+  }
+
+  function openEdit(s: Record<string, unknown>) {
+    setEditing(s);
+    setModalErr(null);
+    setForm({
+      full_name_en: String(s.full_name_en || ""),
+      full_name_ar: String(s.full_name_ar || ""),
+      date_of_birth: String(s.date_of_birth || "2014-05-01").slice(0, 10),
+      gender: (String(s.gender || "MALE") === "FEMALE" ? "FEMALE" : "MALE"),
+      national_id: String(s.national_id || ""),
+      status: String(s.status || "ACTIVE"),
+    });
+    setModalOpen(true);
+  }
+
+  async function handleSave() {
+    setBusy(true);
+    setModalErr(null);
     try {
-      await clientApiFetch("/api/v1/sis/students", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          campus_id: campusId || undefined,
-          full_name_en: form.full_name_en.trim(),
-          full_name_ar: form.full_name_ar.trim(),
-          date_of_birth: form.date_of_birth,
-          gender: form.gender,
-          national_id: form.national_id.trim() || undefined,
-        }),
-      });
-      setForm({ full_name_en: "", full_name_ar: "", date_of_birth: "2014-05-01", gender: "MALE", national_id: "" });
-      setNotice(isAr ? "تم إضافة الطالب وحفظه في قاعدة البيانات." : "Student created and persisted to PostgreSQL.");
+      if (editing) {
+        await clientApiFetch(`/api/v1/sis/students/${String(editing.id)}`, {
+          method: "PATCH",
+          locale,
+          body: JSON.stringify({
+            full_name_en: form.full_name_en.trim(),
+            full_name_ar: form.full_name_ar.trim(),
+            date_of_birth: form.date_of_birth,
+            gender: form.gender,
+            national_id: form.national_id.trim() || null,
+            status: form.status,
+          }),
+        });
+        setNotice(isAr ? "تم تحديث ملف الطالب وحفظه." : "Student profile updated.");
+      } else {
+        await clientApiFetch("/api/v1/sis/students", {
+          method: "POST",
+          locale,
+          body: JSON.stringify({
+            campus_id: campusId || undefined,
+            full_name_en: form.full_name_en.trim(),
+            full_name_ar: form.full_name_ar.trim(),
+            date_of_birth: form.date_of_birth,
+            gender: form.gender,
+            national_id: form.national_id.trim() || undefined,
+          }),
+        });
+        setNotice(isAr ? "تم إضافة الطالب وحفظه في قاعدة البيانات." : "Student created and persisted to PostgreSQL.");
+      }
+      setModalOpen(false);
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create student.");
+      setModalErr(err instanceof Error ? err.message : "Failed to save student.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handleWithdraw(id: string) {
-    setNotice(null);
-    setError(null);
+  async function confirmWithdraw() {
+    if (!withdrawing) return;
+    setBusy(true);
     try {
-      await clientApiFetch(`/api/v1/sis/students/${id}`, { method: "DELETE", locale });
-      setNotice(isAr ? "تم تحديث حالة الطالب إلى منسحب." : "Student marked as withdrawn.");
+      await clientApiFetch(`/api/v1/sis/students/${String(withdrawing.id)}`, { method: "DELETE", locale });
+      setWithdrawing(null);
+      setNotice(isAr ? "تم سحب/أرشفة ملف الطالب." : "Student withdrawn / archived.");
       await load();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to withdraw student.");
+      setWithdrawing(null);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      <form onSubmit={handleCreate} className="grid gap-3 rounded-xl border bg-white p-4 text-xs sm:grid-cols-6 dark:border-white/10 dark:bg-slate-900">
-        <input required value={form.full_name_en} onChange={(e) => setForm({ ...form, full_name_en: e.target.value })} placeholder="Student Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={form.full_name_ar} onChange={(e) => setForm({ ...form, full_name_ar: e.target.value })} placeholder="اسم الطالب (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <input required type="date" value={form.date_of_birth} onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })} className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value as "MALE" | "FEMALE" })} className="rounded-lg border px-3 py-2 dark:bg-slate-950">
-          <option value="MALE">{isAr ? "ذكر" : "Male"}</option>
-          <option value="FEMALE">{isAr ? "أنثى" : "Female"}</option>
-        </select>
-        <input value={form.national_id} onChange={(e) => setForm({ ...form, national_id: e.target.value })} placeholder="National ID" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white hover:opacity-90">
-          {isAr ? "+ إضافة طالب" : "+ Add Student"}
-        </button>
-      </form>
-
-      <div className="flex gap-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={isAr ? "بحث بالاسم أو الرقم الأكاديمي..." : "Search by name or admission no..."} className="w-72 rounded-lg border bg-white px-3 py-1.5 text-xs dark:bg-slate-900" />
-        <button type="button" onClick={load} className="rounded-lg border bg-white px-3 py-1.5 text-xs font-semibold dark:bg-slate-900">{isAr ? "تحديث" : "Refresh"}</button>
-      </div>
+      <CrudToolbar
+        isAr={isAr}
+        title={isAr ? "دليل وملفات الطلاب" : "Student Affairs & Directory"}
+        totalCount={filtered.length}
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholderAr="بحث بالاسم أو الرقم الأكاديمي أو الهوية..."
+        searchPlaceholderEn="Search name, admission no, or national ID..."
+        filterValue={statusFilter}
+        onFilterChange={setStatusFilter}
+        filterOptions={[
+          { value: "", labelAr: "جميع الحالات", labelEn: "All Statuses" },
+          { value: "ACTIVE", labelAr: "نشط", labelEn: "Active" },
+          { value: "SUSPENDED", labelAr: "موقوف", labelEn: "Suspended" },
+          { value: "GRADUATED", labelAr: "متخرج", labelEn: "Graduated" },
+          { value: "WITHDRAWN", labelAr: "منسحب", labelEn: "Withdrawn" },
+        ]}
+        addLabelAr="إضافة طالب"
+        addLabelEn="Add Student"
+        onAdd={openAdd}
+        onRefresh={load}
+        refreshing={loading}
+      />
 
       {loading ? (
         <div className="text-xs text-slate-500">{isAr ? "جاري التحميل..." : "Loading..."}</div>
-      ) : rows.length === 0 ? (
-        <EmptyBox text={isAr ? "لا يوجد طلاب مسجلون بعد. أضف أول طالب من النموذج أعلاه." : "No students enrolled yet. Add your first student above."} />
+      ) : filtered.length === 0 ? (
+        <CrudEmptyState
+          isAr={isAr}
+          titleAr="لا يوجد طلاب مسجلون بعد"
+          titleEn="No students enrolled yet"
+          ctaLabelAr="إضافة أول طالب"
+          ctaLabelEn="Add First Student"
+          onAdd={openAdd}
+        />
       ) : (
         <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
           <table className="w-full text-start text-xs">
@@ -152,7 +257,7 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
               </tr>
             </thead>
             <tbody className="divide-y dark:divide-white/5">
-              {rows.map((s) => (
+              {filtered.map((s) => (
                 <tr key={String(s.id)}>
                   <td className="px-4 py-2.5 font-mono font-bold">{String(s.admission_no || "")}</td>
                   <td className="px-4 py-2.5">
@@ -161,20 +266,20 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
                   </td>
                   <td className="px-4 py-2.5">{String(s.gender || "")}</td>
                   <td className="px-4 py-2.5 font-semibold">{String(s.status || "ACTIVE")}</td>
-                  <td className="px-4 py-2.5 flex gap-2">
-                    <a
-                      href={`/api/v1/sis/students/${String(s.id)}/id-card-pdf?locale=${locale}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-indigo-600 hover:underline"
-                    >
-                      {isAr ? "بطاقة الطالب" : "ID Card"}
-                    </a>
-                    {String(s.status) !== "WITHDRAWN" && (
-                      <button type="button" onClick={() => handleWithdraw(String(s.id))} className="text-rose-600 hover:underline">
-                        {isAr ? "سحب ملف" : "Withdraw"}
+                  <td className="px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={() => openEdit(s)} className="rounded border px-2.5 py-1 font-semibold hover:bg-slate-50">
+                        {isAr ? "تعديل" : "Edit"}
                       </button>
-                    )}
+                      <a href={`/api/v1/sis/students/${String(s.id)}/id-card-pdf?locale=${locale}`} target="_blank" rel="noreferrer" className="rounded border border-indigo-200 px-2.5 py-1 font-semibold text-indigo-700 hover:bg-indigo-50">
+                        {isAr ? "بطاقة الطالب" : "ID Card"}
+                      </a>
+                      {String(s.status) !== "WITHDRAWN" && (
+                        <button type="button" onClick={() => setWithdrawing(s)} className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50">
+                          {isAr ? "أرشفة / سحب" : "Withdraw"}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -182,200 +287,568 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
           </table>
         </div>
       )}
+
+      <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل ملف الطالب" : "Edit Student Profile") : isAr ? "إضافة طالب جديد" : "Add New Student"} onClose={() => setModalOpen(false)} onSubmit={handleSave} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <input required value={form.full_name_en} onChange={(e) => setForm({ ...form, full_name_en: e.target.value })} placeholder="Student Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={form.full_name_ar} onChange={(e) => setForm({ ...form, full_name_ar: e.target.value })} placeholder="اسم الطالب (عربي)" className="rounded-lg border px-3 py-2" />
+          <input required type="date" value={form.date_of_birth} onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })} className="rounded-lg border px-3 py-2" />
+          <select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value as "MALE" | "FEMALE" })} className="rounded-lg border px-3 py-2">
+            <option value="MALE">{isAr ? "ذكر" : "Male"}</option>
+            <option value="FEMALE">{isAr ? "أنثى" : "Female"}</option>
+          </select>
+          <input value={form.national_id} onChange={(e) => setForm({ ...form, national_id: e.target.value })} placeholder="National ID / Passport" className="rounded-lg border px-3 py-2 font-mono" />
+          {editing && (
+            <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className="rounded-lg border px-3 py-2">
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="SUSPENDED">SUSPENDED</option>
+              <option value="GRADUATED">GRADUATED</option>
+              <option value="WITHDRAWN">WITHDRAWN</option>
+            </select>
+          )}
+        </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal
+        open={Boolean(withdrawing)}
+        isAr={isAr}
+        actionType="archive"
+        itemLabel={withdrawing ? String(isAr ? withdrawing.full_name_ar : withdrawing.full_name_en) : ""}
+        busy={busy}
+        onCancel={() => setWithdrawing(null)}
+        onConfirm={confirmWithdraw}
+      />
     </div>
   );
 }
 
 // ------------------------------------------------------------------
-// 2. Live Academic Grades, Sections & Subjects Panel
+// 2. Live Academic Structure Panel (Campuses, Years, Grades, Sections, Subjects CRUD)
 // ------------------------------------------------------------------
 export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps) {
   const { locale, isAr } = useLocale();
+  const [subTab, setSubTab] = useState<"programs" | "sections" | "subjects" | "campuses" | "years">("programs");
+  const [campuses, setCampuses] = useState<Array<Record<string, unknown>>>([]);
+  const [years, setYears] = useState<Array<Record<string, unknown>>>([]);
   const [programs, setPrograms] = useState<Array<Record<string, unknown>>>([]);
   const [sections, setSections] = useState<Array<Record<string, unknown>>>([]);
   const [subjects, setSubjects] = useState<Array<Record<string, unknown>>>([]);
+  const [search, setSearch] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
 
-  const [progCode, setProgCode] = useState("");
-  const [progEn, setProgEn] = useState("");
-  const [progAr, setProgAr] = useState("");
-  const [secProgId, setSecProgId] = useState("");
-  const [secNameEn, setSecNameEn] = useState("");
-  const [secNameAr, setSecNameAr] = useState("");
-  const [secGender, setSecGender] = useState<"MIXED" | "BOYS" | "GIRLS">("MIXED");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Record<string, unknown> | null>(null);
+  const [deleting, setDeleting] = useState<{ url: string; label: string } | null>(null);
+
+  // Unified entity forms
+  const [progForm, setProgForm] = useState({ code: "", name_en: "", name_ar: "", level_type: "K12_GRADE", stage_code: "PRIMARY", sequence_order: 1 });
+  const [secForm, setSecForm] = useState({ program_grade_id: "", name_en: "", name_ar: "", capacity: 30 });
+  const [subForm, setSubForm] = useState({ code: "", name_en: "", name_ar: "", program_grade_id: "", credit_hours: 1 });
+  const [campForm, setCampForm] = useState({ code: "", name_en: "", name_ar: "", phone: "", address_en: "" });
+  const [yearForm, setYearForm] = useState({ code: "2027-2028", name_en: "", name_ar: "", start_date: "2027-09-01", end_date: "2028-06-30", is_current: false });
 
   const load = useCallback(async () => {
     setError(null);
-    try {
-      const [p, s, sub] = await Promise.all([
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/programs", { locale }).catch(() => []),
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/sections", { locale }).catch(() => []),
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/subjects", { locale }).catch(() => []),
-      ]);
-      const pList = Array.isArray(p) ? p : [];
-      setPrograms(pList);
-      if (pList[0]?.id && !secProgId) setSecProgId(String(pList[0].id));
-      setSections(Array.isArray(s) ? s : []);
-      setSubjects(Array.isArray(sub) ? sub : []);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load academic structure.");
+    const [c, y, p, s, sub] = await Promise.all([
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campuses", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/years", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/programs", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/sections", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/subjects", { locale }).catch(() => []),
+    ]);
+    const pList = Array.isArray(p) ? p : [];
+    setCampuses(Array.isArray(c) ? c : []);
+    setYears(Array.isArray(y) ? y : []);
+    setPrograms(pList);
+    setSections(Array.isArray(s) ? s : []);
+    setSubjects(Array.isArray(sub) ? sub : []);
+    if (pList[0]?.id) {
+      setSecForm((sf) => (sf.program_grade_id ? sf : { ...sf, program_grade_id: String(pList[0].id) }));
     }
-  }, [locale, secProgId]);
+  }, [locale]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  async function handleCreateProgram(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
-    try {
-      await clientApiFetch("/api/v1/academics/programs", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          campus_id: campusId || undefined,
-          code: progCode.trim().toUpperCase(),
-          name_en: progEn.trim(),
-          name_ar: progAr.trim(),
-          stage_code: "ELEMENTARY",
-          level_order: programs.length + 1,
-        }),
+  function openAdd() {
+    setEditing(null);
+    setModalErr(null);
+    if (subTab === "programs") setProgForm({ code: "", name_en: "", name_ar: "", level_type: "K12_GRADE", stage_code: "PRIMARY", sequence_order: programs.length + 1 });
+    if (subTab === "sections") setSecForm({ program_grade_id: String(programs[0]?.id || ""), name_en: "", name_ar: "", capacity: 30 });
+    if (subTab === "subjects") setSubForm({ code: "", name_en: "", name_ar: "", program_grade_id: "", credit_hours: 1 });
+    if (subTab === "campuses") setCampForm({ code: "", name_en: "", name_ar: "", phone: "", address_en: "" });
+    if (subTab === "years") setYearForm({ code: "2027-2028", name_en: "", name_ar: "", start_date: "2027-09-01", end_date: "2028-06-30", is_current: false });
+    setModalOpen(true);
+  }
+
+  function openEdit(row: Record<string, unknown>) {
+    setEditing(row);
+    setModalErr(null);
+    if (subTab === "programs") {
+      setProgForm({
+        code: String(row.code || ""),
+        name_en: String(row.name_en || ""),
+        name_ar: String(row.name_ar || ""),
+        level_type: String(row.level_type || "K12_GRADE"),
+        stage_code: String(row.stage_code || "PRIMARY"),
+        sequence_order: Number(row.sequence_order) || 1,
       });
-      setProgCode("");
-      setProgEn("");
-      setProgAr("");
-      setNotice(isAr ? "تم إضافة الصف الدراسي وحفظه." : "Program / Grade created.");
+    } else if (subTab === "sections") {
+      setSecForm({
+        program_grade_id: String(row.program_grade_id || ""),
+        name_en: String(row.name_en || ""),
+        name_ar: String(row.name_ar || ""),
+        capacity: Number(row.capacity) || 30,
+      });
+    } else if (subTab === "subjects") {
+      setSubForm({
+        code: String(row.code || ""),
+        name_en: String(row.name_en || ""),
+        name_ar: String(row.name_ar || ""),
+        program_grade_id: String(row.program_grade_id || ""),
+        credit_hours: Number(row.credit_hours) || 1,
+      });
+    } else if (subTab === "campuses") {
+      setCampForm({
+        code: String(row.code || ""),
+        name_en: String(row.name_en || ""),
+        name_ar: String(row.name_ar || ""),
+        phone: String(row.phone || ""),
+        address_en: String(row.address_en || ""),
+      });
+    } else if (subTab === "years") {
+      setYearForm({
+        code: String(row.code || ""),
+        name_en: String(row.name_en || ""),
+        name_ar: String(row.name_ar || ""),
+        start_date: String(row.start_date || "").slice(0, 10),
+        end_date: String(row.end_date || "").slice(0, 10),
+        is_current: Boolean(row.is_current),
+      });
+    }
+    setModalOpen(true);
+  }
+
+  async function handleSave() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      const { cid, yid } = await resolveCampusAndYear(campusId, yearId, locale);
+      if (subTab === "programs") {
+        if (editing) {
+          await clientApiFetch(`/api/v1/academics/programs/${String(editing.id)}`, {
+            method: "PATCH",
+            locale,
+            body: JSON.stringify({ name_en: progForm.name_en.trim(), name_ar: progForm.name_ar.trim(), stage_code: progForm.stage_code, sequence_order: Number(progForm.sequence_order) }),
+          });
+        } else {
+          await clientApiFetch("/api/v1/academics/programs", {
+            method: "POST",
+            locale,
+            body: JSON.stringify({ campus_id: cid, ...progForm, code: progForm.code.trim().toUpperCase(), sequence_order: Number(progForm.sequence_order) }),
+          });
+        }
+      } else if (subTab === "sections") {
+        if (editing) {
+          await clientApiFetch(`/api/v1/academics/sections/${String(editing.id)}`, {
+            method: "PATCH",
+            locale,
+            body: JSON.stringify({ name_en: secForm.name_en.trim(), name_ar: secForm.name_ar.trim(), capacity: Number(secForm.capacity) }),
+          });
+        } else {
+          await clientApiFetch("/api/v1/academics/sections", {
+            method: "POST",
+            locale,
+            body: JSON.stringify({ program_grade_id: secForm.program_grade_id, academic_year_id: yid, name_en: secForm.name_en.trim(), name_ar: secForm.name_ar.trim() || secForm.name_en.trim(), capacity: Number(secForm.capacity) }),
+          });
+        }
+      } else if (subTab === "subjects") {
+        if (editing) {
+          await clientApiFetch(`/api/v1/academics/subjects/${String(editing.id)}`, {
+            method: "PATCH",
+            locale,
+            body: JSON.stringify({ name_en: subForm.name_en.trim(), name_ar: subForm.name_ar.trim(), credit_hours: Number(subForm.credit_hours) }),
+          });
+        } else {
+          await clientApiFetch("/api/v1/academics/subjects", {
+            method: "POST",
+            locale,
+            body: JSON.stringify({ program_grade_id: subForm.program_grade_id || null, code: subForm.code.trim().toUpperCase(), name_en: subForm.name_en.trim(), name_ar: subForm.name_ar.trim(), credit_hours: Number(subForm.credit_hours) }),
+          });
+        }
+      } else if (subTab === "campuses") {
+        if (editing) {
+          await clientApiFetch(`/api/v1/campuses/${String(editing.id)}`, {
+            method: "PATCH",
+            locale,
+            body: JSON.stringify({ name_en: campForm.name_en.trim(), name_ar: campForm.name_ar.trim(), phone: campForm.phone.trim() || null, address_en: campForm.address_en.trim() || null }),
+          });
+        } else {
+          await clientApiFetch("/api/v1/campuses", {
+            method: "POST",
+            locale,
+            body: JSON.stringify({ code: campForm.code.trim().toUpperCase(), name_en: campForm.name_en.trim(), name_ar: campForm.name_ar.trim(), phone: campForm.phone.trim() || null, address_en: campForm.address_en.trim() || null }),
+          });
+        }
+      } else if (subTab === "years") {
+        if (editing) {
+          await clientApiFetch(`/api/v1/academics/years/${String(editing.id)}`, {
+            method: "PATCH",
+            locale,
+            body: JSON.stringify(yearForm),
+          });
+        } else {
+          await clientApiFetch("/api/v1/academics/years", {
+            method: "POST",
+            locale,
+            body: JSON.stringify(yearForm),
+          });
+        }
+      }
+      setModalOpen(false);
+      setNotice(isAr ? "تم الحفظ في قاعدة البيانات بنجاح." : "Saved successfully.");
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create program.");
+      setModalErr(err instanceof Error ? err.message : "Failed to save record.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handleCreateSection(e: React.FormEvent) {
-    e.preventDefault();
-    if (!secProgId) return;
-    setNotice(null);
-    setError(null);
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
     try {
-      await clientApiFetch("/api/v1/academics/sections", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          program_grade_id: secProgId,
-          academic_year_id: yearId || undefined,
-          name_en: secNameEn.trim(),
-          name_ar: secNameAr.trim() || secNameEn.trim(),
-          gender_scope: secGender,
-          capacity: 30,
-        }),
-      });
-      setSecNameEn("");
-      setSecNameAr("");
-      setNotice(isAr ? "تم إنشاء الشعبة بنجاح." : "Section created.");
+      await clientApiFetch(deleting.url, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم حذف السجل." : "Record deleted.");
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create section.");
+      setError(err instanceof Error ? err.message : "Failed to delete.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
     }
   }
+
+  const activeRows = useMemo(() => {
+    const src =
+      subTab === "programs"
+        ? programs
+        : subTab === "sections"
+          ? sections
+          : subTab === "subjects"
+            ? subjects
+            : subTab === "campuses"
+              ? campuses
+              : years;
+    const q = search.trim().toLowerCase();
+    return src.filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q));
+  }, [subTab, programs, sections, subjects, campuses, years, search]);
+
+  const deleteBase =
+    subTab === "programs"
+      ? "/api/v1/academics/programs"
+      : subTab === "sections"
+        ? "/api/v1/academics/sections"
+        : subTab === "subjects"
+          ? "/api/v1/academics/subjects"
+          : subTab === "campuses"
+            ? "/api/v1/campuses"
+            : "/api/v1/academics/years";
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      <form onSubmit={handleCreateProgram} className="grid gap-2 rounded-xl border bg-white p-4 text-xs sm:grid-cols-4 dark:border-white/10 dark:bg-slate-900">
-        <input required value={progCode} onChange={(e) => setProgCode(e.target.value)} placeholder="Code (e.g. G1)" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-        <input required value={progEn} onChange={(e) => setProgEn(e.target.value)} placeholder="Grade Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={progAr} onChange={(e) => setProgAr(e.target.value)} placeholder="اسم الصف (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة صف" : "+ Add Grade"}</button>
-      </form>
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["programs", `Grades (${programs.length})`, `الصفوف والمراحل (${programs.length})`],
+            ["sections", `Sections (${sections.length})`, `الشعب (${sections.length})`],
+            ["subjects", `Subjects (${subjects.length})`, `المواد (${subjects.length})`],
+            ["campuses", `Campuses (${campuses.length})`, `الفروع (${campuses.length})`],
+            ["years", `Academic Years (${years.length})`, `الأعوام الدراسية (${years.length})`],
+          ] as const
+        ).map(([id, en, ar]) => (
+          <button key={id} type="button" onClick={() => setSubTab(id)} className={`rounded-lg px-3 py-2 text-xs font-bold ${subTab === id ? "bg-indigo-600 text-white" : "border bg-white text-slate-700"}`}>
+            {isAr ? ar : en}
+          </button>
+        ))}
+      </div>
 
-      {programs.length > 0 && (
-        <form onSubmit={handleCreateSection} className="grid gap-2 rounded-xl border bg-white p-4 text-xs sm:grid-cols-5 dark:border-white/10 dark:bg-slate-900">
-          <select value={secProgId} onChange={(e) => setSecProgId(e.target.value)} className="rounded-lg border px-3 py-2 dark:bg-slate-950">
-            {programs.map((p) => (
-              <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>
-            ))}
-          </select>
-          <input required value={secNameEn} onChange={(e) => setSecNameEn(e.target.value)} placeholder="Section A" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-          <input dir="rtl" value={secNameAr} onChange={(e) => setSecNameAr(e.target.value)} placeholder="شعبة أ" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-          <select value={secGender} onChange={(e) => setSecGender(e.target.value as "MIXED" | "BOYS" | "GIRLS")} className="rounded-lg border px-3 py-2 dark:bg-slate-950">
-            <option value="MIXED">MIXED</option>
-            <option value="BOYS">BOYS</option>
-            <option value="GIRLS">GIRLS</option>
-          </select>
-          <button type="submit" className="rounded-lg bg-emerald-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة شعبة" : "+ Add Section"}</button>
-        </form>
+      <CrudToolbar
+        isAr={isAr}
+        title={isAr ? "إدارة الهيكل الأكاديمي" : "Academic Structure Management"}
+        totalCount={activeRows.length}
+        search={search}
+        onSearchChange={setSearch}
+        addLabelAr="إضافة جديد"
+        addLabelEn="Add New"
+        onAdd={openAdd}
+        onRefresh={load}
+      />
+
+      {activeRows.length === 0 ? (
+        <CrudEmptyState isAr={isAr} titleAr="لا توجد سجلات بعد" titleEn="No records yet" onAdd={openAdd} />
+      ) : (
+        <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
+          <table className="w-full text-start text-xs">
+            <thead className="border-b bg-slate-50 dark:bg-slate-800">
+              <tr>
+                <th className="px-4 py-3">{isAr ? "الكود / المعرّف" : "Code"}</th>
+                <th className="px-4 py-3">{isAr ? "الاسم" : "Name"}</th>
+                <th className="px-4 py-3">{isAr ? "التفاصيل" : "Details"}</th>
+                <th className="px-4 py-3">{isAr ? "إجراءات" : "Actions"}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y dark:divide-white/5">
+              {activeRows.map((r) => (
+                <tr key={String(r.id)}>
+                  <td className="px-4 py-2.5 font-mono font-bold">{String(r.code || r.stage_code || "—")}</td>
+                  <td className="px-4 py-2.5 font-semibold">{String(isAr ? r.name_ar : r.name_en)}</td>
+                  <td className="px-4 py-2.5 text-slate-500">
+                    {subTab === "programs" && `${String(r.level_type || "")} · ${String(r.stage_code || "")}`}
+                    {subTab === "sections" && `Cap: ${String(r.capacity || 30)}`}
+                    {subTab === "subjects" && `Credits: ${String(r.credit_hours || 1)}`}
+                    {subTab === "campuses" && String(r.phone || r.address_en || "ACTIVE")}
+                    {subTab === "years" && `${String(r.start_date || "")} → ${String(r.end_date || "")} ${r.is_current ? "(CURRENT)" : ""}`}
+                  </td>
+                  <td className="px-4 py-2.5 flex gap-2">
+                    <button type="button" onClick={() => openEdit(r)} className="rounded border px-2.5 py-1 font-semibold hover:bg-slate-50">
+                      {isAr ? "تعديل" : "Edit"}
+                    </button>
+                    <button type="button" onClick={() => setDeleting({ url: `${deleteBase}/${String(r.id)}`, label: String(isAr ? r.name_ar : r.name_en) })} className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50">
+                      {isAr ? "حذف" : "Delete"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-3 text-xs">
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الصفوف والمراحل (${programs.length})` : `Grades / Programs (${programs.length})`}</div>
-          {programs.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد صفوف بعد." : "No grades added yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">
-              {programs.map((p) => <li key={String(p.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(p.code)}</strong> — {String(isAr ? p.name_ar : p.name_en)}</li>)}
-            </ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الشعب الدراسية (${sections.length})` : `Sections (${sections.length})`}</div>
-          {sections.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد شعب بعد." : "No sections added yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">
-              {sections.map((s) => <li key={String(s.id)} className="rounded border p-2 dark:border-white/10">{String(isAr ? s.name_ar : s.name_en)} ({String(s.gender_scope || "MIXED")})</li>)}
-            </ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `المواد الدراسية (${subjects.length})` : `Subjects (${subjects.length})`}</div>
-          {subjects.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد مواد بعد." : "No subjects added yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">
-              {subjects.map((sb) => <li key={String(sb.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(sb.code)}</strong> — {String(isAr ? sb.name_ar : sb.name_en)}</li>)}
-            </ul>
-          )}
-        </div>
-      </div>
+      <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل السجل" : "Edit Record") : isAr ? "إضافة سجل جديد" : "Add New Record"} onClose={() => setModalOpen(false)} onSubmit={handleSave} busy={busy} error={modalErr}>
+        {subTab === "programs" && (
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            <input required disabled={Boolean(editing)} value={progForm.code} onChange={(e) => setProgForm({ ...progForm, code: e.target.value.toUpperCase() })} placeholder="G1 / KG1" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+            <select disabled={Boolean(editing)} value={progForm.level_type} onChange={(e) => setProgForm({ ...progForm, level_type: e.target.value })} className="rounded-lg border px-3 py-2 disabled:bg-slate-100">
+              <option value="K12_GRADE">K12_GRADE</option>
+              <option value="COLLEGE_PROGRAM">COLLEGE_PROGRAM</option>
+            </select>
+            <input required value={progForm.name_en} onChange={(e) => setProgForm({ ...progForm, name_en: e.target.value })} placeholder="Grade Name (EN)" className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={progForm.name_ar} onChange={(e) => setProgForm({ ...progForm, name_ar: e.target.value })} placeholder="اسم الصف (عربي)" className="rounded-lg border px-3 py-2" />
+            <select value={progForm.stage_code} onChange={(e) => setProgForm({ ...progForm, stage_code: e.target.value })} className="rounded-lg border px-3 py-2 font-mono">
+              <option value="PRE_K">PRE_K</option>
+              <option value="PRIMARY">PRIMARY</option>
+              <option value="PREP">PREP</option>
+              <option value="SECONDARY">SECONDARY</option>
+              <option value="COLLEGE">COLLEGE</option>
+              <option value="POSTGRAD">POSTGRAD</option>
+            </select>
+            <input type="number" min={1} value={progForm.sequence_order} onChange={(e) => setProgForm({ ...progForm, sequence_order: Number(e.target.value) })} placeholder="Order" className="rounded-lg border px-3 py-2" />
+          </div>
+        )}
+        {subTab === "sections" && (
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            {!editing && (
+              <select required value={secForm.program_grade_id} onChange={(e) => setSecForm({ ...secForm, program_grade_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+                <option value="">{isAr ? "اختر الصف..." : "Select Grade..."}</option>
+                {programs.map((p) => <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>)}
+              </select>
+            )}
+            <input required value={secForm.name_en} onChange={(e) => setSecForm({ ...secForm, name_en: e.target.value })} placeholder="Section A" className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={secForm.name_ar} onChange={(e) => setSecForm({ ...secForm, name_ar: e.target.value })} placeholder="شعبة أ" className="rounded-lg border px-3 py-2" />
+            <input type="number" min={1} max={500} value={secForm.capacity} onChange={(e) => setSecForm({ ...secForm, capacity: Number(e.target.value) })} placeholder="Capacity" className="rounded-lg border px-3 py-2" />
+          </div>
+        )}
+        {subTab === "subjects" && (
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            <input required disabled={Boolean(editing)} value={subForm.code} onChange={(e) => setSubForm({ ...subForm, code: e.target.value.toUpperCase() })} placeholder="MATH101" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+            <input type="number" min={0.5} step="0.5" value={subForm.credit_hours} onChange={(e) => setSubForm({ ...subForm, credit_hours: Number(e.target.value) })} placeholder="Credit Hours" className="rounded-lg border px-3 py-2" />
+            <input required value={subForm.name_en} onChange={(e) => setSubForm({ ...subForm, name_en: e.target.value })} placeholder="Subject Name (EN)" className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={subForm.name_ar} onChange={(e) => setSubForm({ ...subForm, name_ar: e.target.value })} placeholder="اسم المادة (عربي)" className="rounded-lg border px-3 py-2" />
+          </div>
+        )}
+        {subTab === "campuses" && (
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            <input required disabled={Boolean(editing)} value={campForm.code} onChange={(e) => setCampForm({ ...campForm, code: e.target.value.toUpperCase() })} placeholder="NORTH" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+            <input value={campForm.phone} onChange={(e) => setCampForm({ ...campForm, phone: e.target.value })} placeholder="Phone" className="rounded-lg border px-3 py-2" />
+            <input required value={campForm.name_en} onChange={(e) => setCampForm({ ...campForm, name_en: e.target.value })} placeholder="Campus Name (EN)" className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={campForm.name_ar} onChange={(e) => setCampForm({ ...campForm, name_ar: e.target.value })} placeholder="اسم الفرع (عربي)" className="rounded-lg border px-3 py-2" />
+            <input value={campForm.address_en} onChange={(e) => setCampForm({ ...campForm, address_en: e.target.value })} placeholder="Address" className="rounded-lg border px-3 py-2 sm:col-span-2" />
+          </div>
+        )}
+        {subTab === "years" && (
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            <input required value={yearForm.code} onChange={(e) => setYearForm({ ...yearForm, code: e.target.value })} placeholder="2027-2028" className="rounded-lg border px-3 py-2 font-mono" />
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={yearForm.is_current} onChange={(e) => setYearForm({ ...yearForm, is_current: e.target.checked })} />
+              <span>{isAr ? "العام الدراسي الحالي" : "Current Academic Year"}</span>
+            </label>
+            <input required value={yearForm.name_en} onChange={(e) => setYearForm({ ...yearForm, name_en: e.target.value })} placeholder="Academic Year (EN)" className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={yearForm.name_ar} onChange={(e) => setYearForm({ ...yearForm, name_ar: e.target.value })} placeholder="اسم العام الدراسي (عربي)" className="rounded-lg border px-3 py-2" />
+            <input required type="date" value={yearForm.start_date} onChange={(e) => setYearForm({ ...yearForm, start_date: e.target.value })} className="rounded-lg border px-3 py-2" />
+            <input required type="date" value={yearForm.end_date} onChange={(e) => setYearForm({ ...yearForm, end_date: e.target.value })} className="rounded-lg border px-3 py-2" />
+          </div>
+        )}
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </div>
   );
 }
 
 // ------------------------------------------------------------------
-// 3. Live Attendance, Timetable & Gradebook Panels
+// 3. Live Attendance, Timetable & Gradebook Panels (Full CRUD)
 // ------------------------------------------------------------------
 export function LiveAttendancePanel() {
   const { locale, isAr } = useLocale();
   const [dateVal, setDateVal] = useState(new Date().toISOString().slice(0, 10));
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
   const [behavior, setBehavior] = useState<Array<Record<string, unknown>>>([]);
+  const [students, setStudents] = useState<Array<Record<string, unknown>>>([]);
+  const [sections, setSections] = useState<Array<Record<string, unknown>>>([]);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+
+  const [attModal, setAttModal] = useState(false);
+  const [attForm, setAttForm] = useState({ section_id: "", student_id: "", status: "PRESENT" });
+  const [behModal, setBehModal] = useState(false);
+  const [behForm, setBehForm] = useState({ student_id: "", log_type: "MERIT", severity: "LOW", description_en: "" });
+  const [deleting, setDeleting] = useState<{ url: string; label: string } | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
-    try {
-      const [a, b] = await Promise.all([
-        clientApiFetch<Array<Record<string, unknown>>>(`/api/v1/attendance/daily?attendance_date=${dateVal}`, { locale }).catch(() => []),
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/behavior/logs", { locale }).catch(() => []),
-      ]);
-      setRows(Array.isArray(a) ? a : []);
-      setBehavior(Array.isArray(b) ? b : []);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load attendance.");
+    const [a, b, stu, sec] = await Promise.all([
+      clientApiFetch<Array<Record<string, unknown>>>(`/api/v1/attendance/daily?attendance_date=${dateVal}`, { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/behavior/logs", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>("/api/v1/sis/students", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/sections", { locale }).catch(() => []),
+    ]);
+    setRows(Array.isArray(a) ? a : []);
+    setBehavior(Array.isArray(b) ? b : []);
+    const sList = Array.isArray(stu) ? stu : stu.items || [];
+    const secList = Array.isArray(sec) ? sec : [];
+    setStudents(sList);
+    setSections(secList);
+    if (sList[0]?.id) {
+      setAttForm((f) => (f.student_id ? f : { ...f, student_id: String(sList[0].id) }));
+      setBehForm((f) => (f.student_id ? f : { ...f, student_id: String(sList[0].id) }));
     }
+    if (secList[0]?.id) setAttForm((f) => (f.section_id ? f : { ...f, section_id: String(secList[0].id) }));
   }, [dateVal, locale]);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  async function saveAttendance() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      await clientApiFetch("/api/v1/attendance/bulk", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          section_id: attForm.section_id,
+          attendance_date: dateVal,
+          entries: [{ student_id: attForm.student_id, status: attForm.status }],
+        }),
+      });
+      setAttModal(false);
+      setNotice(isAr ? "تم تسجيل الحضور." : "Attendance recorded.");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to record attendance.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cycleStatus(r: Record<string, unknown>) {
+    const order = ["PRESENT", "LATE", "ABSENT", "EXCUSED"];
+    const next = order[(order.indexOf(String(r.status || "PRESENT")) + 1) % order.length];
+    try {
+      await clientApiFetch(`/api/v1/attendance/${String(r.id)}`, {
+        method: "PATCH",
+        locale,
+        body: JSON.stringify({ status: next }),
+      });
+      setNotice(`Status → ${next}`);
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to update status.");
+    }
+  }
+
+  async function saveBehavior() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      await clientApiFetch("/api/v1/behavior/logs", {
+        method: "POST",
+        locale,
+        body: JSON.stringify(behForm),
+      });
+      setBehModal(false);
+      setNotice(isAr ? "تم تسجيل الملاحظة السلوكية." : "Behavior log saved.");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to save behavior log.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await clientApiFetch(deleting.url, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم الحذف." : "Deleted.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Delete failed.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
-      <Banner notice={null} error={error} />
-      <div className="flex flex-wrap items-center gap-3">
-        <input type="date" value={dateVal} onChange={(e) => setDateVal(e.target.value)} className="rounded-lg border bg-white px-3 py-1.5 text-xs dark:bg-slate-900" />
-        <button type="button" onClick={load} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white">{isAr ? "تحديث" : "Refresh"}</button>
-      </div>
+      <Banner notice={notice} error={error} />
+      <CrudToolbar
+        isAr={isAr}
+        title={isAr ? "الحضور والغياب والسلوك" : "Attendance & Behavior"}
+        totalCount={rows.length}
+        addLabelAr="تسجيل حضور"
+        addLabelEn="Record Attendance"
+        onAdd={() => {
+          setModalErr(null);
+          setAttModal(true);
+        }}
+        onRefresh={load}
+        extraActions={
+          <div className="flex items-center gap-2">
+            <input type="date" value={dateVal} onChange={(e) => setDateVal(e.target.value)} className="rounded-xl border bg-white px-3 py-1.5 text-xs" />
+            <button type="button" onClick={() => { setModalErr(null); setBehModal(true); }} className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
+              {isAr ? "+ ملاحظة سلوكية" : "+ Behavior Log"}
+            </button>
+          </div>
+        }
+      />
+
       {rows.length === 0 ? (
-        <EmptyBox text={isAr ? "لا توجد سجلات حضور مسجلة لهذا التاريخ." : "No attendance records logged for this date yet."} />
+        <CrudEmptyState isAr={isAr} titleAr="لا توجد سجلات حضور لهذا التاريخ" titleEn="No attendance records for this date" ctaLabelAr="تسجيل حضور" ctaLabelEn="Record Attendance" onAdd={() => setAttModal(true)} />
       ) : (
         <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
           <table className="w-full text-start text-xs">
@@ -384,7 +857,7 @@ export function LiveAttendancePanel() {
                 <th className="px-4 py-2.5">{isAr ? "الطالب" : "Student"}</th>
                 <th className="px-4 py-2.5">{isAr ? "التاريخ" : "Date"}</th>
                 <th className="px-4 py-2.5">{isAr ? "الحالة" : "Status"}</th>
-                <th className="px-4 py-2.5">{isAr ? "الوسيلة" : "Method"}</th>
+                <th className="px-4 py-2.5">{isAr ? "إجراءات" : "Actions"}</th>
               </tr>
             </thead>
             <tbody className="divide-y dark:divide-white/5">
@@ -393,27 +866,71 @@ export function LiveAttendancePanel() {
                   <td className="px-4 py-2 font-semibold">{String(isAr ? r.full_name_ar : r.full_name_en)}</td>
                   <td className="px-4 py-2 font-mono">{String(r.attendance_date)}</td>
                   <td className="px-4 py-2 font-bold">{String(r.status)}</td>
-                  <td className="px-4 py-2">{String(r.check_in_method || "MANUAL")}</td>
+                  <td className="px-4 py-2 flex gap-2">
+                    <button type="button" onClick={() => cycleStatus(r)} className="rounded border px-2 py-0.5 font-semibold">{isAr ? "تغيير الحالة" : "Cycle Status"}</button>
+                    <button type="button" onClick={() => setDeleting({ url: `/api/v1/attendance/${String(r.id)}`, label: String(isAr ? r.full_name_ar : r.full_name_en) })} className="rounded border border-rose-200 px-2 py-0.5 font-semibold text-rose-700">{isAr ? "حذف" : "Delete"}</button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+
       <div className="rounded-xl border bg-white p-4 text-xs dark:border-white/10 dark:bg-slate-900">
         <div className="font-bold">{isAr ? `سجل السلوك والمخالفات (${behavior.length})` : `Behavior Logs (${behavior.length})`}</div>
-        {behavior.length === 0 ? (
-          <div className="mt-2 text-slate-400">{isAr ? "لا توجد ملاحظات سلوكية مسجلة." : "No behavior logs recorded."}</div>
-        ) : (
+        {behavior.length === 0 ? <div className="mt-2 text-slate-400">{isAr ? "لا توجد ملاحظات سلوكية." : "No behavior logs recorded."}</div> : (
           <div className="mt-2 space-y-1.5">
             {behavior.map((b) => (
-              <div key={String(b.id)} className="rounded border p-2 dark:border-white/10">
-                <strong>{String(isAr ? b.full_name_ar : b.full_name_en)}</strong> — {String(b.log_type)} ({String(b.severity)})
+              <div key={String(b.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                <span><strong>{String(isAr ? b.full_name_ar : b.full_name_en)}</strong> — {String(b.log_type)} ({String(b.severity)})</span>
+                <button type="button" onClick={() => setDeleting({ url: `/api/v1/behavior/logs/${String(b.id)}`, label: String(b.log_type) })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      <CrudModal open={attModal} isAr={isAr} title={isAr ? "تسجيل حضور طالب" : "Record Student Attendance"} onClose={() => setAttModal(false)} onSubmit={saveAttendance} busy={busy} error={modalErr}>
+        <div className="space-y-3 text-xs">
+          <select required value={attForm.section_id} onChange={(e) => setAttForm({ ...attForm, section_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="">{isAr ? "اختر الشعبة..." : "Select Section..."}</option>
+            {sections.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
+          </select>
+          <select required value={attForm.student_id} onChange={(e) => setAttForm({ ...attForm, student_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="">{isAr ? "اختر الطالب..." : "Select Student..."}</option>
+            {students.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.full_name_ar : s.full_name_en)}</option>)}
+          </select>
+          <select value={attForm.status} onChange={(e) => setAttForm({ ...attForm, status: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="PRESENT">PRESENT</option>
+            <option value="LATE">LATE</option>
+            <option value="ABSENT">ABSENT</option>
+            <option value="EXCUSED">EXCUSED</option>
+          </select>
+        </div>
+      </CrudModal>
+
+      <CrudModal open={behModal} isAr={isAr} title={isAr ? "إضافة ملاحظة سلوكية" : "Add Behavior Log"} onClose={() => setBehModal(false)} onSubmit={saveBehavior} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <select required value={behForm.student_id} onChange={(e) => setBehForm({ ...behForm, student_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+            <option value="">{isAr ? "اختر الطالب..." : "Select Student..."}</option>
+            {students.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.full_name_ar : s.full_name_en)}</option>)}
+          </select>
+          <select value={behForm.log_type} onChange={(e) => setBehForm({ ...behForm, log_type: e.target.value })} className="rounded-lg border px-3 py-2">
+            <option value="MERIT">MERIT</option>
+            <option value="DISCIPLINE">DISCIPLINE</option>
+            <option value="WARNING">WARNING</option>
+          </select>
+          <select value={behForm.severity} onChange={(e) => setBehForm({ ...behForm, severity: e.target.value })} className="rounded-lg border px-3 py-2">
+            <option value="LOW">LOW</option>
+            <option value="MEDIUM">MEDIUM</option>
+            <option value="HIGH">HIGH</option>
+          </select>
+          <textarea required rows={2} value={behForm.description_en} onChange={(e) => setBehForm({ ...behForm, description_en: e.target.value })} placeholder="Description" className="rounded-lg border px-3 py-2 sm:col-span-2" />
+        </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </div>
   );
 }
@@ -423,93 +940,142 @@ export function LiveTimetablePanel({ campusId, yearId }: GenericModuleProps) {
   const [slots, setSlots] = useState<Array<Record<string, unknown>>>([]);
   const [sections, setSections] = useState<Array<Record<string, unknown>>>([]);
   const [subjects, setSubjects] = useState<Array<Record<string, unknown>>>([]);
+  const [staff, setStaff] = useState<Array<Record<string, unknown>>>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ section_id: "", subject_id: "", day_of_week: 0, start_time: "08:00", end_time: "08:45", room_code: "R-101" });
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Record<string, unknown> | null>(null);
+  const [deleting, setDeleting] = useState<Record<string, unknown> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+  const [form, setForm] = useState({ section_id: "", subject_id: "", teacher_id: "", day_of_week: 0, start_time: "08:00", end_time: "08:45", room_code: "R-101" });
 
   const load = useCallback(async () => {
     setError(null);
-    const [t, sec, sub] = await Promise.all([
+    const [t, sec, sub, st] = await Promise.all([
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/timetable", { locale }).catch(() => []),
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/sections", { locale }).catch(() => []),
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/subjects", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/staff", { locale }).catch(() => []),
     ]);
     setSlots(Array.isArray(t) ? t : []);
     const secList = Array.isArray(sec) ? sec : [];
     const subList = Array.isArray(sub) ? sub : [];
+    const stList = Array.isArray(st) ? st : [];
     setSections(secList);
     setSubjects(subList);
+    setStaff(stList);
     if (secList[0]?.id && !form.section_id) setForm((f) => ({ ...f, section_id: String(secList[0].id) }));
     if (subList[0]?.id && !form.subject_id) setForm((f) => ({ ...f, subject_id: String(subList[0].id) }));
-  }, [locale, form.section_id, form.subject_id]);
+    if (stList[0]?.user_id && !form.teacher_id) setForm((f) => ({ ...f, teacher_id: String(stList[0].user_id) }));
+  }, [locale, form.section_id, form.subject_id, form.teacher_id]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  async function handleAddSlot(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
+  async function saveSlot() {
+    setBusy(true);
+    setModalErr(null);
     try {
-      await clientApiFetch("/api/v1/academics/timetable/slots", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          campus_id: campusId || undefined,
-          academic_year_id: yearId || undefined,
-          ...form,
-        }),
-      });
-      setNotice(isAr ? "تمت إضافة الحصة إلى الجدول." : "Timetable slot created.");
+      if (editing) {
+        await clientApiFetch(`/api/v1/academics/timetable/slots/${String(editing.id)}`, {
+          method: "PATCH",
+          locale,
+          body: JSON.stringify({ day_of_week: Number(form.day_of_week), start_time: form.start_time, end_time: form.end_time, room_code: form.room_code }),
+        });
+        setNotice(isAr ? "تم تحديث الحصة." : "Timetable slot updated.");
+      } else {
+        const { cid, yid } = await resolveCampusAndYear(campusId, yearId, locale);
+        await clientApiFetch("/api/v1/academics/timetable/slots", {
+          method: "POST",
+          locale,
+          body: JSON.stringify({ campus_id: cid, academic_year_id: yid, ...form, day_of_week: Number(form.day_of_week) }),
+        });
+        setNotice(isAr ? "تمت إضافة الحصة إلى الجدول." : "Timetable slot created.");
+      }
+      setModalOpen(false);
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create slot.");
+      setModalErr(err instanceof Error ? err.message : "Failed to save slot.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handleDelete(id: string) {
-    setError(null);
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
     try {
-      await clientApiFetch(`/api/v1/academics/timetable/slots/${id}`, { method: "DELETE", locale });
+      await clientApiFetch(`/api/v1/academics/timetable/slots/${String(deleting.id)}`, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم حذف الحصة." : "Slot deleted.");
       await load();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to delete slot.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      {sections.length > 0 && subjects.length > 0 && (
-        <form onSubmit={handleAddSlot} className="grid gap-2 rounded-xl border bg-white p-4 text-xs sm:grid-cols-6 dark:border-white/10 dark:bg-slate-900">
-          <select value={form.section_id} onChange={(e) => setForm({ ...form, section_id: e.target.value })} className="rounded-lg border px-2 py-2 dark:bg-slate-950">
-            {sections.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
-          </select>
-          <select value={form.subject_id} onChange={(e) => setForm({ ...form, subject_id: e.target.value })} className="rounded-lg border px-2 py-2 dark:bg-slate-950">
-            {subjects.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
-          </select>
-          <input type="number" min={0} max={6} value={form.day_of_week} onChange={(e) => setForm({ ...form, day_of_week: Number(e.target.value) })} className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-          <input type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time: e.target.value })} className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-          <input value={form.room_code} onChange={(e) => setForm({ ...form, room_code: e.target.value })} placeholder="Room" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-          <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة حصة" : "+ Add Slot"}</button>
-        </form>
-      )}
+      <CrudToolbar
+        isAr={isAr}
+        title={isAr ? "الجدول الدراسي الأسبوعي" : "Weekly Timetable Slots"}
+        totalCount={slots.length}
+        addLabelAr="إضافة حصة"
+        addLabelEn="Add Timetable Slot"
+        onAdd={() => { setEditing(null); setModalErr(null); setModalOpen(true); }}
+        onRefresh={load}
+      />
       {slots.length === 0 ? (
-        <EmptyBox text={isAr ? "لا توجد حصص مجدولة بعد. أضف الشعب والمواد ثم أنشئ الحصص." : "No timetable slots configured yet."} />
+        <CrudEmptyState isAr={isAr} titleAr="لا توجد حصص مجدولة بعد" titleEn="No timetable slots configured yet" ctaLabelAr="إضافة أول حصة" ctaLabelEn="Add First Slot" onAdd={() => { setEditing(null); setModalOpen(true); }} />
       ) : (
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
           {slots.map((sl) => (
-            <div key={String(sl.id)} className="flex items-center justify-between rounded-xl border bg-white p-3 dark:border-white/10 dark:bg-slate-900">
+            <div key={String(sl.id)} className="flex items-center justify-between rounded-xl border bg-white p-3.5 dark:border-white/10 dark:bg-slate-900">
               <div>
                 <div className="font-bold">Day {String(sl.day_of_week)} · {String(sl.start_time)}–{String(sl.end_time)}</div>
-                <div className="text-slate-500">{String(sl.room_code || "")}</div>
+                <div className="text-slate-500">{String(sl.room_code || "—")}</div>
               </div>
-              <button type="button" onClick={() => handleDelete(String(sl.id))} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
+              <div className="flex gap-1.5">
+                <button type="button" onClick={() => { setEditing(sl); setForm((f) => ({ ...f, day_of_week: Number(sl.day_of_week) || 0, start_time: String(sl.start_time || "08:00").slice(0, 5), end_time: String(sl.end_time || "08:45").slice(0, 5), room_code: String(sl.room_code || "") })); setModalOpen(true); }} className="rounded border px-2 py-1 font-semibold">{isAr ? "تعديل" : "Edit"}</button>
+                <button type="button" onClick={() => setDeleting(sl)} className="rounded border border-rose-200 px-2 py-1 font-semibold text-rose-700">{isAr ? "حذف" : "Delete"}</button>
+              </div>
             </div>
           ))}
         </div>
       )}
+
+      <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل الحصة" : "Edit Timetable Slot") : isAr ? "إضافة حصة دراسية" : "Add Timetable Slot"} onClose={() => setModalOpen(false)} onSubmit={saveSlot} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          {!editing && (
+            <>
+              <select required value={form.section_id} onChange={(e) => setForm({ ...form, section_id: e.target.value })} className="rounded-lg border px-3 py-2">
+                <option value="">{isAr ? "اختر الشعبة..." : "Select Section..."}</option>
+                {sections.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
+              </select>
+              <select required value={form.subject_id} onChange={(e) => setForm({ ...form, subject_id: e.target.value })} className="rounded-lg border px-3 py-2">
+                <option value="">{isAr ? "اختر المادة..." : "Select Subject..."}</option>
+                {subjects.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
+              </select>
+              <select required value={form.teacher_id} onChange={(e) => setForm({ ...form, teacher_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+                <option value="">{isAr ? "اختر المعلم..." : "Select Teacher..."}</option>
+                {staff.map((st) => <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>{String(isAr ? st.full_name_ar : st.full_name_en)}</option>)}
+              </select>
+            </>
+          )}
+          <input type="number" min={0} max={6} value={form.day_of_week} onChange={(e) => setForm({ ...form, day_of_week: Number(e.target.value) })} placeholder="Day (0-6)" className="rounded-lg border px-3 py-2" />
+          <input value={form.room_code} onChange={(e) => setForm({ ...form, room_code: e.target.value })} placeholder="Room (R-101)" className="rounded-lg border px-3 py-2 font-mono" />
+          <input required type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time: e.target.value })} className="rounded-lg border px-3 py-2" />
+          <input required type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time: e.target.value })} className="rounded-lg border px-3 py-2" />
+        </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting ? `Day ${String(deleting.day_of_week)} ${String(deleting.start_time)}` : ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </div>
   );
 }
@@ -517,162 +1083,429 @@ export function LiveTimetablePanel({ campusId, yearId }: GenericModuleProps) {
 export function LiveGradebookPanel() {
   const { locale, isAr } = useLocale();
   const [exams, setExams] = useState<Array<Record<string, unknown>>>([]);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/exams", { locale })
-      .then((rows) => setExams(Array.isArray(rows) ? rows : []))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Failed to load exams."));
-  }, [locale]);
-
-  return (
-    <div className="space-y-4">
-      <Banner notice={null} error={error} />
-      {exams.length === 0 ? (
-        <EmptyBox text={isAr ? "لا توجد اختبارات مسجلة في سجل الدرجات بعد." : "No exams created in the gradebook yet."} />
-      ) : (
-        <div className="grid gap-3 md:grid-cols-2 text-xs">
-          {exams.map((ex) => (
-            <div key={String(ex.id)} className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-              <div className="font-bold">{String(isAr ? ex.title_ar : ex.title_en)}</div>
-              <div className="mt-1 text-slate-500">
-                {String(isAr ? ex.subject_ar || "" : ex.subject_en || "")} · Max: {String(ex.max_marks)} · Date: {String(ex.exam_date || "—")}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------
-// 4. Live Curricula, Remote Exams, LMS & Insights Panels
-// ------------------------------------------------------------------
-export function LiveCurriculaPanel() {
-  const { locale, isAr } = useLocale();
-  const [frameworks, setFrameworks] = useState<Array<Record<string, unknown>>>([]);
-  const [curricula, setCurricula] = useState<Array<Record<string, unknown>>>([]);
-  const [units, setUnits] = useState<Array<Record<string, unknown>>>([]);
+  const [terms, setTerms] = useState<Array<Record<string, unknown>>>([]);
+  const [programs, setPrograms] = useState<Array<Record<string, unknown>>>([]);
+  const [subjects, setSubjects] = useState<Array<Record<string, unknown>>>([]);
+  const [search, setSearch] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [fwCode, setFwCode] = useState("");
-  const [fwNameEn, setFwNameEn] = useState("");
-  const [fwNameAr, setFwNameAr] = useState("");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Record<string, unknown> | null>(null);
+  const [deleting, setDeleting] = useState<Record<string, unknown> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+  const [form, setForm] = useState({ academic_term_id: "", program_grade_id: "", subject_id: "", title_en: "", title_ar: "", max_marks: 100, weight_percent: 50, exam_date: "" });
 
   const load = useCallback(async () => {
     setError(null);
-    const [f, c, u] = await Promise.all([
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/curricula/frameworks", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/curricula", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/curricula/units", { locale }).catch(() => []),
+    const [ex, t, p, s] = await Promise.all([
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/exams", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/terms", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/programs", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/subjects", { locale }).catch(() => []),
     ]);
-    setFrameworks(Array.isArray(f) ? f : []);
-    setCurricula(Array.isArray(c) ? c : []);
-    setUnits(Array.isArray(u) ? u : []);
+    setExams(Array.isArray(ex) ? ex : []);
+    const tList = Array.isArray(t) ? t : [];
+    const pList = Array.isArray(p) ? p : [];
+    const sList = Array.isArray(s) ? s : [];
+    setTerms(tList);
+    setPrograms(pList);
+    setSubjects(sList);
+    setForm((f) => ({
+      ...f,
+      academic_term_id: f.academic_term_id || String(tList[0]?.id || ""),
+      program_grade_id: f.program_grade_id || String(pList[0]?.id || ""),
+      subject_id: f.subject_id || String(sList[0]?.id || ""),
+    }));
   }, [locale]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  async function handleCreateFramework(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return exams.filter((e) => !q || String(e.title_en || "").toLowerCase().includes(q) || String(e.title_ar || "").toLowerCase().includes(q));
+  }, [exams, search]);
+
+  async function saveExam() {
+    setBusy(true);
+    setModalErr(null);
     try {
-      await clientApiFetch("/api/v1/curricula/frameworks", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({ code: fwCode.trim().toUpperCase(), name_en: fwNameEn.trim(), name_ar: fwNameAr.trim(), authority: "MINISTRY" }),
-      });
-      setFwCode("");
-      setFwNameEn("");
-      setFwNameAr("");
-      setNotice(isAr ? "تم إضافة الإطار المنهجي بنجاح." : "Curriculum framework created.");
+      if (editing) {
+        await clientApiFetch(`/api/v1/academics/exams/${String(editing.id)}`, {
+          method: "PATCH",
+          locale,
+          body: JSON.stringify({ title_en: form.title_en.trim(), title_ar: form.title_ar.trim(), max_marks: Number(form.max_marks), weight_percent: Number(form.weight_percent), exam_date: form.exam_date || null }),
+        });
+        setNotice(isAr ? "تم تحديث الاختبار." : "Exam updated.");
+      } else {
+        await clientApiFetch("/api/v1/academics/exams", {
+          method: "POST",
+          locale,
+          body: JSON.stringify({ ...form, max_marks: Number(form.max_marks), weight_percent: Number(form.weight_percent), exam_date: form.exam_date || null }),
+        });
+        setNotice(isAr ? "تم إنشاء الاختبار في سجل الدرجات." : "Exam created.");
+      }
+      setModalOpen(false);
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create framework.");
+      setModalErr(err instanceof Error ? err.message : "Failed to save exam.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await clientApiFetch(`/api/v1/academics/exams/${String(deleting.id)}`, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم حذف الاختبار." : "Exam deleted.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to delete exam.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      <form onSubmit={handleCreateFramework} className="grid gap-2 rounded-xl border bg-white p-4 text-xs sm:grid-cols-4 dark:border-white/10 dark:bg-slate-900">
-        <input required value={fwCode} onChange={(e) => setFwCode(e.target.value)} placeholder="Framework Code (e.g. NAT-YE)" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-        <input required value={fwNameEn} onChange={(e) => setFwNameEn(e.target.value)} placeholder="Framework Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={fwNameAr} onChange={(e) => setFwNameAr(e.target.value)} placeholder="اسم الإطار المنهجي (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة إطار منهجي" : "+ Add Framework"}</button>
-      </form>
-      <div className="grid gap-4 md:grid-cols-3 text-xs">
+      <CrudToolbar isAr={isAr} title={isAr ? "سجل الاختبارات والدرجات" : "Gradebook & Exams"} totalCount={filtered.length} search={search} onSearchChange={setSearch} addLabelAr="إنشاء اختبار" addLabelEn="Create Exam" onAdd={() => { setEditing(null); setModalErr(null); setModalOpen(true); }} onRefresh={load} />
+      {filtered.length === 0 ? (
+        <CrudEmptyState isAr={isAr} titleAr="لا توجد اختبارات مسجلة بعد" titleEn="No gradebook exams created yet" ctaLabelAr="إنشاء أول اختبار" ctaLabelEn="Create First Exam" onAdd={() => { setEditing(null); setModalOpen(true); }} />
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2 text-xs">
+          {filtered.map((ex) => (
+            <div key={String(ex.id)} className="flex items-center justify-between rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+              <div>
+                <div className="font-bold">{String(isAr ? ex.title_ar : ex.title_en)}</div>
+                <div className="mt-1 text-slate-500">Max: {String(ex.max_marks)} · Weight: {String(ex.weight_percent)}% · {String(ex.exam_date || "—")}</div>
+              </div>
+              <div className="flex gap-1.5">
+                <button type="button" onClick={() => { setEditing(ex); setForm((f) => ({ ...f, title_en: String(ex.title_en || ""), title_ar: String(ex.title_ar || ""), max_marks: Number(ex.max_marks) || 100, weight_percent: Number(ex.weight_percent) || 50, exam_date: String(ex.exam_date || "").slice(0, 10) })); setModalOpen(true); }} className="rounded border px-2 py-1 font-semibold">{isAr ? "تعديل" : "Edit"}</button>
+                <button type="button" onClick={() => setDeleting(ex)} className="rounded border border-rose-200 px-2 py-1 font-semibold text-rose-700">{isAr ? "حذف" : "Delete"}</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل الاختبار" : "Edit Exam") : isAr ? "إنشاء اختبار جديد" : "Create Exam"} onClose={() => setModalOpen(false)} onSubmit={saveExam} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          {!editing && (
+            <>
+              <select required value={form.academic_term_id} onChange={(e) => setForm({ ...form, academic_term_id: e.target.value })} className="rounded-lg border px-3 py-2">
+                <option value="">{isAr ? "الفصل الدراسي..." : "Academic Term..."}</option>
+                {terms.map((t) => <option key={String(t.id)} value={String(t.id)}>{String(isAr ? t.name_ar : t.name_en)}</option>)}
+              </select>
+              <select required value={form.program_grade_id} onChange={(e) => setForm({ ...form, program_grade_id: e.target.value })} className="rounded-lg border px-3 py-2">
+                <option value="">{isAr ? "الصف..." : "Grade..."}</option>
+                {programs.map((p) => <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>)}
+              </select>
+              <select required value={form.subject_id} onChange={(e) => setForm({ ...form, subject_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+                <option value="">{isAr ? "المادة..." : "Subject..."}</option>
+                {subjects.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
+              </select>
+            </>
+          )}
+          <input required value={form.title_en} onChange={(e) => setForm({ ...form, title_en: e.target.value })} placeholder="Exam Title (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={form.title_ar} onChange={(e) => setForm({ ...form, title_ar: e.target.value })} placeholder="عنوان الاختبار (عربي)" className="rounded-lg border px-3 py-2" />
+          <input type="number" min={1} value={form.max_marks} onChange={(e) => setForm({ ...form, max_marks: Number(e.target.value) })} placeholder="Max Marks" className="rounded-lg border px-3 py-2" />
+          <input type="number" min={0} max={100} value={form.weight_percent} onChange={(e) => setForm({ ...form, weight_percent: Number(e.target.value) })} placeholder="Weight %" className="rounded-lg border px-3 py-2" />
+          <input type="date" value={form.exam_date} onChange={(e) => setForm({ ...form, exam_date: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2" />
+        </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting ? String(isAr ? deleting.title_ar : deleting.title_en) : ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------
+// 4. Live Curricula, Remote Exams, LMS & Approvals Panels (Full CRUD)
+// ------------------------------------------------------------------
+export function LiveCurriculaPanel() {
+  const { locale, isAr } = useLocale();
+  const [frameworks, setFrameworks] = useState<Array<Record<string, unknown>>>([]);
+  const [curricula, setCurricula] = useState<Array<Record<string, unknown>>>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [fwModal, setFwModal] = useState(false);
+  const [fwForm, setFwForm] = useState({ code: "", framework_type: "NATIONAL", name_en: "", name_ar: "", authority_name: "" });
+  const [curModal, setCurModal] = useState(false);
+  const [curForm, setCurForm] = useState({ framework_id: "", grade_code: "G1", code: "", title_en: "", title_ar: "" });
+  const [deleting, setDeleting] = useState<{ url: string; label: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    const [f, c] = await Promise.all([
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/curricula/frameworks", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/curricula", { locale }).catch(() => []),
+    ]);
+    const fList = Array.isArray(f) ? f : [];
+    setFrameworks(fList);
+    setCurricula(Array.isArray(c) ? c : []);
+    if (fList[0]?.id && !curForm.framework_id) setCurForm((cf) => ({ ...cf, framework_id: String(fList[0].id) }));
+  }, [locale, curForm.framework_id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function saveFramework() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      await clientApiFetch("/api/v1/curricula/frameworks", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ ...fwForm, code: fwForm.code.trim().toUpperCase() }),
+      });
+      setFwModal(false);
+      setNotice(isAr ? "تم إضافة الإطار المنهجي." : "Curriculum framework created.");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to create framework.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCurriculum() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      await clientApiFetch("/api/v1/curricula", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ ...curForm, code: curForm.code.trim().toUpperCase() }),
+      });
+      setCurModal(false);
+      setNotice(isAr ? "تم إضافة المنهج الدراسي." : "Curriculum created.");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to create curriculum.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await clientApiFetch(deleting.url, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم الحذف." : "Deleted.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Delete failed.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <Banner notice={notice} error={error} />
+      <CrudToolbar
+        isAr={isAr}
+        title={isAr ? "استوديو المناهج والأطر العلمية" : "Curriculum & Frameworks Studio"}
+        totalCount={frameworks.length + curricula.length}
+        addLabelAr="إضافة إطار منهجي"
+        addLabelEn="Add Framework"
+        onAdd={() => { setModalErr(null); setFwForm({ code: "", framework_type: "NATIONAL", name_en: "", name_ar: "", authority_name: "" }); setFwModal(true); }}
+        onRefresh={load}
+        extraActions={
+          <button type="button" onClick={() => { setModalErr(null); setCurModal(true); }} className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
+            {isAr ? "+ إضافة منهج" : "+ Add Curriculum"}
+          </button>
+        }
+      />
+      <div className="grid gap-4 md:grid-cols-2 text-xs">
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
           <div className="font-bold">{isAr ? `الأطر المنهجية (${frameworks.length})` : `Frameworks (${frameworks.length})`}</div>
           {frameworks.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد أطر بعد." : "No frameworks yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">{frameworks.map((f) => <li key={String(f.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(f.code)}</strong> — {String(isAr ? f.name_ar : f.name_en)}</li>)}</ul>
+            <ul className="mt-2 space-y-1.5">
+              {frameworks.map((f) => (
+                <li key={String(f.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                  <span><strong className="font-mono">{String(f.code)}</strong> — {String(isAr ? f.name_ar : f.name_en)}</span>
+                  <button type="button" onClick={() => setDeleting({ url: `/api/v1/curricula/frameworks/${String(f.id)}`, label: String(f.code) })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `المناهج (${curricula.length})` : `Curricula (${curricula.length})`}</div>
+          <div className="font-bold">{isAr ? `المناهج الدراسية (${curricula.length})` : `Curricula (${curricula.length})`}</div>
           {curricula.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد مناهج بعد." : "No curricula yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">{curricula.map((c) => <li key={String(c.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(c.code)}</strong> — {String(isAr ? c.title_ar : c.title_en)} ({String(c.approval_status)})</li>)}</ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الوحدات الدراسية (${units.length})` : `Units (${units.length})`}</div>
-          {units.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد وحدات بعد." : "No units yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">{units.map((u) => <li key={String(u.id)} className="rounded border p-2 dark:border-white/10">{String(isAr ? u.title_ar : u.title_en)} · {String(u.lesson_plan_status)}</li>)}</ul>
+            <ul className="mt-2 space-y-1.5">
+              {curricula.map((c) => (
+                <li key={String(c.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                  <span><strong className="font-mono">{String(c.code)}</strong> — {String(isAr ? c.title_ar : c.title_en)}</span>
+                  <button type="button" onClick={() => setDeleting({ url: `/api/v1/curricula/${String(c.id)}`, label: String(c.code) })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>
+
+      <CrudModal open={fwModal} isAr={isAr} title={isAr ? "إضافة إطار منهجي" : "Add Curriculum Framework"} onClose={() => setFwModal(false)} onSubmit={saveFramework} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <input required value={fwForm.code} onChange={(e) => setFwForm({ ...fwForm, code: e.target.value.toUpperCase() })} placeholder="NAT-YE" className="rounded-lg border px-3 py-2 font-mono" />
+          <select value={fwForm.framework_type} onChange={(e) => setFwForm({ ...fwForm, framework_type: e.target.value })} className="rounded-lg border px-3 py-2">
+            <option value="NATIONAL">NATIONAL</option>
+            <option value="INTERNATIONAL_IB">INTERNATIONAL_IB</option>
+            <option value="CAMBRIDGE">CAMBRIDGE</option>
+            <option value="CUSTOM">CUSTOM</option>
+          </select>
+          <input required value={fwForm.name_en} onChange={(e) => setFwForm({ ...fwForm, name_en: e.target.value })} placeholder="Framework Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={fwForm.name_ar} onChange={(e) => setFwForm({ ...fwForm, name_ar: e.target.value })} placeholder="اسم الإطار (عربي)" className="rounded-lg border px-3 py-2" />
+        </div>
+      </CrudModal>
+
+      <CrudModal open={curModal} isAr={isAr} title={isAr ? "إضافة منهج دراسي" : "Add Curriculum"} onClose={() => setCurModal(false)} onSubmit={saveCurriculum} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <select required value={curForm.framework_id} onChange={(e) => setCurForm({ ...curForm, framework_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+            <option value="">{isAr ? "اختر الإطار..." : "Select Framework..."}</option>
+            {frameworks.map((f) => <option key={String(f.id)} value={String(f.id)}>{String(isAr ? f.name_ar : f.name_en)}</option>)}
+          </select>
+          <input required value={curForm.code} onChange={(e) => setCurForm({ ...curForm, code: e.target.value.toUpperCase() })} placeholder="CUR-MATH-G1" className="rounded-lg border px-3 py-2 font-mono" />
+          <input required value={curForm.grade_code} onChange={(e) => setCurForm({ ...curForm, grade_code: e.target.value.toUpperCase() })} placeholder="G1" className="rounded-lg border px-3 py-2 font-mono" />
+          <input required value={curForm.title_en} onChange={(e) => setCurForm({ ...curForm, title_en: e.target.value })} placeholder="Curriculum Title (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={curForm.title_ar} onChange={(e) => setCurForm({ ...curForm, title_ar: e.target.value })} placeholder="عنوان المنهج (عربي)" className="rounded-lg border px-3 py-2" />
+        </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </div>
   );
 }
 
 export function LiveRemoteExamsPanel() {
   const { locale, isAr } = useLocale();
-  const [policies, setPolicies] = useState<Array<Record<string, unknown>>>([]);
   const [sessions, setSessions] = useState<Array<Record<string, unknown>>>([]);
+  const [policies, setPolicies] = useState<Array<Record<string, unknown>>>([]);
   const [submissions, setSubmissions] = useState<Array<Record<string, unknown>>>([]);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [deleting, setDeleting] = useState<Record<string, unknown> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+  const [form, setForm] = useState({ exam_code: "", grade_code: "G10", title_en: "", title_ar: "", window_start_at: "", window_end_at: "", duration_minutes: 60 });
 
-  useEffect(() => {
-    Promise.all([
+  const load = useCallback(async () => {
+    setError(null);
+    const [p, s, sub] = await Promise.all([
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/remote-exams/policies", { locale }).catch(() => []),
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/remote-exams/sessions", { locale }).catch(() => []),
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/remote-exams/submissions", { locale }).catch(() => []),
-    ])
-      .then(([p, s, sub]) => {
-        setPolicies(Array.isArray(p) ? p : []);
-        setSessions(Array.isArray(s) ? s : []);
-        setSubmissions(Array.isArray(sub) ? sub : []);
-      })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Failed to load remote exams."));
+    ]);
+    setPolicies(Array.isArray(p) ? p : []);
+    setSessions(Array.isArray(s) ? s : []);
+    setSubmissions(Array.isArray(sub) ? sub : []);
   }, [locale]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function saveSession() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      await clientApiFetch("/api/v1/remote-exams/sessions", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          ...form,
+          exam_code: form.exam_code.trim().toUpperCase(),
+          window_start_at: new Date(form.window_start_at).toISOString(),
+          window_end_at: new Date(form.window_end_at).toISOString(),
+          duration_minutes: Number(form.duration_minutes),
+        }),
+      });
+      setModalOpen(false);
+      setNotice(isAr ? "تمت جدولة الاختبار عن بُعد." : "Remote exam session created.");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to create session.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await clientApiFetch(`/api/v1/remote-exams/sessions/${String(deleting.id)}`, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم حذف الجلسة." : "Session deleted.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Delete failed.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="space-y-4 text-xs">
-      <Banner notice={null} error={error} />
+      <Banner notice={notice} error={error} />
+      <CrudToolbar isAr={isAr} title={isAr ? "الاختبارات عن بُعد والمراقبة" : "Online Exams & Proctoring"} totalCount={sessions.length} addLabelAr="جدولة اختبار عن بُعد" addLabelEn="Schedule Remote Exam" onAdd={() => { setModalErr(null); setModalOpen(true); }} onRefresh={load} />
       <div className="grid gap-4 md:grid-cols-3">
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+          <div className="font-bold">{isAr ? `جلسات الاختبار (${sessions.length})` : `Exam Sessions (${sessions.length})`}</div>
+          {sessions.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد جلسات مجدولة." : "No sessions scheduled."}</p> : (
+            <ul className="mt-2 space-y-1.5">
+              {sessions.map((s) => (
+                <li key={String(s.id)} className="flex items-center justify-between rounded border p-2 dark:border-white/10">
+                  <span><strong>{String(s.exam_code)}</strong> — {String(isAr ? s.title_ar : s.title_en)}</span>
+                  <button type="button" onClick={() => setDeleting(s)} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
           <div className="font-bold">{isAr ? `سياسات المراقبة (${policies.length})` : `Proctoring Policies (${policies.length})`}</div>
-          {policies.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد سياسات مخصصة بعد." : "No custom policies yet."}</p> : (
-            <ul className="mt-2 space-y-1">{policies.map((p, i) => <li key={i} className="rounded border p-2 dark:border-white/10 font-mono">{String(p.grade_code)} · {String(p.proctor_tier)}</li>)}</ul>
+          {policies.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد سياسات مخصصة." : "No custom policies."}</p> : (
+            <ul className="mt-2 space-y-1">{policies.map((p, i) => <li key={i} className="rounded border p-2 font-mono dark:border-white/10">{String(p.grade_code)} · {String(p.proctor_tier)}</li>)}</ul>
           )}
         </div>
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `جلسات الاختبار عن بُعد (${sessions.length})` : `Remote Exam Sessions (${sessions.length})`}</div>
-          {sessions.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد جلسات مجدولة." : "No remote exam sessions scheduled."}</p> : (
-            <ul className="mt-2 space-y-1">{sessions.map((s) => <li key={String(s.id)} className="rounded border p-2 dark:border-white/10"><strong>{String(s.exam_code)}</strong> — {String(isAr ? s.title_ar : s.title_en)} ({String(s.status)})</li>)}</ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `تسليمات ومخالفات المراقبة (${submissions.length})` : `Submissions & Proctor Queue (${submissions.length})`}</div>
-          {submissions.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد تسليمات بعد." : "No exam submissions yet."}</p> : (
-            <ul className="mt-2 space-y-1">{submissions.map((sub) => <li key={String(sub.id)} className="rounded border p-2 dark:border-white/10">{String(sub.exam_code)} · {String(sub.status)} · switches: {String(sub.tab_switch_count ?? 0)}</li>)}</ul>
+          <div className="font-bold">{isAr ? `التسليمات (${submissions.length})` : `Submissions (${submissions.length})`}</div>
+          {submissions.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد تسليمات بعد." : "No submissions yet."}</p> : (
+            <ul className="mt-2 space-y-1">{submissions.map((sub) => <li key={String(sub.id)} className="rounded border p-2 dark:border-white/10">{String(sub.exam_code)} · {String(sub.status)}</li>)}</ul>
           )}
         </div>
       </div>
+
+      <CrudModal open={modalOpen} isAr={isAr} title={isAr ? "جدولة جلسة اختبار عن بُعد" : "Schedule Remote Exam Session"} onClose={() => setModalOpen(false)} onSubmit={saveSession} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <input required value={form.exam_code} onChange={(e) => setForm({ ...form, exam_code: e.target.value.toUpperCase() })} placeholder="EXM-2026-01" className="rounded-lg border px-3 py-2 font-mono" />
+          <input required value={form.grade_code} onChange={(e) => setForm({ ...form, grade_code: e.target.value.toUpperCase() })} placeholder="G10" className="rounded-lg border px-3 py-2 font-mono" />
+          <input required value={form.title_en} onChange={(e) => setForm({ ...form, title_en: e.target.value })} placeholder="Exam Title (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={form.title_ar} onChange={(e) => setForm({ ...form, title_ar: e.target.value })} placeholder="عنوان الاختبار (عربي)" className="rounded-lg border px-3 py-2" />
+          <input required type="datetime-local" value={form.window_start_at} onChange={(e) => setForm({ ...form, window_start_at: e.target.value })} className="rounded-lg border px-3 py-2" />
+          <input required type="datetime-local" value={form.window_end_at} onChange={(e) => setForm({ ...form, window_end_at: e.target.value })} className="rounded-lg border px-3 py-2" />
+          <input type="number" min={5} value={form.duration_minutes} onChange={(e) => setForm({ ...form, duration_minutes: Number(e.target.value) })} placeholder="Duration (mins)" className="rounded-lg border px-3 py-2" />
+        </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting ? String(deleting.exam_code) : ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </div>
   );
 }
@@ -681,12 +1514,18 @@ export function LiveLmsPanel({ mode, campusId }: { mode: "studio" | "insights"; 
   const { locale, isAr } = useLocale();
   const [courses, setCourses] = useState<Array<Record<string, unknown>>>([]);
   const [liveSessions, setLiveSessions] = useState<Array<Record<string, unknown>>>([]);
+  const [programs, setPrograms] = useState<Array<Record<string, unknown>>>([]);
+  const [subjects, setSubjects] = useState<Array<Record<string, unknown>>>([]);
+  const [terms, setTerms] = useState<Array<Record<string, unknown>>>([]);
   const [insights, setInsights] = useState<Record<string, number> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [code, setCode] = useState("");
-  const [titleEn, setTitleEn] = useState("");
-  const [titleAr, setTitleAr] = useState("");
+  const [courseModal, setCourseModal] = useState(false);
+  const [editingCourse, setEditingCourse] = useState<Record<string, unknown> | null>(null);
+  const [deleting, setDeleting] = useState<{ url: string; label: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+  const [form, setForm] = useState({ code: "", title_en: "", title_ar: "", program_grade_id: "", subject_id: "", academic_term_id: "", is_published: true });
 
   const load = useCallback(async () => {
     setError(null);
@@ -696,41 +1535,74 @@ export function LiveLmsPanel({ mode, campusId }: { mode: "studio" | "insights"; 
         .catch((err: unknown) => setError(err instanceof Error ? err.message : "Failed to load LMS insights."));
       return;
     }
-    const [c, ls] = await Promise.all([
+    const [c, ls, p, s, t] = await Promise.all([
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/lms/courses", { locale }).catch(() => []),
       clientApiFetch<Array<Record<string, unknown>>>("/api/v1/lms/live-sessions", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/programs", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/subjects", { locale }).catch(() => []),
+      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/terms", { locale }).catch(() => []),
     ]);
     setCourses(Array.isArray(c) ? c : []);
     setLiveSessions(Array.isArray(ls) ? ls : []);
+    const pL = Array.isArray(p) ? p : [];
+    const sL = Array.isArray(s) ? s : [];
+    const tL = Array.isArray(t) ? t : [];
+    setPrograms(pL);
+    setSubjects(sL);
+    setTerms(tL);
+    setForm((f) => ({
+      ...f,
+      program_grade_id: f.program_grade_id || String(pL[0]?.id || ""),
+      subject_id: f.subject_id || String(sL[0]?.id || ""),
+      academic_term_id: f.academic_term_id || String(tL[0]?.id || ""),
+    }));
   }, [mode, locale]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  async function handleCreateCourse(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
+  async function saveCourse() {
+    setBusy(true);
+    setModalErr(null);
     try {
-      await clientApiFetch("/api/v1/lms/courses", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          campus_id: campusId || undefined,
-          code: code.trim().toUpperCase(),
-          title_en: titleEn.trim(),
-          title_ar: titleAr.trim(),
-          is_published: true,
-        }),
-      });
-      setCode("");
-      setTitleEn("");
-      setTitleAr("");
-      setNotice(isAr ? "تم إنشاء المقرر الإلكتروني وحفظه." : "LMS course created.");
+      if (editingCourse) {
+        await clientApiFetch(`/api/v1/lms/courses/${String(editingCourse.id)}`, {
+          method: "PATCH",
+          locale,
+          body: JSON.stringify({ title_en: form.title_en.trim(), title_ar: form.title_ar.trim(), is_published: form.is_published }),
+        });
+        setNotice(isAr ? "تم تحديث المقرر الإلكتروني." : "LMS course updated.");
+      } else {
+        await clientApiFetch("/api/v1/lms/courses", {
+          method: "POST",
+          locale,
+          body: JSON.stringify({ campus_id: campusId || undefined, ...form, code: form.code.trim().toUpperCase() }),
+        });
+        setNotice(isAr ? "تم إنشاء المقرر الإلكتروني." : "LMS course created.");
+      }
+      setCourseModal(false);
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create course.");
+      setModalErr(err instanceof Error ? err.message : "Failed to save course.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await clientApiFetch(deleting.url, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم الحذف." : "Deleted.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Delete failed.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -760,39 +1632,80 @@ export function LiveLmsPanel({ mode, campusId }: { mode: "studio" | "insights"; 
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      <form onSubmit={handleCreateCourse} className="grid gap-2 rounded-xl border bg-white p-4 text-xs sm:grid-cols-4 dark:border-white/10 dark:bg-slate-900">
-        <input required value={code} onChange={(e) => setCode(e.target.value)} placeholder="Course Code (MATH-7)" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-        <input required value={titleEn} onChange={(e) => setTitleEn(e.target.value)} placeholder="Course Title (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={titleAr} onChange={(e) => setTitleAr(e.target.value)} placeholder="عنوان المقرر (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إنشاء مقرر" : "+ Create Course"}</button>
-      </form>
+      <CrudToolbar isAr={isAr} title={isAr ? "المقررات والفصول الإلكترونية (LMS)" : "E-Learning / LMS Courses"} totalCount={courses.length} addLabelAr="إنشاء مقرر" addLabelEn="Create Course" onAdd={() => { setEditingCourse(null); setModalErr(null); setCourseModal(true); }} onRefresh={load} />
       <div className="grid gap-4 md:grid-cols-2 text-xs">
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
           <div className="font-bold">{isAr ? `المقررات الإلكترونية (${courses.length})` : `Courses (${courses.length})`}</div>
           {courses.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد مقررات بعد." : "No LMS courses yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">{courses.map((c) => <li key={String(c.id)} className="rounded border p-2.5 dark:border-white/10"><strong className="font-mono">{String(c.code)}</strong> — {String(isAr ? c.title_ar : c.title_en)}</li>)}</ul>
+            <ul className="mt-2 space-y-1.5">
+              {courses.map((c) => (
+                <li key={String(c.id)} className="flex items-center justify-between rounded border p-2.5 dark:border-white/10">
+                  <span><strong className="font-mono">{String(c.code)}</strong> — {String(isAr ? c.title_ar : c.title_en)}</span>
+                  <div className="flex gap-1.5">
+                    <button type="button" onClick={() => { setEditingCourse(c); setForm((f) => ({ ...f, code: String(c.code || ""), title_en: String(c.title_en || ""), title_ar: String(c.title_ar || ""), is_published: Boolean(c.is_published) })); setCourseModal(true); }} className="rounded border px-2 py-0.5 font-semibold">{isAr ? "تعديل" : "Edit"}</button>
+                    <button type="button" onClick={() => setDeleting({ url: `/api/v1/lms/courses/${String(c.id)}`, label: String(c.code) })} className="rounded border border-rose-200 px-2 py-0.5 font-semibold text-rose-700">{isAr ? "حذف" : "Delete"}</button>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
         <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
           <div className="font-bold">{isAr ? `الفصول المباشرة (${liveSessions.length})` : `Live Sessions (${liveSessions.length})`}</div>
           {liveSessions.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد فصول مباشرة مجدولة." : "No live sessions scheduled."}</p> : (
-            <ul className="mt-2 space-y-1.5">{liveSessions.map((s) => <li key={String(s.id)} className="rounded border p-2.5 dark:border-white/10">{String(isAr ? s.title_ar : s.title_en)} · {String(s.provider)} ({String(s.status)})</li>)}</ul>
+            <ul className="mt-2 space-y-1.5">
+              {liveSessions.map((s) => (
+                <li key={String(s.id)} className="flex items-center justify-between rounded border p-2.5 dark:border-white/10">
+                  <span>{String(isAr ? s.title_ar : s.title_en)} · {String(s.provider)}</span>
+                  <button type="button" onClick={() => setDeleting({ url: `/api/v1/lms/live-sessions/${String(s.id)}`, label: String(isAr ? s.title_ar : s.title_en) })} className="text-rose-600 hover:underline">{isAr ? "حذف" : "Delete"}</button>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>
+
+      <CrudModal open={courseModal} isAr={isAr} title={editingCourse ? (isAr ? "تعديل المقرر" : "Edit LMS Course") : isAr ? "إنشاء مقرر إلكتروني" : "Create LMS Course"} onClose={() => setCourseModal(false)} onSubmit={saveCourse} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <input required disabled={Boolean(editingCourse)} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })} placeholder="MATH-7" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+          <label className="flex items-center gap-2"><input type="checkbox" checked={form.is_published} onChange={(e) => setForm({ ...form, is_published: e.target.checked })} /><span>{isAr ? "منشور" : "Published"}</span></label>
+          <input required value={form.title_en} onChange={(e) => setForm({ ...form, title_en: e.target.value })} placeholder="Course Title (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={form.title_ar} onChange={(e) => setForm({ ...form, title_ar: e.target.value })} placeholder="عنوان المقرر (عربي)" className="rounded-lg border px-3 py-2" />
+          {!editingCourse && (
+            <>
+              <select required value={form.program_grade_id} onChange={(e) => setForm({ ...form, program_grade_id: e.target.value })} className="rounded-lg border px-3 py-2">
+                <option value="">{isAr ? "الصف..." : "Grade..."}</option>
+                {programs.map((p) => <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>)}
+              </select>
+              <select required value={form.subject_id} onChange={(e) => setForm({ ...form, subject_id: e.target.value })} className="rounded-lg border px-3 py-2">
+                <option value="">{isAr ? "المادة..." : "Subject..."}</option>
+                {subjects.map((s) => <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>)}
+              </select>
+              <select required value={form.academic_term_id} onChange={(e) => setForm({ ...form, academic_term_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+                <option value="">{isAr ? "الفصل الدراسي..." : "Academic Term..."}</option>
+                {terms.map((t) => <option key={String(t.id)} value={String(t.id)}>{String(isAr ? t.name_ar : t.name_en)}</option>)}
+              </select>
+            </>
+          )}
+        </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </div>
   );
 }
 
-// ------------------------------------------------------------------
-// 5. Live Approvals Inbox & Workflows Studio
-// ------------------------------------------------------------------
 export function LiveApprovalsPanel({ mode, onApprovalsChanged }: { mode: "inbox" | "workflows"; onApprovalsChanged?: () => void }) {
   const { locale, isAr } = useLocale();
   const [instances, setInstances] = useState<Array<Record<string, unknown>>>([]);
   const [workflows, setWorkflows] = useState<Array<Record<string, unknown>>>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [wfModal, setWfModal] = useState(false);
+  const [wfForm, setWfForm] = useState({ code: "", name_en: "", name_ar: "", entity_type: "DISCOUNT_GRANT" });
+  const [deleting, setDeleting] = useState<Record<string, unknown> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -812,12 +1725,8 @@ export function LiveApprovalsPanel({ mode, onApprovalsChanged }: { mode: "inbox"
     setNotice(null);
     setError(null);
     try {
-      await clientApiFetch(`/api/v1/approvals/instances/${id}/${action}`, {
-        method: "POST",
-        locale,
-        body: JSON.stringify({ comment: `Action: ${action}` }),
-      });
-      setNotice(isAr ? "تم تنفيذ قرار الاعتماد بنجاح." : `Approval ${action} recorded.`);
+      await clientApiFetch(`/api/v1/approvals/instances/${id}/${action}`, { method: "POST", locale, body: JSON.stringify({ comment: `Action: ${action}` }) });
+      setNotice(isAr ? "تم تنفيذ قرار الاعتماد." : `Approval ${action} recorded.`);
       await load();
       onApprovalsChanged?.();
     } catch (err: unknown) {
@@ -825,27 +1734,78 @@ export function LiveApprovalsPanel({ mode, onApprovalsChanged }: { mode: "inbox"
     }
   }
 
+  async function saveWorkflow() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      await clientApiFetch("/api/v1/approvals/workflows", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ ...wfForm, code: wfForm.code.trim().toUpperCase() }),
+      });
+      setWfModal(false);
+      setNotice(isAr ? "تم إنشاء مسار الاعتماد." : "Approval workflow created.");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to create workflow.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteWorkflow() {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await clientApiFetch(`/api/v1/approvals/workflows/${String(deleting.id)}`, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم تعطيل/حذف مسار الاعتماد." : "Workflow removed.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to delete workflow.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (mode === "workflows") {
     return (
       <div className="space-y-4">
         <Banner notice={notice} error={error} />
+        <CrudToolbar isAr={isAr} title={isAr ? "مسارات الاعتماد والحدود" : "Approval Workflows & Thresholds"} totalCount={workflows.length} addLabelAr="إضافة مسار اعتماد" addLabelEn="Add Workflow" onAdd={() => { setModalErr(null); setWfForm({ code: "", name_en: "", name_ar: "", entity_type: "DISCOUNT_GRANT" }); setWfModal(true); }} onRefresh={load} />
         {workflows.length === 0 ? (
-          <EmptyBox text={isAr ? "لا توجد مسارات اعتماد مخصصة بعد." : "No approval workflows configured yet."} />
+          <CrudEmptyState isAr={isAr} titleAr="لا توجد مسارات اعتماد مخصصة" titleEn="No approval workflows configured" ctaLabelAr="إنشاء أول مسار" ctaLabelEn="Create First Workflow" onAdd={() => setWfModal(true)} />
         ) : (
           <div className="grid gap-3 md:grid-cols-2 text-xs">
             {workflows.map((w) => (
-              <div key={String(w.id)} className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                <div className="flex justify-between font-bold">
-                  <span>{String(isAr ? w.name_ar || w.code : w.name_en || w.code)}</span>
-                  <span className="font-mono text-indigo-600">{String(w.entity_type || "")}</span>
+              <div key={String(w.id)} className="flex items-center justify-between rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                <div>
+                  <div className="font-bold">{String(isAr ? w.name_ar || w.code : w.name_en || w.code)}</div>
+                  <div className="font-mono text-slate-500">{String(w.code || "")} · {String(w.entity_type || "")}</div>
                 </div>
-                <div className="mt-1 text-slate-500">
-                  {w.is_active ? "ACTIVE" : "INACTIVE"} · {String(w.code || "")}
-                </div>
+                <button type="button" onClick={() => setDeleting(w)} className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700">{isAr ? "حذف" : "Delete"}</button>
               </div>
             ))}
           </div>
         )}
+
+        <CrudModal open={wfModal} isAr={isAr} title={isAr ? "إنشاء مسار اعتماد" : "Create Approval Workflow"} onClose={() => setWfModal(false)} onSubmit={saveWorkflow} busy={busy} error={modalErr}>
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            <input required value={wfForm.code} onChange={(e) => setWfForm({ ...wfForm, code: e.target.value.toUpperCase() })} placeholder="WF_FEE_DISCOUNT" className="rounded-lg border px-3 py-2 font-mono" />
+            <select value={wfForm.entity_type} onChange={(e) => setWfForm({ ...wfForm, entity_type: e.target.value })} className="rounded-lg border px-3 py-2">
+              <option value="DISCOUNT_GRANT">DISCOUNT_GRANT</option>
+              <option value="INVOICE_VOID">INVOICE_VOID</option>
+              <option value="PAYROLL_RUN">PAYROLL_RUN</option>
+              <option value="STAFF_LEAVE">STAFF_LEAVE</option>
+              <option value="CURRICULUM_PUBLISH">CURRICULUM_PUBLISH</option>
+            </select>
+            <input required value={wfForm.name_en} onChange={(e) => setWfForm({ ...wfForm, name_en: e.target.value })} placeholder="Workflow Name (EN)" className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={wfForm.name_ar} onChange={(e) => setWfForm({ ...wfForm, name_ar: e.target.value })} placeholder="اسم المسار (عربي)" className="rounded-lg border px-3 py-2" />
+          </div>
+        </CrudModal>
+
+        <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} itemLabel={deleting ? String(deleting.code || deleting.name_en) : ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={deleteWorkflow} />
       </div>
     );
   }
@@ -853,8 +1813,9 @@ export function LiveApprovalsPanel({ mode, onApprovalsChanged }: { mode: "inbox"
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
+      <CrudToolbar isAr={isAr} title={isAr ? "صندوق الاعتمادات التنفيذية" : "Executive Approvals Inbox"} totalCount={instances.length} onRefresh={load} />
       {instances.length === 0 ? (
-        <EmptyBox text={isAr ? "صندوق الاعتمادات فارغ حالياً — لا توجد طلبات معلقة." : "Approval inbox is empty — zero pending requests."} />
+        <CrudEmptyState isAr={isAr} titleAr="صندوق الاعتمادات فارغ" titleEn="Approval inbox is empty" descAr="لا توجد طلبات بانتظار الاعتماد التنفيذي حالياً." descEn="Zero pending approval requests." />
       ) : (
         <div className="space-y-3 text-xs">
           {instances.map((inst) => (
@@ -879,386 +1840,552 @@ export function LiveApprovalsPanel({ mode, onApprovalsChanged }: { mode: "inbox"
 }
 
 // ------------------------------------------------------------------
-// 6. Live HR & Payroll Panel
+// 5. Live HR & Payroll Panel (Full 3-Tab CRUD: Staff, Leaves, Payroll Runs)
 // ------------------------------------------------------------------
 export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
   const { locale, isAr } = useLocale();
+  const [subTab, setSubTab] = useState<"staff" | "leaves" | "payroll">("staff");
   const [staff, setStaff] = useState<Array<Record<string, unknown>>>([]);
   const [leaves, setLeaves] = useState<Array<Record<string, unknown>>>([]);
   const [runs, setRuns] = useState<Array<Record<string, unknown>>>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [contractFilter, setContractFilter] = useState("");
+  const [showInactive, setShowInactive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [empForm, setEmpForm] = useState({ email: "", full_name_en: "", full_name_ar: "", designation_en: "Teacher", designation_ar: "معلم", basic_salary: 600 });
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+
+  // Staff Create / Edit-Amend Modal
+  const [staffModal, setStaffModal] = useState(false);
+  const [editingStaff, setEditingStaff] = useState<Record<string, unknown> | null>(null);
+  const [staffForm, setStaffForm] = useState({
+    email: "",
+    full_name_en: "",
+    full_name_ar: "",
+    phone: "",
+    employee_code: "",
+    designation_en: "Teacher",
+    designation_ar: "معلم",
+    contract_type: "FULL_TIME",
+    civil_service_grade: "",
+    basic_salary: 600,
+    bank_iban: "",
+    max_weekly_periods: 24,
+    is_active: true,
+  });
+
+  // Leave Create Modal
+  const [leaveModal, setLeaveModal] = useState(false);
+  const [leaveForm, setLeaveForm] = useState({ staff_id: "", leave_type: "ANNUAL", start_date: new Date().toISOString().slice(0, 10), end_date: new Date().toISOString().slice(0, 10), reason: "" });
+
+  // Payroll Generate Modal
+  const [payrollModal, setPayrollModal] = useState(false);
+  const [payrollMonth, setPayrollMonth] = useState(`${new Date().toISOString().slice(0, 7)}-01`);
+
+  const [deleting, setDeleting] = useState<{ url: string; label: string; actionType?: "delete" | "deactivate" } | null>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setError(null);
-    const [st, lv, pr] = await Promise.all([
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/staff", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/leaves", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/payroll/runs", { locale }).catch(() => []),
-    ]);
-    setStaff(Array.isArray(st) ? st : []);
-    setLeaves(Array.isArray(lv) ? lv : []);
-    setRuns(Array.isArray(pr) ? pr : []);
-  }, [locale]);
+    try {
+      const qs = new URLSearchParams();
+      if (campusId) qs.set("campus_id", campusId);
+      if (showInactive) qs.set("include_inactive", "true");
+      const [st, lv, pr] = await Promise.all([
+        clientApiFetch<Array<Record<string, unknown>>>(`/api/v1/hr/staff${qs.toString() ? `?${qs.toString()}` : ""}`, { locale }).catch(() => []),
+        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/leaves", { locale }).catch(() => []),
+        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/payroll/runs", { locale }).catch(() => []),
+      ]);
+      const stList = Array.isArray(st) ? st : [];
+      setStaff(stList);
+      setLeaves(Array.isArray(lv) ? lv : []);
+      setRuns(Array.isArray(pr) ? pr : []);
+      if (stList[0]?.id) setLeaveForm((lf) => (lf.staff_id ? lf : { ...lf, staff_id: String(stList[0].id) }));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load HR & Payroll data.");
+    } finally {
+      setLoading(false);
+    }
+  }, [campusId, showInactive, locale]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  async function handleAddStaff(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
+  const filteredStaff = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return staff.filter((s) => {
+      if (contractFilter && String(s.contract_type || "") !== contractFilter) return false;
+      if (!q) return true;
+      return (
+        String(s.employee_code || "").toLowerCase().includes(q) ||
+        String(s.full_name_en || "").toLowerCase().includes(q) ||
+        String(s.full_name_ar || "").toLowerCase().includes(q) ||
+        String(s.email || "").toLowerCase().includes(q) ||
+        String(s.designation_en || "").toLowerCase().includes(q) ||
+        String(s.designation_ar || "").toLowerCase().includes(q)
+      );
+    });
+  }, [staff, search, contractFilter]);
+
+  function openAddStaff() {
+    setEditingStaff(null);
+    setModalErr(null);
+    setStaffForm({
+      email: "",
+      full_name_en: "",
+      full_name_ar: "",
+      phone: "",
+      employee_code: "",
+      designation_en: "Teacher",
+      designation_ar: "معلم",
+      contract_type: "FULL_TIME",
+      civil_service_grade: "",
+      basic_salary: 600,
+      bank_iban: "",
+      max_weekly_periods: 24,
+      is_active: true,
+    });
+    setStaffModal(true);
+  }
+
+  function openEditStaff(s: Record<string, unknown>) {
+    setEditingStaff(s);
+    setModalErr(null);
+    setStaffForm({
+      email: String(s.email || ""),
+      full_name_en: String(s.full_name_en || ""),
+      full_name_ar: String(s.full_name_ar || ""),
+      phone: String(s.phone || ""),
+      employee_code: String(s.employee_code || ""),
+      designation_en: String(s.designation_en || ""),
+      designation_ar: String(s.designation_ar || ""),
+      contract_type: String(s.contract_type || "FULL_TIME"),
+      civil_service_grade: String(s.civil_service_grade || ""),
+      basic_salary: Number(s.basic_salary) || 0,
+      bank_iban: String(s.bank_iban || ""),
+      max_weekly_periods: Number(s.max_weekly_periods) || 24,
+      is_active: s.is_active !== false,
+    });
+    setStaffModal(true);
+  }
+
+  async function handleSaveStaff() {
+    setBusy(true);
+    setModalErr(null);
     try {
-      await clientApiFetch("/api/v1/hr/staff", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          campus_id: campusId || undefined,
-          ...empForm,
-          basic_salary: Number(empForm.basic_salary),
-        }),
-      });
-      setEmpForm({ email: "", full_name_en: "", full_name_ar: "", designation_en: "Teacher", designation_ar: "معلم", basic_salary: 600 });
-      setNotice(isAr ? "تم إضافة الموظف وحفظه بنجاح." : "Staff member created.");
+      if (editingStaff) {
+        await clientApiFetch(`/api/v1/hr/staff/${String(editingStaff.id)}`, {
+          method: "PATCH",
+          locale,
+          body: JSON.stringify({
+            full_name_en: staffForm.full_name_en.trim(),
+            full_name_ar: staffForm.full_name_ar.trim(),
+            phone: staffForm.phone.trim(),
+            designation_en: staffForm.designation_en.trim(),
+            designation_ar: staffForm.designation_ar.trim(),
+            contract_type: staffForm.contract_type,
+            civil_service_grade: staffForm.civil_service_grade.trim() || null,
+            basic_salary: Number(staffForm.basic_salary),
+            bank_iban: staffForm.bank_iban.trim() || null,
+            max_weekly_periods: Number(staffForm.max_weekly_periods),
+            is_active: staffForm.is_active,
+          }),
+        });
+        setNotice(isAr ? "تم تعديل بيانات وعقد الموظف بنجاح." : "Employee profile & contract amended.");
+      } else {
+        await clientApiFetch("/api/v1/hr/staff", {
+          method: "POST",
+          locale,
+          body: JSON.stringify({
+            campus_id: campusId || undefined,
+            employee_code: staffForm.employee_code.trim() || undefined,
+            email: staffForm.email.trim().toLowerCase(),
+            full_name_en: staffForm.full_name_en.trim(),
+            full_name_ar: staffForm.full_name_ar.trim() || staffForm.full_name_en.trim(),
+            phone: staffForm.phone.trim() || undefined,
+            designation_en: staffForm.designation_en.trim(),
+            designation_ar: staffForm.designation_ar.trim(),
+            contract_type: staffForm.contract_type,
+            civil_service_grade: staffForm.civil_service_grade.trim() || undefined,
+            basic_salary: Number(staffForm.basic_salary),
+            bank_iban: staffForm.bank_iban.trim() || undefined,
+            max_weekly_periods: Number(staffForm.max_weekly_periods),
+          }),
+        });
+        setNotice(isAr ? "تم إضافة الموظف وحفظه في قاعدة البيانات." : "Employee created and persisted.");
+      }
+      setStaffModal(false);
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create staff member.");
+      setModalErr(err instanceof Error ? err.message : "Failed to save employee.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveLeave() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      await clientApiFetch("/api/v1/hr/leaves", {
+        method: "POST",
+        locale,
+        body: JSON.stringify(leaveForm),
+      });
+      setLeaveModal(false);
+      setNotice(isAr ? "تم تسجيل طلب الإجازة." : "Leave request created.");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to create leave.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLeaveDecision(id: string, decision: "APPROVED" | "REJECTED") {
+    setError(null);
+    try {
+      await clientApiFetch(`/api/v1/hr/leaves/${id}/decision`, {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ decision }),
+      });
+      setNotice(`Leave ${decision}.`);
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to decide leave.");
+    }
+  }
+
+  async function handleGeneratePayroll() {
+    setBusy(true);
+    setModalErr(null);
+    try {
+      const { cid } = await resolveCampusAndYear(campusId, undefined, locale);
+      await clientApiFetch("/api/v1/hr/payroll/runs/generate", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ campus_id: cid, period_month: payrollMonth }),
+      });
+      setPayrollModal(false);
+      setNotice(isAr ? "تم إنشاء مسير الرواتب (مسودة)." : "Monthly payroll run generated (DRAFT).");
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Failed to generate payroll run.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePostPayrollGl(runId: string) {
+    setError(null);
+    try {
+      await clientApiFetch(`/api/v1/hr/payroll/runs/${runId}/post-gl`, {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ disburse_immediately: false }),
+      });
+      setNotice(isAr ? "تم ترحيل مسير الرواتب إلى دفتر الأستاذ العام." : "Payroll run posted to General Ledger.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to post payroll to GL.");
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await clientApiFetch(deleting.url, { method: "DELETE", locale });
+      setDeleting(null);
+      setNotice(isAr ? "تم تنفيذ الإجراء بنجاح." : "Action completed.");
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Delete failed.");
+      setDeleting(null);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      <form onSubmit={handleAddStaff} className="grid gap-2 rounded-xl border bg-white p-4 text-xs sm:grid-cols-6 dark:border-white/10 dark:bg-slate-900">
-        <input required type="email" value={empForm.email} onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })} placeholder="staff@school.edu" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input required value={empForm.full_name_en} onChange={(e) => setEmpForm({ ...empForm, full_name_en: e.target.value })} placeholder="Full Name (EN)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={empForm.full_name_ar} onChange={(e) => setEmpForm({ ...empForm, full_name_ar: e.target.value })} placeholder="الاسم (عربي)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input value={empForm.designation_en} onChange={(e) => setEmpForm({ ...empForm, designation_en: e.target.value })} placeholder="Designation" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input type="number" value={empForm.basic_salary} onChange={(e) => setEmpForm({ ...empForm, basic_salary: Number(e.target.value) })} placeholder="Basic Salary" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة موظف" : "+ Add Staff"}</button>
-      </form>
-
-      <div className="grid gap-4 md:grid-cols-3 text-xs">
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الكادر الوظيفي (${staff.length})` : `Staff Directory (${staff.length})`}</div>
-          {staff.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا يوجد موظفون مسجلون." : "No staff records yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">{staff.map((st) => <li key={String(st.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(st.employee_code || "")}</strong> {String(isAr ? st.full_name_ar || st.designation_ar : st.full_name_en || st.designation_en)}</li>)}</ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `طلبات الإجازات (${leaves.length})` : `Leave Requests (${leaves.length})`}</div>
-          {leaves.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد طلبات إجازة." : "No leave requests."}</p> : (
-            <ul className="mt-2 space-y-1.5">{leaves.map((l) => <li key={String(l.id)} className="rounded border p-2 dark:border-white/10">{String(l.leave_type)} · {String(l.start_date)} → {String(l.end_date)} ({String(l.status)})</li>)}</ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `مسيرات الرواتب (${runs.length})` : `Payroll Runs (${runs.length})`}</div>
-          {runs.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد مسيرات رواتب." : "No payroll runs generated."}</p> : (
-            <ul className="mt-2 space-y-1.5">{runs.map((r) => <li key={String(r.id)} className="rounded border p-2 dark:border-white/10 font-mono">{String(r.period_month)} · Net: {String(r.total_net)} ({String(r.status)})</li>)}</ul>
-          )}
-        </div>
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["staff", `Employees (${staff.length})`, `الكادر الوظيفي (${staff.length})`],
+            ["leaves", `Leaves (${leaves.length})`, `الإجازات (${leaves.length})`],
+            ["payroll", `Payroll Runs (${runs.length})`, `مسيرات الرواتب (${runs.length})`],
+          ] as const
+        ).map(([id, en, ar]) => (
+          <button key={id} type="button" onClick={() => setSubTab(id)} className={`rounded-lg px-3.5 py-2 text-xs font-bold ${subTab === id ? "bg-indigo-600 text-white" : "border bg-white text-slate-700"}`}>
+            {isAr ? ar : en}
+          </button>
+        ))}
       </div>
-    </div>
-  );
-}
 
-// ------------------------------------------------------------------
-// 7. Live Transport, Library/Inventory, Health/Counseling, Wallet/Canteen & Campus Life Hub
-// ------------------------------------------------------------------
-export function LiveTransportPanel({ campusId }: GenericModuleProps) {
-  const { locale, isAr } = useLocale();
-  const [routes, setRoutes] = useState<Array<Record<string, unknown>>>([]);
-  const [assignments, setAssignments] = useState<Array<Record<string, unknown>>>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ route_code: "", name_en: "", name_ar: "", vehicle_plate: "", seat_capacity: 30 });
+      {subTab === "staff" && (
+        <>
+          <CrudToolbar
+            isAr={isAr}
+            title={isAr ? "إدارة الموظفين والعقود والرواتب" : "Employees, Contracts & Compensation"}
+            totalCount={filteredStaff.length}
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholderAr="بحث باسم الموظف أو الكود أو البريد أو الوظيفة..."
+            searchPlaceholderEn="Search employee name, code, email, or designation..."
+            filterValue={contractFilter}
+            onFilterChange={setContractFilter}
+            filterOptions={[
+              { value: "", labelAr: "كل العقود", labelEn: "All Contracts" },
+              { value: "FULL_TIME", labelAr: "دوام كامل", labelEn: "Full Time" },
+              { value: "PART_TIME", labelAr: "دوام جزئي", labelEn: "Part Time" },
+              { value: "ADJUNCT", labelAr: "متعاقد / ساعات", labelEn: "Adjunct" },
+              { value: "CIVIL_SERVICE", labelAr: "خدمة مدنية", labelEn: "Civil Service" },
+            ]}
+            addLabelAr="إضافة موظف"
+            addLabelEn="Add Employee"
+            onAdd={openAddStaff}
+            onRefresh={load}
+            refreshing={loading}
+            extraActions={
+              <label className="flex items-center gap-1.5 rounded-xl border bg-white px-3 py-2 text-xs font-medium text-slate-700">
+                <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
+                <span>{isAr ? "إظهار المعطّلين" : "Show Inactive"}</span>
+              </label>
+            }
+          />
 
-  const load = useCallback(async () => {
-    const [r, a] = await Promise.all([
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/operations/transport/routes", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/operations/transport/assignments", { locale }).catch(() => []),
-    ]);
-    setRoutes(Array.isArray(r) ? r : []);
-    setAssignments(Array.isArray(a) ? a : []);
-  }, [locale]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function handleCreateRoute(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
-    try {
-      await clientApiFetch("/api/v1/operations/transport/routes", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({ campus_id: campusId || undefined, ...form, seat_capacity: Number(form.seat_capacity) }),
-      });
-      setForm({ route_code: "", name_en: "", name_ar: "", vehicle_plate: "", seat_capacity: 30 });
-      setNotice(isAr ? "تم إضافة خط النقل المدرسي." : "Transport route added.");
-      await load();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create route.");
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <Banner notice={notice} error={error} />
-      <form onSubmit={handleCreateRoute} className="grid gap-2 rounded-xl border bg-white p-4 text-xs sm:grid-cols-6 dark:border-white/10 dark:bg-slate-900">
-        <input required value={form.route_code} onChange={(e) => setForm({ ...form, route_code: e.target.value })} placeholder="Route Code (BUS-1)" className="rounded-lg border px-2 py-2 font-mono dark:bg-slate-950" />
-        <input required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="Route Name (EN)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المسار (عربي)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input value={form.vehicle_plate} onChange={(e) => setForm({ ...form, vehicle_plate: e.target.value })} placeholder="Plate No" className="rounded-lg border px-2 py-2 font-mono dark:bg-slate-950" />
-        <input type="number" value={form.seat_capacity} onChange={(e) => setForm({ ...form, seat_capacity: Number(e.target.value) })} className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة مسار" : "+ Add Route"}</button>
-      </form>
-      <div className="grid gap-4 md:grid-cols-2 text-xs">
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `مسارات الحافلات (${routes.length})` : `Bus Routes (${routes.length})`}</div>
-          {routes.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد مسارات نقل بعد." : "No transport routes configured."}</p> : (
-            <ul className="mt-2 space-y-1.5">{routes.map((r) => <li key={String(r.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(r.route_code)}</strong> — {String(isAr ? r.name_ar : r.name_en)} ({String(r.seat_capacity)} seats)</li>)}</ul>
+          {loading ? (
+            <div className="text-xs text-slate-500">{isAr ? "جاري التحميل..." : "Loading staff directory..."}</div>
+          ) : filteredStaff.length === 0 ? (
+            <CrudEmptyState
+              isAr={isAr}
+              titleAr="لا يوجد موظفون مسجلون بعد"
+              titleEn="No employees recorded yet"
+              ctaLabelAr="إضافة أول موظف"
+              ctaLabelEn="Add First Employee"
+              onAdd={openAddStaff}
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
+              <table className="w-full text-start text-xs">
+                <thead className="border-b bg-slate-50 text-slate-600 dark:bg-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">{isAr ? "الرقم الوظيفي" : "Emp Code"}</th>
+                    <th className="px-4 py-3">{isAr ? "الموظف" : "Employee"}</th>
+                    <th className="px-4 py-3">{isAr ? "المسمى والعقد" : "Designation & Contract"}</th>
+                    <th className="px-4 py-3">{isAr ? "الراتب الأساسي" : "Basic Salary"}</th>
+                    <th className="px-4 py-3">{isAr ? "الحالة" : "Status"}</th>
+                    <th className="px-4 py-3">{isAr ? "إجراءات" : "Actions"}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y dark:divide-white/5">
+                  {filteredStaff.map((st) => (
+                    <tr key={String(st.id)} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-4 py-3 font-mono font-bold">{String(st.employee_code || "")}</td>
+                      <td className="px-4 py-3">
+                        <div className="font-bold">{String(isAr ? st.full_name_ar : st.full_name_en)}</div>
+                        <div className="font-mono text-[11px] text-slate-500">{String(st.email || "")} {st.phone ? `· ${String(st.phone)}` : ""}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-semibold">{String(isAr ? st.designation_ar : st.designation_en)}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {String(st.contract_type || "FULL_TIME")}
+                          {st.civil_service_grade ? ` · Grade ${String(st.civil_service_grade)}` : ""}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono font-bold">{Number(st.basic_salary || 0).toLocaleString()}</td>
+                      <td className="px-4 py-3">
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${st.is_active !== false ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+                          {st.is_active !== false ? (isAr ? "نشط" : "ACTIVE") : isAr ? "معطّل" : "INACTIVE"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1.5">
+                          <button type="button" onClick={() => openEditStaff(st)} className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
+                            {isAr ? "تعديل العقد والراتب" : "Edit / Amend"}
+                          </button>
+                          {st.is_active !== false && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleting({ url: `/api/v1/hr/staff/${String(st.id)}`, label: String(isAr ? st.full_name_ar : st.full_name_en), actionType: "deactivate" })}
+                              className="rounded-lg border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50"
+                            >
+                              {isAr ? "تعطيل" : "Deactivate"}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `توزيع الطلاب (${assignments.length})` : `Student Assignments (${assignments.length})`}</div>
-          {assignments.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا يوجد طلاب معيّنون على المسارات." : "No students assigned to routes yet."}</p> : (
-            <ul className="mt-2 space-y-1.5">{assignments.map((a) => <li key={String(a.id)} className="rounded border p-2 dark:border-white/10">{String(isAr ? a.full_name_ar : a.full_name_en)} → {String(a.route_code)}</li>)}</ul>
+        </>
+      )}
+
+      {subTab === "leaves" && (
+        <>
+          <CrudToolbar isAr={isAr} title={isAr ? "إجازات الموظفين" : "Staff Leave Requests"} totalCount={leaves.length} addLabelAr="تسجيل إجازة" addLabelEn="Record Leave" onAdd={() => { setModalErr(null); setLeaveModal(true); }} onRefresh={load} />
+          {leaves.length === 0 ? (
+            <CrudEmptyState isAr={isAr} titleAr="لا توجد طلبات إجازة" titleEn="No leave requests yet" ctaLabelAr="تسجيل أول إجازة" ctaLabelEn="Record First Leave" onAdd={() => setLeaveModal(true)} />
+          ) : (
+            <div className="space-y-2 text-xs">
+              {leaves.map((l) => (
+                <div key={String(l.id)} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                  <div>
+                    <div className="font-bold">{String(l.leave_type)} · {String(l.start_date)} → {String(l.end_date)}</div>
+                    <div className="text-slate-500">Status: <strong>{String(l.status)}</strong> {l.reason ? `· ${String(l.reason)}` : ""}</div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {String(l.status) === "PENDING" && (
+                      <>
+                        <button type="button" onClick={() => handleLeaveDecision(String(l.id), "APPROVED")} className="rounded bg-emerald-600 px-2.5 py-1 font-bold text-white">{isAr ? "اعتماد" : "Approve"}</button>
+                        <button type="button" onClick={() => handleLeaveDecision(String(l.id), "REJECTED")} className="rounded bg-rose-600 px-2.5 py-1 font-bold text-white">{isAr ? "رفض" : "Reject"}</button>
+                      </>
+                    )}
+                    <button type="button" onClick={() => setDeleting({ url: `/api/v1/hr/leaves/${String(l.id)}`, label: `${String(l.leave_type)} (${String(l.start_date)})` })} className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700">{isAr ? "حذف" : "Delete"}</button>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
-        </div>
-      </div>
-    </div>
-  );
-}
+        </>
+      )}
 
-export function LiveLibraryInventoryPanel({ campusId }: GenericModuleProps) {
-  const { locale, isAr } = useLocale();
-  const [collections, setCollections] = useState<Array<Record<string, unknown>>>([]);
-  const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
-  const [inventory, setInventory] = useState<Array<Record<string, unknown>>>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [invForm, setInvForm] = useState({ sku: "", name_en: "", name_ar: "", quantity_on_hand: 10, unit_price: 5 });
-
-  const load = useCallback(async () => {
-    const [c, it, inv] = await Promise.all([
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/library/collections", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/library/items", { locale }).catch(() => []),
-      clientApiFetch<Array<Record<string, unknown>>>("/api/v1/operations/inventory/items", { locale }).catch(() => []),
-    ]);
-    setCollections(Array.isArray(c) ? c : []);
-    setItems(Array.isArray(it) ? it : []);
-    setInventory(Array.isArray(inv) ? inv : []);
-  }, [locale]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function handleAddInventory(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
-    try {
-      await clientApiFetch("/api/v1/operations/inventory/items", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({
-          campus_id: campusId || undefined,
-          sku: invForm.sku.trim().toUpperCase(),
-          item_category: "TEXTBOOK",
-          name_en: invForm.name_en.trim(),
-          name_ar: invForm.name_ar.trim(),
-          quantity_on_hand: Number(invForm.quantity_on_hand),
-          unit_price: Number(invForm.unit_price),
-        }),
-      });
-      setInvForm({ sku: "", name_en: "", name_ar: "", quantity_on_hand: 10, unit_price: 5 });
-      setNotice(isAr ? "تمت إضافة الصنف إلى المخزون." : "Inventory item added.");
-      await load();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to add inventory item.");
-    }
-  }
-
-  return (
-    <div className="space-y-4 text-xs">
-      <Banner notice={notice} error={error} />
-      <form onSubmit={handleAddInventory} className="grid gap-2 rounded-xl border bg-white p-4 sm:grid-cols-6 dark:border-white/10 dark:bg-slate-900">
-        <input required value={invForm.sku} onChange={(e) => setInvForm({ ...invForm, sku: e.target.value })} placeholder="SKU (BK-101)" className="rounded-lg border px-2 py-2 font-mono dark:bg-slate-950" />
-        <input required value={invForm.name_en} onChange={(e) => setInvForm({ ...invForm, name_en: e.target.value })} placeholder="Item Name (EN)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={invForm.name_ar} onChange={(e) => setInvForm({ ...invForm, name_ar: e.target.value })} placeholder="اسم الصنف (عربي)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input type="number" value={invForm.quantity_on_hand} onChange={(e) => setInvForm({ ...invForm, quantity_on_hand: Number(e.target.value) })} placeholder="Qty" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input type="number" step="0.01" value={invForm.unit_price} onChange={(e) => setInvForm({ ...invForm, unit_price: Number(e.target.value) })} placeholder="Price" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة صنف" : "+ Add Item"}</button>
-      </form>
-      <div className="grid gap-4 md:grid-cols-3">
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `مجموعات المكتبة (${collections.length})` : `Library Collections (${collections.length})`}</div>
-          {collections.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد مجموعات." : "No collections yet."}</p> : (
-            <ul className="mt-2 space-y-1">{collections.map((c) => <li key={String(c.id)} className="rounded border p-2 dark:border-white/10">{String(isAr ? c.name_ar : c.name_en)}</li>)}</ul>
+      {subTab === "payroll" && (
+        <>
+          <CrudToolbar isAr={isAr} title={isAr ? "مسيرات الرواتب الشهرية" : "Monthly Payroll Runs"} totalCount={runs.length} addLabelAr="توليد مسير رواتب" addLabelEn="Generate Payroll Run" onAdd={() => { setModalErr(null); setPayrollModal(true); }} onRefresh={load} />
+          {runs.length === 0 ? (
+            <CrudEmptyState isAr={isAr} titleAr="لا توجد مسيرات رواتب بعد" titleEn="No payroll runs generated yet" ctaLabelAr="توليد أول مسير رواتب" ctaLabelEn="Generate First Payroll Run" onAdd={() => setPayrollModal(true)} />
+          ) : (
+            <div className="space-y-2 text-xs">
+              {runs.map((r) => (
+                <div key={String(r.id)} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                  <div>
+                    <div className="font-mono font-bold">{String(r.period_month)} · Net: {Number(r.total_net || 0).toLocaleString()}</div>
+                    <div className="text-slate-500">Gross: {Number(r.total_gross || 0).toLocaleString()} · Deductions: {Number(r.total_deductions || 0).toLocaleString()} · Status: <strong>{String(r.status)}</strong></div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {String(r.status) === "DRAFT" && (
+                      <>
+                        <button type="button" onClick={() => handlePostPayrollGl(String(r.id))} className="rounded bg-indigo-600 px-3 py-1 font-bold text-white">{isAr ? "اعتماد وترحيل GL" : "Post to GL"}</button>
+                        <button type="button" onClick={() => setDeleting({ url: `/api/v1/hr/payroll/runs/${String(r.id)}`, label: String(r.period_month) })} className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700">{isAr ? "حذف المسودة" : "Delete Draft"}</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `عناوين الكتب والوسائط (${items.length})` : `Library Titles (${items.length})`}</div>
-          {items.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد عناوين بعد." : "No library titles cataloged yet."}</p> : (
-            <ul className="mt-2 space-y-1">{items.map((it) => <li key={String(it.id)} className="rounded border p-2 dark:border-white/10">{String(isAr ? it.title_ar : it.title_en)}</li>)}</ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `أصناف المخزون (${inventory.length})` : `Inventory Stock (${inventory.length})`}</div>
-          {inventory.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد أصناف مخزون." : "No inventory items yet."}</p> : (
-            <ul className="mt-2 space-y-1">{inventory.map((inv) => <li key={String(inv.id)} className="rounded border p-2 dark:border-white/10"><strong className="font-mono">{String(inv.sku)}</strong> — {String(isAr ? inv.name_ar : inv.name_en)} (Qty: {String(inv.quantity_on_hand)})</li>)}</ul>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
+        </>
+      )}
 
-export function LiveCampusLifeModulePanel({
-  mode,
-  campusId,
-}: {
-  mode: "health_counseling" | "canteen_wallet" | "campus_life_hub";
-  campusId?: string;
-}) {
-  const { locale, isAr } = useLocale();
-  const [dataA, setDataA] = useState<Array<Record<string, unknown>>>([]);
-  const [dataB, setDataB] = useState<Array<Record<string, unknown>>>([]);
-  const [dataC, setDataC] = useState<Array<Record<string, unknown>>>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [qaForm, setQaForm] = useState({ framework_code: "COGNIA", title_en: "", title_ar: "", compliance_score_pct: 90 });
-
-  const load = useCallback(async () => {
-    setError(null);
-    if (mode === "health_counseling") {
-      const [v, c] = await Promise.all([
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campus-life/clinic/visits", { locale }).catch(() => []),
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campus-life/counseling/cases", { locale }).catch(() => []),
-      ]);
-      setDataA(Array.isArray(v) ? v : []);
-      setDataB(Array.isArray(c) ? c : []);
-    } else if (mode === "canteen_wallet") {
-      const [w, tx] = await Promise.all([
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campus-life/canteen/wallets", { locale }).catch(() => []),
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campus-life/canteen/transactions", { locale }).catch(() => []),
-      ]);
-      setDataA(Array.isArray(w) ? w : []);
-      setDataB(Array.isArray(tx) ? tx : []);
-    } else {
-      const [sub, hos, qa] = await Promise.all([
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campus-life/substitutions", { locale }).catch(() => []),
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campus-life/hostel/allocations", { locale }).catch(() => []),
-        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/campus-life/qa-packs", { locale }).catch(() => []),
-      ]);
-      setDataA(Array.isArray(sub) ? sub : []);
-      setDataB(Array.isArray(hos) ? hos : []);
-      setDataC(Array.isArray(qa) ? qa : []);
-    }
-  }, [mode, locale]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function handleCreateQa(e: React.FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    setError(null);
-    try {
-      await clientApiFetch("/api/v1/campus-life/qa-packs", {
-        method: "POST",
-        locale,
-        body: JSON.stringify({ ...qaForm, campus_id: campusId || undefined }),
-      });
-      setQaForm({ framework_code: "COGNIA", title_en: "", title_ar: "", compliance_score_pct: 90 });
-      setNotice(isAr ? "تم إنشاء ملف الجودة والاعتماد." : "QA accreditation pack created.");
-      await load();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create QA pack.");
-    }
-  }
-
-  if (mode === "health_counseling") {
-    return (
-      <div className="space-y-4 text-xs">
-        <Banner notice={notice} error={error} />
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-            <div className="font-bold">{isAr ? `زيارات العيادة المدرسية (${dataA.length})` : `Clinic Visits (${dataA.length})`}</div>
-            {dataA.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد زيارات مسجلة." : "No clinic visits recorded yet."}</p> : (
-              <ul className="mt-2 space-y-1.5">{dataA.map((v) => <li key={String(v.id)} className="rounded border p-2 dark:border-white/10"><strong>{String(isAr ? v.full_name_ar : v.full_name_en)}</strong> — {String(v.complaint)}</li>)}</ul>
-            )}
-          </div>
-          <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-            <div className="font-bold">{isAr ? `حالات الإرشاد والحماية السرية (${dataB.length})` : `Confidential Counseling Cases (${dataB.length})`}</div>
-            {dataB.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد حالات إرشاد مسجلة." : "No counseling cases recorded."}</p> : (
-              <ul className="mt-2 space-y-1.5">{dataB.map((c) => <li key={String(c.id)} className="rounded border p-2 dark:border-white/10">{String(c.case_type)} · {String(c.confidentiality_level)} ({String(c.status)})</li>)}</ul>
-            )}
-          </div>
+      {/* Employee Create / Edit-Amend Modal */}
+      <CrudModal
+        open={staffModal}
+        isAr={isAr}
+        title={editingStaff ? (isAr ? `تعديل ملف وعقد الموظف (${String(editingStaff.employee_code || "")})` : `Edit & Amend Employee (${String(editingStaff.employee_code || "")})`) : isAr ? "إضافة موظف جديد" : "Add New Employee"}
+        onClose={() => setStaffModal(false)}
+        onSubmit={handleSaveStaff}
+        submitLabelAr={editingStaff ? "حفظ التعديلات" : "إضافة الموظف"}
+        submitLabelEn={editingStaff ? "Save Amendments" : "Add Employee"}
+        busy={busy}
+        error={modalErr}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "البريد الإلكتروني" : "Email"}</span>
+            <input required type="email" dir="ltr" disabled={Boolean(editingStaff)} value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder="teacher@school.edu" className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "رقم الهاتف" : "Phone"}</span>
+            <input dir="ltr" value={staffForm.phone} onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })} placeholder="+967..." className="w-full rounded-lg border px-3 py-2 font-mono" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالإنجليزية" : "Full Name (EN)"}</span>
+            <input required value={staffForm.full_name_en} onChange={(e) => setStaffForm({ ...staffForm, full_name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالعربية" : "Full Name (AR)"}</span>
+            <input required dir="rtl" value={staffForm.full_name_ar} onChange={(e) => setStaffForm({ ...staffForm, full_name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "المسمى الوظيفي (EN)" : "Designation (EN)"}</span>
+            <input required value={staffForm.designation_en} onChange={(e) => setStaffForm({ ...staffForm, designation_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "المسمى الوظيفي (AR)" : "Designation (AR)"}</span>
+            <input required dir="rtl" value={staffForm.designation_ar} onChange={(e) => setStaffForm({ ...staffForm, designation_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "نوع العقد" : "Contract Type"}</span>
+            <select value={staffForm.contract_type} onChange={(e) => setStaffForm({ ...staffForm, contract_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+              <option value="FULL_TIME">FULL_TIME</option>
+              <option value="PART_TIME">PART_TIME</option>
+              <option value="ADJUNCT">ADJUNCT</option>
+              <option value="CIVIL_SERVICE">CIVIL_SERVICE</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الدرجة الوظيفية (للخدمة المدنية)" : "Civil Service Grade"}</span>
+            <input value={staffForm.civil_service_grade} onChange={(e) => setStaffForm({ ...staffForm, civil_service_grade: e.target.value })} placeholder="G-IV (optional)" className="w-full rounded-lg border px-3 py-2 font-mono" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الراتب الأساسي" : "Basic Salary"}</span>
+            <input required type="number" min={0} step="0.01" value={staffForm.basic_salary} onChange={(e) => setStaffForm({ ...staffForm, basic_salary: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "النصاب الأسبوعي للحصص" : "Max Weekly Periods"}</span>
+            <input type="number" min={1} max={60} value={staffForm.max_weekly_periods} onChange={(e) => setStaffForm({ ...staffForm, max_weekly_periods: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="font-semibold text-slate-600">{isAr ? "رقم الحساب البنكي (IBAN)" : "Bank IBAN"}</span>
+            <input dir="ltr" value={staffForm.bank_iban} onChange={(e) => setStaffForm({ ...staffForm, bank_iban: e.target.value })} placeholder="YE00..." className="w-full rounded-lg border px-3 py-2 font-mono" />
+          </label>
         </div>
-      </div>
-    );
-  }
+        {editingStaff && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={staffForm.is_active} onChange={(e) => setStaffForm({ ...staffForm, is_active: e.target.checked })} />
+            <span>{isAr ? "الموظف على رأس العمل (نشط)" : "Employee Active"}</span>
+          </label>
+        )}
+      </CrudModal>
 
-  if (mode === "canteen_wallet") {
-    return (
-      <div className="space-y-4 text-xs">
-        <Banner notice={notice} error={error} />
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-            <div className="font-bold">{isAr ? `محافظ الطلاب الرقمية (${dataA.length})` : `Student Digital Wallets (${dataA.length})`}</div>
-            {dataA.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد محافظ مفعّلة بعد." : "No student wallets created yet."}</p> : (
-              <ul className="mt-2 space-y-1.5">{dataA.map((w) => <li key={String(w.id)} className="flex justify-between rounded border p-2 dark:border-white/10"><span>{String(isAr ? w.full_name_ar : w.full_name_en)}</span><strong className="font-mono">{String(w.balance_amount)} {String(w.currency_code)}</strong></li>)}</ul>
-            )}
-          </div>
-          <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-            <div className="font-bold">{isAr ? `عمليات المقصف (${dataB.length})` : `Canteen POS Transactions (${dataB.length})`}</div>
-            {dataB.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد عمليات بيع مسجلة." : "No POS transactions logged yet."}</p> : (
-              <ul className="mt-2 space-y-1.5">{dataB.map((tx) => <li key={String(tx.id)} className="flex justify-between rounded border p-2 dark:border-white/10"><span>{String(tx.tx_type)}</span><strong className="font-mono">{String(tx.amount)}</strong></li>)}</ul>
-            )}
-          </div>
+      <CrudModal open={leaveModal} isAr={isAr} title={isAr ? "تسجيل طلب إجازة" : "Record Staff Leave"} onClose={() => setLeaveModal(false)} onSubmit={handleSaveLeave} busy={busy} error={modalErr}>
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <select required value={leaveForm.staff_id} onChange={(e) => setLeaveForm({ ...leaveForm, staff_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+            <option value="">{isAr ? "اختر الموظف..." : "Select Employee..."}</option>
+            {staff.map((st) => <option key={String(st.id)} value={String(st.id)}>{String(st.employee_code)} — {String(isAr ? st.full_name_ar : st.full_name_en)}</option>)}
+          </select>
+          <select value={leaveForm.leave_type} onChange={(e) => setLeaveForm({ ...leaveForm, leave_type: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
+            <option value="ANNUAL">ANNUAL</option>
+            <option value="SICK">SICK</option>
+            <option value="EMERGENCY">EMERGENCY</option>
+            <option value="MATERNITY">MATERNITY</option>
+            <option value="UNPAID">UNPAID</option>
+          </select>
+          <input required type="date" value={leaveForm.start_date} onChange={(e) => setLeaveForm({ ...leaveForm, start_date: e.target.value })} className="rounded-lg border px-3 py-2" />
+          <input required type="date" value={leaveForm.end_date} onChange={(e) => setLeaveForm({ ...leaveForm, end_date: e.target.value })} className="rounded-lg border px-3 py-2" />
+          <input value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} placeholder={isAr ? "السبب (اختياري)" : "Reason (optional)"} className="rounded-lg border px-3 py-2 sm:col-span-2" />
         </div>
-      </div>
-    );
-  }
+      </CrudModal>
 
-  return (
-    <div className="space-y-4 text-xs">
-      <Banner notice={notice} error={error} />
-      <form onSubmit={handleCreateQa} className="grid gap-2 rounded-xl border bg-white p-4 sm:grid-cols-5 dark:border-white/10 dark:bg-slate-900">
-        <input required value={qaForm.framework_code} onChange={(e) => setQaForm({ ...qaForm, framework_code: e.target.value })} placeholder="Framework (COGNIA)" className="rounded-lg border px-2 py-2 font-mono dark:bg-slate-950" />
-        <input required value={qaForm.title_en} onChange={(e) => setQaForm({ ...qaForm, title_en: e.target.value })} placeholder="QA Pack Title (EN)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input required dir="rtl" value={qaForm.title_ar} onChange={(e) => setQaForm({ ...qaForm, title_ar: e.target.value })} placeholder="عنوان ملف الجودة (عربي)" className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <input type="number" min={0} max={100} value={qaForm.compliance_score_pct} onChange={(e) => setQaForm({ ...qaForm, compliance_score_pct: Number(e.target.value) })} className="rounded-lg border px-2 py-2 dark:bg-slate-950" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">{isAr ? "+ إضافة ملف جودة" : "+ Add QA Pack"}</button>
-      </form>
-      <div className="grid gap-4 md:grid-cols-3">
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `الاحتياط وتبديل المعلمين (${dataA.length})` : `Teacher Substitutions (${dataA.length})`}</div>
-          {dataA.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد بدائل مسجلة." : "No substitutions assigned yet."}</p> : (
-            <ul className="mt-2 space-y-1">{dataA.map((s) => <li key={String(s.id)} className="rounded border p-2 dark:border-white/10">{String(s.sub_date)} · P{String(s.period_no)} ({String(s.status)})</li>)}</ul>
-          )}
+      <CrudModal open={payrollModal} isAr={isAr} title={isAr ? "توليد مسير رواتب شهري" : "Generate Monthly Payroll Run"} onClose={() => setPayrollModal(false)} onSubmit={handleGeneratePayroll} busy={busy} error={modalErr}>
+        <div className="space-y-2 text-xs">
+          <label className="block font-semibold text-slate-600">{isAr ? "شهر المسير (YYYY-MM-01)" : "Payroll Month (YYYY-MM-01)"}</label>
+          <input required type="date" value={payrollMonth} onChange={(e) => setPayrollMonth(e.target.value)} className="w-full rounded-lg border px-3 py-2 font-mono" />
         </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `السكن الطلابي (${dataB.length})` : `Hostel Allocations (${dataB.length})`}</div>
-          {dataB.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد غرف مسكنة." : "No hostel beds allocated yet."}</p> : (
-            <ul className="mt-2 space-y-1">{dataB.map((h) => <li key={String(h.id)} className="rounded border p-2 dark:border-white/10">{String(h.building_name)} · {String(h.room_no)}/{String(h.bed_no)}</li>)}</ul>
-          )}
-        </div>
-        <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-          <div className="font-bold">{isAr ? `ملفات الجودة والاعتماد (${dataC.length})` : `QA Accreditation Packs (${dataC.length})`}</div>
-          {dataC.length === 0 ? <p className="mt-2 text-slate-400">{isAr ? "لا توجد ملفات جودة." : "No QA evidence packs yet."}</p> : (
-            <ul className="mt-2 space-y-1">{dataC.map((q) => <li key={String(q.id)} className="rounded border p-2 dark:border-white/10"><strong>{String(q.framework_code)}</strong> — {String(isAr ? q.title_ar : q.title_en)} ({String(q.compliance_score_pct)}%)</li>)}</ul>
-          )}
-        </div>
-      </div>
+      </CrudModal>
+
+      <ConfirmDeleteModal open={Boolean(deleting)} isAr={isAr} actionType={deleting?.actionType || "delete"} itemLabel={deleting?.label || ""} busy={busy} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </div>
   );
 }

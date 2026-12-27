@@ -5,6 +5,12 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import {
+  ConfirmDeleteModal,
+  CrudEmptyState,
+  CrudModal,
+  CrudToolbar,
+} from "@/components/shared/CrudPrimitives";
+import {
   NEXT_PLATFORM_BASE_DOMAIN,
   NEXT_PLATFORM_CNAME_TARGET,
   changeTenantPlanApi,
@@ -130,6 +136,21 @@ export default function TenantBillingInfraHub({
   const [dnsRecords, setDnsRecords] = useState<Record<string, unknown> | null>(null);
 
   const [gateways, setGateways] = useState<NextPaymentGateway[]>([]);
+  const [gwModalOpen, setGwModalOpen] = useState(false);
+  const [editingGw, setEditingGw] = useState<NextPaymentGateway | null>(null);
+  const [gwForm, setGwForm] = useState({
+    provider: "",
+    adapter_type: "BANK_TRANSFER",
+    display_name_en: "",
+    display_name_ar: "",
+    is_enabled: true,
+    is_sandbox: true,
+    gl_clearing_account_code: "1103",
+    supported_currencies: "YER,SAR,USD",
+  });
+  const [gwBusy, setGwBusy] = useState(false);
+  const [gwErr, setGwErr] = useState<string | null>(null);
+  const [deletingGw, setDeletingGw] = useState<NextPaymentGateway | null>(null);
 
   const [dbMode, setDbMode] = useState<"MANAGED_CLUSTER" | "EXTERNAL_POSTGRES">("MANAGED_CLUSTER");
   const [extHost, setExtHost] = useState("");
@@ -448,42 +469,178 @@ export default function TenantBillingInfraHub({
           )}
 
           {tab === "gateways" && (
-            <div className="space-y-3">
+            <div className="space-y-4">
+              <CrudToolbar
+                isAr={isAr}
+                title={isAr ? "بوابات الدفع الخاصة بالمدرسة" : "School Payment Gateways"}
+                totalCount={gateways.length}
+                addLabelAr="إضافة بوابة دفع"
+                addLabelEn="Add Gateway"
+                onAdd={() => {
+                  setEditingGw(null);
+                  setGwErr(null);
+                  setGwForm({
+                    provider: "",
+                    adapter_type: "BANK_TRANSFER_SLIP",
+                    display_name_en: "",
+                    display_name_ar: "",
+                    is_enabled: true,
+                    is_sandbox: true,
+                    gl_clearing_account_code: "1103",
+                    supported_currencies: "YER,SAR,USD",
+                  });
+                  setGwModalOpen(true);
+                }}
+                onRefresh={loadAll}
+              />
               {gateways.length === 0 ? (
-                <div className="rounded-xl border border-dashed bg-white p-6 text-center text-xs text-slate-500">
-                  {isAr ? "لا توجد بوابات دفع مهيأة لهذه المدرسة بعد." : "No school payment gateways configured yet."}
-                </div>
+                <CrudEmptyState
+                  isAr={isAr}
+                  titleAr="لا توجد بوابات دفع مهيأة للمدرسة"
+                  titleEn="No school payment gateways configured"
+                  ctaLabelAr="إضافة أول بوابة دفع"
+                  ctaLabelEn="Add First Gateway"
+                  onAdd={() => {
+                    setEditingGw(null);
+                    setGwModalOpen(true);
+                  }}
+                />
               ) : (
                 <div className="grid gap-3 md:grid-cols-2">
                   {gateways.map((gw) => (
-                    <div key={gw.id || gw.provider} className="flex items-center justify-between rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70">
+                    <div key={gw.id || gw.provider} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70">
                       <div>
                         <div className="text-sm font-bold">{isAr ? gw.display_name_ar : gw.display_name_en}</div>
                         <div className="font-mono text-xs text-slate-500">
-                          {gw.provider} · GL {gw.gl_clearing_account_code || "1102"}
+                          {gw.provider} · {gw.adapter_type} · GL {gw.gl_clearing_account_code || "1103"}
                         </div>
                       </div>
-                      <NextActionButton
-                        variant={gw.is_enabled ? "secondary" : "primary"}
-                        onAction={async (ikey) => {
-                          setNotice(null);
-                          setErrorMsg(null);
-                          const next = !gw.is_enabled;
-                          try {
-                            await upsertTenantPaymentGatewayApi({ ...gw, is_enabled: next }, ikey, locale);
-                            setNotice(`${gw.provider} ${next ? "enabled" : "disabled"}.`);
-                            await loadAll();
-                          } catch (err: unknown) {
-                            setErrorMsg(err instanceof Error ? err.message : "Failed to update payment gateway.");
-                          }
-                        }}
-                      >
-                        {gw.is_enabled ? (isAr ? "إيقاف" : "Disable") : isAr ? "تفعيل" : "Enable"}
-                      </NextActionButton>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingGw(gw);
+                            setGwErr(null);
+                            setGwForm({
+                              provider: gw.provider,
+                              adapter_type: gw.adapter_type,
+                              display_name_en: gw.display_name_en,
+                              display_name_ar: gw.display_name_ar,
+                              is_enabled: Boolean(gw.is_enabled),
+                              is_sandbox: Boolean(gw.is_sandbox),
+                              gl_clearing_account_code: gw.gl_clearing_account_code || "1103",
+                              supported_currencies: (gw.supported_currencies || ["YER", "USD"]).join(","),
+                            });
+                            setGwModalOpen(true);
+                          }}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          {isAr ? "تعديل" : "Edit"}
+                        </button>
+                        <NextActionButton
+                          variant={gw.is_enabled ? "secondary" : "primary"}
+                          onAction={async (ikey) => {
+                            setNotice(null);
+                            setErrorMsg(null);
+                            const next = !gw.is_enabled;
+                            try {
+                              await upsertTenantPaymentGatewayApi({ ...gw, is_enabled: next }, ikey, locale);
+                              setNotice(`${gw.provider} ${next ? "enabled" : "disabled"}.`);
+                              await loadAll();
+                            } catch (err: unknown) {
+                              setErrorMsg(err instanceof Error ? err.message : "Failed to update payment gateway.");
+                            }
+                          }}
+                        >
+                          {gw.is_enabled ? (isAr ? "إيقاف" : "Disable") : isAr ? "تفعيل" : "Enable"}
+                        </NextActionButton>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingGw(gw)}
+                          className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                        >
+                          {isAr ? "حذف" : "Delete"}
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
+
+              <CrudModal
+                open={gwModalOpen}
+                isAr={isAr}
+                title={editingGw ? (isAr ? `تعديل بوابة (${editingGw.provider})` : `Edit Gateway (${editingGw.provider})`) : isAr ? "إضافة بوابة دفع للمدرسة" : "Add School Payment Gateway"}
+                onClose={() => setGwModalOpen(false)}
+                onSubmit={async () => {
+                  setGwBusy(true);
+                  setGwErr(null);
+                  try {
+                    await upsertTenantPaymentGatewayApi(
+                      {
+                        provider: gwForm.provider.trim().toUpperCase(),
+                        adapter_type: gwForm.adapter_type,
+                        display_name_en: gwForm.display_name_en.trim(),
+                        display_name_ar: gwForm.display_name_ar.trim() || gwForm.display_name_en.trim(),
+                        is_enabled: gwForm.is_enabled,
+                        is_sandbox: gwForm.is_sandbox,
+                        gl_clearing_account_code: gwForm.gl_clearing_account_code.trim() || "1103",
+                        supported_currencies: gwForm.supported_currencies.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean),
+                      },
+                      crypto.randomUUID(),
+                      locale,
+                    );
+                    setGwModalOpen(false);
+                    setNotice(isAr ? "تم حفظ بوابة الدفع بنجاح." : "Payment gateway saved.");
+                    await loadAll();
+                  } catch (err: unknown) {
+                    setGwErr(err instanceof Error ? err.message : "Failed to save payment gateway.");
+                  } finally {
+                    setGwBusy(false);
+                  }
+                }}
+                busy={gwBusy}
+                error={gwErr}
+              >
+                <div className="grid gap-3 text-xs sm:grid-cols-2">
+                  <input required disabled={Boolean(editingGw)} value={gwForm.provider} onChange={(e) => setGwForm({ ...gwForm, provider: e.target.value.toUpperCase() })} placeholder="KURIMI / STRIPE" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+                  <select value={gwForm.adapter_type} onChange={(e) => setGwForm({ ...gwForm, adapter_type: e.target.value })} className="rounded-lg border px-3 py-2">
+                    <option value="BANK_TRANSFER">BANK_TRANSFER</option>
+                    <option value="STRIPE">STRIPE</option>
+                    <option value="REGIONAL_CARD">REGIONAL_CARD</option>
+                    <option value="MOBILE_WALLET">MOBILE_WALLET</option>
+                    <option value="CASH">CASH</option>
+                    <option value="CHEQUE">CHEQUE</option>
+                  </select>
+                  <input required value={gwForm.display_name_en} onChange={(e) => setGwForm({ ...gwForm, display_name_en: e.target.value })} placeholder="Display Name (EN)" className="rounded-lg border px-3 py-2" />
+                  <input required dir="rtl" value={gwForm.display_name_ar} onChange={(e) => setGwForm({ ...gwForm, display_name_ar: e.target.value })} placeholder="الاسم المعروض (عربي)" className="rounded-lg border px-3 py-2" />
+                  <input value={gwForm.gl_clearing_account_code} onChange={(e) => setGwForm({ ...gwForm, gl_clearing_account_code: e.target.value })} placeholder="GL Account (1103)" className="rounded-lg border px-3 py-2 font-mono" />
+                  <input value={gwForm.supported_currencies} onChange={(e) => setGwForm({ ...gwForm, supported_currencies: e.target.value })} placeholder="YER,SAR,USD" className="rounded-lg border px-3 py-2 font-mono" />
+                </div>
+              </CrudModal>
+
+              <ConfirmDeleteModal
+                open={Boolean(deletingGw)}
+                isAr={isAr}
+                itemLabel={deletingGw?.provider || ""}
+                busy={gwBusy}
+                onCancel={() => setDeletingGw(null)}
+                onConfirm={async () => {
+                  if (!deletingGw) return;
+                  setGwBusy(true);
+                  try {
+                    await clientApiFetch(`/api/v1/finance/payment-gateways/${encodeURIComponent(deletingGw.provider)}`, { method: "DELETE", locale });
+                    setDeletingGw(null);
+                    setNotice(isAr ? "تم حذف بوابة الدفع." : "Payment gateway deleted.");
+                    await loadAll();
+                  } catch (err: unknown) {
+                    setErrorMsg(err instanceof Error ? err.message : "Failed to delete gateway.");
+                    setDeletingGw(null);
+                  } finally {
+                    setGwBusy(false);
+                  }
+                }}
+              />
             </div>
           )}
 

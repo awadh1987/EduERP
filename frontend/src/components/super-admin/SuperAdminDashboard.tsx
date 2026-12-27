@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
@@ -10,6 +10,12 @@ import {
   useNextThemeEngine,
 } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMotionStudio";
+import {
+  ConfirmDeleteModal,
+  CrudEmptyState,
+  CrudModal,
+  CrudToolbar,
+} from "@/components/shared/CrudPrimitives";
 import SuperAdminCommercialConsole from "./SuperAdminCommercialConsole";
 import {
   rollbackManagedDbApi,
@@ -30,6 +36,19 @@ export interface SchoolTenantSummary {
   status: "PROVISIONING" | "ACTIVE" | "SUSPENDED" | "ARCHIVED";
   hide_platform_branding: boolean;
   storage_quota_mb: number;
+  currency_code?: string;
+  created_at: string;
+}
+
+interface PlatformUserRow {
+  id: string;
+  email: string;
+  phone: string | null;
+  full_name_en: string;
+  full_name_ar: string;
+  platform_role: string;
+  is_active: boolean;
+  last_login_at: string | null;
   created_at: string;
 }
 
@@ -65,6 +84,8 @@ export default function SuperAdminDashboard({
   const { locale, dir, isAr } = useLocale();
   const { runWithOverlay } = useNextThemeEngine();
   const [schools, setSchools] = useState<SchoolTenantSummary[]>(initialSchools);
+  const [tenantSearch, setTenantSearch] = useState("");
+  const [tenantStatusFilter, setTenantStatusFilter] = useState("");
   const [showProvisionModal, setShowProvisionModal] = useState(false);
   const [useExternalDb, setUseExternalDb] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -72,11 +93,51 @@ export default function SuperAdminDashboard({
   const [opsBanner, setOpsBanner] = useState<string | null>(null);
   const [opsError, setOpsError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<
-    "fleet" | "billing_plans" | "branding_cms" | "health_backups" | "audit_logs"
+    "fleet" | "platform_users" | "billing_plans" | "branding_cms" | "health_backups" | "audit_logs"
   >("fleet");
 
+  // Edit / Archive Tenant Modals
+  const [editingTenant, setEditingTenant] = useState<SchoolTenantSummary | null>(null);
+  const [editTenantForm, setEditTenantForm] = useState({
+    name_en: "",
+    name_ar: "",
+    custom_domain: "",
+    institution_type: "K12",
+    institution_sector: "PRIVATE",
+    currency_code: "USD",
+    storage_quota_mb: 5120,
+    hide_platform_branding: false,
+  });
+  const [editTenantBusy, setEditTenantBusy] = useState(false);
+  const [editTenantError, setEditTenantError] = useState<string | null>(null);
+  const [archivingTenant, setArchivingTenant] = useState<SchoolTenantSummary | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+
+  // Platform Users CRUD state
+  const [platformUsers, setPlatformUsers] = useState<PlatformUserRow[]>([]);
+  const [userSearch, setUserSearch] = useState("");
+  const [userStatusFilter, setUserStatusFilter] = useState("");
+  const [showUserModal, setShowUserModal] = useState(false);
+  const [editingUser, setEditingUser] = useState<PlatformUserRow | null>(null);
+  const [userForm, setUserForm] = useState({
+    email: "",
+    full_name_en: "",
+    full_name_ar: "",
+    phone: "",
+    platform_role: "PLATFORM_SUPER_ADMIN",
+    password: "",
+    is_active: true,
+  });
+  const [userBusy, setUserBusy] = useState(false);
+  const [userError, setUserError] = useState<string | null>(null);
+  const [deactivatingUser, setDeactivatingUser] = useState<PlatformUserRow | null>(null);
+  const [deactivateUserBusy, setDeactivateUserBusy] = useState(false);
+
   const [health, setHealth] = useState<SystemHealthData | null>(null);
-  const [backups, setBackups] = useState<Record<string, Array<{ bundle_name: string; size_mb: number; created_at_utc?: string }>> | null>(null);
+  const [backups, setBackups] = useState<
+    Record<string, Array<{ bundle_name: string; size_mb: number; created_at_utc?: string }>> | null
+  >(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [loadingSubTab, setLoadingSubTab] = useState(false);
 
@@ -108,8 +169,23 @@ export default function SuperAdminDashboard({
     }
   }, [locale]);
 
+  const loadPlatformUsers = useCallback(async () => {
+    setLoadingSubTab(true);
+    setOpsError(null);
+    try {
+      const rows = await clientApiFetch<PlatformUserRow[]>("/api/v1/super-admin/users", { locale });
+      setPlatformUsers(Array.isArray(rows) ? rows : []);
+    } catch (err: unknown) {
+      setOpsError(err instanceof Error ? err.message : "Failed to load platform users.");
+    } finally {
+      setLoadingSubTab(false);
+    }
+  }, [locale]);
+
   useEffect(() => {
-    if (activeSection === "health_backups") {
+    if (activeSection === "platform_users") {
+      loadPlatformUsers();
+    } else if (activeSection === "health_backups") {
       setLoadingSubTab(true);
       setOpsError(null);
       Promise.all([
@@ -133,7 +209,202 @@ export default function SuperAdminDashboard({
         .catch((err: unknown) => setOpsError(err instanceof Error ? err.message : "Failed to load audit logs."))
         .finally(() => setLoadingSubTab(false));
     }
-  }, [activeSection, locale]);
+  }, [activeSection, locale, loadPlatformUsers]);
+
+  const filteredSchools = useMemo(() => {
+    const q = tenantSearch.trim().toLowerCase();
+    return schools.filter((s) => {
+      if (tenantStatusFilter && s.status !== tenantStatusFilter) return false;
+      if (!q) return true;
+      return (
+        s.slug.toLowerCase().includes(q) ||
+        s.name_en.toLowerCase().includes(q) ||
+        s.name_ar.toLowerCase().includes(q) ||
+        (s.custom_domain || "").toLowerCase().includes(q) ||
+        s.db_name.toLowerCase().includes(q)
+      );
+    });
+  }, [schools, tenantSearch, tenantStatusFilter]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return platformUsers.filter((u) => {
+      if (userStatusFilter === "ACTIVE" && !u.is_active) return false;
+      if (userStatusFilter === "INACTIVE" && u.is_active) return false;
+      if (!q) return true;
+      return (
+        u.email.toLowerCase().includes(q) ||
+        u.full_name_en.toLowerCase().includes(q) ||
+        u.full_name_ar.toLowerCase().includes(q) ||
+        u.platform_role.toLowerCase().includes(q)
+      );
+    });
+  }, [platformUsers, userSearch, userStatusFilter]);
+
+  function openEditTenant(school: SchoolTenantSummary) {
+    setEditTenantError(null);
+    setEditingTenant(school);
+    setEditTenantForm({
+      name_en: school.name_en,
+      name_ar: school.name_ar,
+      custom_domain: school.custom_domain || "",
+      institution_type: school.institution_type,
+      institution_sector: school.institution_sector,
+      currency_code: school.currency_code || "USD",
+      storage_quota_mb: school.storage_quota_mb || 5120,
+      hide_platform_branding: Boolean(school.hide_platform_branding),
+    });
+  }
+
+  async function handleSaveTenantEdit() {
+    if (!editingTenant) return;
+    setEditTenantBusy(true);
+    setEditTenantError(null);
+    try {
+      await clientApiFetch(`/api/v1/super-admin/tenants/${encodeURIComponent(editingTenant.slug)}`, {
+        method: "PATCH",
+        locale,
+        body: JSON.stringify({
+          name_en: editTenantForm.name_en.trim(),
+          name_ar: editTenantForm.name_ar.trim(),
+          custom_domain: editTenantForm.custom_domain.trim(),
+          institution_type: editTenantForm.institution_type,
+          institution_sector: editTenantForm.institution_sector,
+          currency_code: editTenantForm.currency_code.trim().toUpperCase(),
+          storage_quota_mb: Number(editTenantForm.storage_quota_mb) || 5120,
+          hide_platform_branding: editTenantForm.hide_platform_branding,
+        }),
+      });
+      await refreshTenants();
+      setEditingTenant(null);
+      setOpsBanner(
+        isAr
+          ? `تم تحديث بيانات المدرسة (${editingTenant.slug}) وحفظها في قاعدة البيانات.`
+          : `Updated tenant "${editingTenant.slug}" successfully.`,
+      );
+    } catch (err: unknown) {
+      setEditTenantError(err instanceof Error ? err.message : "Failed to update tenant.");
+    } finally {
+      setEditTenantBusy(false);
+    }
+  }
+
+  async function handleConfirmArchiveTenant() {
+    if (!archivingTenant) return;
+    setArchiveBusy(true);
+    setArchiveError(null);
+    try {
+      await clientApiFetch(`/api/v1/super-admin/tenants/${encodeURIComponent(archivingTenant.slug)}`, {
+        method: "DELETE",
+        locale,
+      });
+      await refreshTenants();
+      setOpsBanner(
+        isAr
+          ? `تمت أرشفة المؤسسة (${archivingTenant.slug}) بنجاح.`
+          : `Tenant "${archivingTenant.slug}" has been archived.`,
+      );
+      setArchivingTenant(null);
+    } catch (err: unknown) {
+      setArchiveError(err instanceof Error ? err.message : "Failed to archive tenant.");
+    } finally {
+      setArchiveBusy(false);
+    }
+  }
+
+  function openCreateUserModal() {
+    setEditingUser(null);
+    setUserError(null);
+    setUserForm({
+      email: "",
+      full_name_en: "",
+      full_name_ar: "",
+      phone: "",
+      platform_role: "PLATFORM_SUPER_ADMIN",
+      password: "",
+      is_active: true,
+    });
+    setShowUserModal(true);
+  }
+
+  function openEditUserModal(u: PlatformUserRow) {
+    setEditingUser(u);
+    setUserError(null);
+    setUserForm({
+      email: u.email,
+      full_name_en: u.full_name_en,
+      full_name_ar: u.full_name_ar,
+      phone: u.phone || "",
+      platform_role: u.platform_role,
+      password: "",
+      is_active: u.is_active,
+    });
+    setShowUserModal(true);
+  }
+
+  async function handleSaveUser() {
+    setUserBusy(true);
+    setUserError(null);
+    try {
+      if (editingUser) {
+        const body: Record<string, unknown> = {
+          full_name_en: userForm.full_name_en.trim(),
+          full_name_ar: userForm.full_name_ar.trim() || userForm.full_name_en.trim(),
+          phone: userForm.phone.trim(),
+          platform_role: userForm.platform_role,
+          is_active: userForm.is_active,
+        };
+        if (userForm.password.trim()) {
+          body.new_password = userForm.password;
+        }
+        await clientApiFetch(`/api/v1/super-admin/users/${encodeURIComponent(editingUser.id)}`, {
+          method: "PATCH",
+          locale,
+          body: JSON.stringify(body),
+        });
+        setOpsBanner(isAr ? "تم تحديث حساب مشرف المنصة." : "Platform admin account updated.");
+      } else {
+        await clientApiFetch("/api/v1/super-admin/users", {
+          method: "POST",
+          locale,
+          body: JSON.stringify({
+            email: userForm.email.trim().toLowerCase(),
+            full_name_en: userForm.full_name_en.trim(),
+            full_name_ar: userForm.full_name_ar.trim() || userForm.full_name_en.trim(),
+            phone: userForm.phone.trim() || null,
+            platform_role: userForm.platform_role,
+            password: userForm.password,
+          }),
+        });
+        setOpsBanner(isAr ? "تم إنشاء مشرف المنصة وحفظه." : "Platform admin user created.");
+      }
+      setShowUserModal(false);
+      await loadPlatformUsers();
+    } catch (err: unknown) {
+      setUserError(err instanceof Error ? err.message : "Failed to save platform user.");
+    } finally {
+      setUserBusy(false);
+    }
+  }
+
+  async function handleConfirmDeactivateUser() {
+    if (!deactivatingUser) return;
+    setDeactivateUserBusy(true);
+    try {
+      await clientApiFetch(`/api/v1/super-admin/users/${encodeURIComponent(deactivatingUser.id)}`, {
+        method: "DELETE",
+        locale,
+      });
+      setDeactivatingUser(null);
+      setOpsBanner(isAr ? "تم تعطيل حساب مشرف المنصة." : "Platform user deactivated.");
+      await loadPlatformUsers();
+    } catch (err: unknown) {
+      setOpsError(err instanceof Error ? err.message : "Failed to deactivate user.");
+      setDeactivatingUser(null);
+    } finally {
+      setDeactivateUserBusy(false);
+    }
+  }
 
   async function handleVerifyDomain(school: SchoolTenantSummary) {
     setOpsBanner(null);
@@ -278,8 +549,8 @@ export default function SuperAdminDashboard({
       <NextPersistentTopbar
         titleAr="سحابة التعليم المدرسي — لوحة Super Admin"
         titleEn="School Education Cloud — Super Admin"
-        subtitleAr="إدارة قواعد بيانات المدارس المعزولة، الفوترة، الهوية، الصحة، وسجل التدقيق"
-        subtitleEn="Isolated PostgreSQL DBs, SaaS Billing, Platform CMS, System Health & Audit Logs"
+        subtitleAr="إدارة قواعد بيانات المدارس المعزولة، مشرفي المنصة، الفوترة، الهوية، الصحة، وسجل التدقيق"
+        subtitleEn="Isolated PostgreSQL DBs, Platform Admins, SaaS Billing, CMS, System Health & Audit Logs"
         hideTenantSelectors
         rightSlot={
           <button
@@ -298,6 +569,7 @@ export default function SuperAdminDashboard({
           {(
             [
               ["fleet", "Tenants & Fleet", "المدارس والأسطول"],
+              ["platform_users", "Platform Admins", "مشرفو المنصة"],
               ["billing_plans", "Billing, Plans & Gateways", "الفوترة والباقات وبوابات الدفع"],
               ["branding_cms", "Platform Branding & CMS", "هوية المنصة والموقع"],
               ["health_backups", "System Health & Backups", "صحة النظام والنسخ الاحتياطي"],
@@ -339,6 +611,111 @@ export default function SuperAdminDashboard({
           </div>
         )}
 
+        {activeSection === "platform_users" && (
+          <div className="space-y-4">
+            <CrudToolbar
+              isAr={isAr}
+              title={isAr ? "مشرفو المنصة (Control Plane Users)" : "Platform Super Admins"}
+              subtitle={
+                isAr
+                  ? "إضافة وتعديل أدوار وصلاحيات مشرفي السحابة مع سياسة كلمات المرور القوية."
+                  : "Create, amend roles/passwords, and deactivate platform-level administrators."
+              }
+              totalCount={filteredUsers.length}
+              search={userSearch}
+              onSearchChange={setUserSearch}
+              filterValue={userStatusFilter}
+              onFilterChange={setUserStatusFilter}
+              filterOptions={[
+                { value: "", labelAr: "جميع الحالات", labelEn: "All Statuses" },
+                { value: "ACTIVE", labelAr: "نشط", labelEn: "Active" },
+                { value: "INACTIVE", labelAr: "معطّل", labelEn: "Inactive" },
+              ]}
+              addLabelAr="إضافة مشرف منصة"
+              addLabelEn="Add Platform Admin"
+              onAdd={openCreateUserModal}
+              onRefresh={loadPlatformUsers}
+              refreshing={loadingSubTab}
+            />
+
+            {loadingSubTab ? (
+              <div className="rounded-xl border bg-white p-8 text-center text-xs text-slate-500">
+                {isAr ? "جاري تحميل مشرفي المنصة..." : "Loading platform users..."}
+              </div>
+            ) : filteredUsers.length === 0 ? (
+              <CrudEmptyState
+                isAr={isAr}
+                titleAr="لا يوجد مشرفو منصة مطابقون"
+                titleEn="No matching platform admins"
+                ctaLabelAr="إضافة مشرف منصة"
+                ctaLabelEn="Add Platform Admin"
+                onAdd={openCreateUserModal}
+              />
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
+                <table className="w-full text-start text-xs">
+                  <thead className="border-b bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-slate-800">
+                    <tr>
+                      <th className="px-4 py-3">{isAr ? "الاسم" : "Name"}</th>
+                      <th className="px-4 py-3">{isAr ? "البريد الإلكتروني" : "Email"}</th>
+                      <th className="px-4 py-3">{isAr ? "الدور" : "Role"}</th>
+                      <th className="px-4 py-3">{isAr ? "الحالة" : "Status"}</th>
+                      <th className="px-4 py-3">{isAr ? "إجراءات" : "Actions"}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                    {filteredUsers.map((u) => (
+                      <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-4 py-3">
+                          <div className="font-bold">{isAr ? u.full_name_ar : u.full_name_en}</div>
+                          <div className="text-[11px] text-slate-500">{u.phone || "-"}</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono">{u.email}</td>
+                        <td className="px-4 py-3">
+                          <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700">
+                            {u.platform_role}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 font-bold ${
+                              u.is_active
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "bg-slate-100 text-slate-500"
+                            }`}
+                          >
+                            {u.is_active ? (isAr ? "نشط" : "ACTIVE") : isAr ? "معطّل" : "INACTIVE"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEditUserModal(u)}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              {isAr ? "تعديل" : "Edit"}
+                            </button>
+                            {u.is_active && (
+                              <button
+                                type="button"
+                                onClick={() => setDeactivatingUser(u)}
+                                className="rounded-lg border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                {isAr ? "تعطيل" : "Deactivate"}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
         {activeSection === "health_backups" && (
           <div className="space-y-6">
             {loadingSubTab ? (
@@ -363,7 +740,9 @@ export default function SuperAdminDashboard({
                     </div>
                     <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
                       <div className="text-xs text-slate-500">{isAr ? "الاشتراكات النشطة" : "Active Subscriptions"}</div>
-                      <div className="mt-1 text-lg font-bold">{health.tenants.active_subscriptions} / {health.tenants.total}</div>
+                      <div className="mt-1 text-lg font-bold">
+                        {health.tenants.active_subscriptions} / {health.tenants.total}
+                      </div>
                     </div>
                     <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
                       <div className="text-xs text-slate-500">{isAr ? "المساحة المتاحة" : "Disk Free / Total"}</div>
@@ -499,10 +878,40 @@ export default function SuperAdminDashboard({
               </div>
             </div>
 
+            <CrudToolbar
+              isAr={isAr}
+              title={isAr ? "سجل المؤسسات التعليمية" : "Registered School Tenants"}
+              totalCount={filteredSchools.length}
+              search={tenantSearch}
+              onSearchChange={setTenantSearch}
+              searchPlaceholderAr="بحث باسم المدرسة أو النطاق الفرعي..."
+              searchPlaceholderEn="Search school name, slug, or domain..."
+              filterValue={tenantStatusFilter}
+              onFilterChange={setTenantStatusFilter}
+              filterOptions={[
+                { value: "", labelAr: "جميع الحالات", labelEn: "All Statuses" },
+                { value: "ACTIVE", labelAr: "نشطة", labelEn: "Active" },
+                { value: "SUSPENDED", labelAr: "موقوفة مؤقتاً", labelEn: "Suspended" },
+                { value: "PROVISIONING", labelAr: "قيد التجهيز", labelEn: "Provisioning" },
+                { value: "ARCHIVED", labelAr: "مؤرشفة", labelEn: "Archived" },
+              ]}
+              addLabelAr="إنشاء مؤسسة جديدة"
+              addLabelEn="Provision New School"
+              onAdd={() => setShowProvisionModal(true)}
+              onRefresh={refreshTenants}
+            />
+
             <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
-              {schools.length === 0 ? (
-                <div className="p-10 text-center text-sm text-slate-500">
-                  {isAr ? "لا توجد مؤسسات مسجلة بعد. اضغط على (+ إنشاء مؤسسة جديدة)." : "No school tenants registered yet."}
+              {filteredSchools.length === 0 ? (
+                <div className="p-6">
+                  <CrudEmptyState
+                    isAr={isAr}
+                    titleAr="لا توجد مؤسسات مطابقة"
+                    titleEn="No matching school tenants"
+                    ctaLabelAr="إنشاء مؤسسة جديدة"
+                    ctaLabelEn="Provision First School"
+                    onAdd={() => setShowProvisionModal(true)}
+                  />
                 </div>
               ) : (
                 <table className="w-full text-start text-sm">
@@ -513,11 +922,11 @@ export default function SuperAdminDashboard({
                       <th className="px-5 py-3">{isAr ? "القطاع والنوع" : "Sector & Type"}</th>
                       <th className="px-5 py-3">{isAr ? "قاعدة البيانات المعزولة" : "Isolated PostgreSQL DB"}</th>
                       <th className="px-5 py-3">{isAr ? "الحالة" : "Status"}</th>
-                      <th className="px-5 py-3">{isAr ? "إجراء" : "Actions"}</th>
+                      <th className="px-5 py-3">{isAr ? "إجراءات" : "Actions"}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {schools.map((school) => (
+                    {filteredSchools.map((school) => (
                       <tr key={school.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="px-5 py-3.5">
                           <div className="font-semibold">{isAr ? school.name_ar : school.name_en}</div>
@@ -545,6 +954,9 @@ export default function SuperAdminDashboard({
                           <span className="font-semibold">{school.institution_sector}</span>
                           <span className="mx-1.5 text-slate-400">·</span>
                           <span className="text-slate-600">{school.institution_type}</span>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            {school.storage_quota_mb} MB · {school.currency_code || "USD"}
+                          </div>
                         </td>
                         <td className="px-5 py-3.5 font-mono text-xs">
                           <div>{school.db_name}</div>
@@ -567,24 +979,45 @@ export default function SuperAdminDashboard({
                           </span>
                         </td>
                         <td className="px-5 py-3.5">
-                          <NextActionButton
-                            variant="secondary"
-                            disabled={school.status === "ARCHIVED"}
-                            onAction={() =>
-                              runWithOverlay(() => toggleStatus(school.slug, school.status), {
-                                messageEn: "Updating tenant status...",
-                                messageAr: "جاري تحديث حالة المدرسة...",
-                              })
-                            }
-                          >
-                            {school.status === "ACTIVE"
-                              ? isAr
-                                ? "إيقاف مؤقت"
-                                : "Suspend"
-                              : isAr
-                                ? "تفعيل"
-                                : "Activate"}
-                          </NextActionButton>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditTenant(school)}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              {isAr ? "تعديل" : "Edit"}
+                            </button>
+                            <NextActionButton
+                              variant="secondary"
+                              disabled={school.status === "ARCHIVED"}
+                              onAction={() =>
+                                runWithOverlay(() => toggleStatus(school.slug, school.status), {
+                                  messageEn: "Updating tenant status...",
+                                  messageAr: "جاري تحديث حالة المدرسة...",
+                                })
+                              }
+                            >
+                              {school.status === "ACTIVE"
+                                ? isAr
+                                  ? "إيقاف مؤقت"
+                                  : "Suspend"
+                                : isAr
+                                  ? "تفعيل"
+                                  : "Activate"}
+                            </NextActionButton>
+                            {school.status !== "ARCHIVED" && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setArchiveError(null);
+                                  setArchivingTenant(school);
+                                }}
+                                className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                {isAr ? "أرشفة" : "Archive"}
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -597,75 +1030,218 @@ export default function SuperAdminDashboard({
       </div>
 
       {/* Provision New School Modal */}
-      {showProvisionModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">{isAr ? "تسجيل مؤسسة تعليمية جديدة" : "Provision New School Tenant"}</h2>
-              <button type="button" onClick={() => setShowProvisionModal(false)} className="text-xs font-bold text-slate-500">
-                ✕
-              </button>
-            </div>
-            {errorMsg && (
-              <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
-                {errorMsg}
-              </div>
-            )}
-            <form onSubmit={handleProvision} className="mt-4 space-y-3 text-xs">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <input required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="school-slug" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-                <input dir="ltr" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })} placeholder="erp.school.edu.ye (optional)" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-                <input required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="School Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-                <input required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المدرسة (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-                <select value={form.institution_sector} onChange={(e) => setForm({ ...form, institution_sector: e.target.value })} className="rounded-lg border px-3 py-2 dark:bg-slate-950">
-                  <option value="PRIVATE">PRIVATE</option>
-                  <option value="PUBLIC">PUBLIC</option>
-                </select>
-                <select value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2 dark:bg-slate-950">
-                  <option value="K12">K12</option>
-                  <option value="MULTI_CAMPUS">MULTI_CAMPUS</option>
-                  <option value="COLLEGE">COLLEGE</option>
-                </select>
-                <input value={form.currency_code} onChange={(e) => setForm({ ...form, currency_code: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-                <input type="number" value={form.storage_quota_mb} onChange={(e) => setForm({ ...form, storage_quota_mb: Number(e.target.value) || 5120 })} className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-              </div>
-
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={form.hide_platform_branding} onChange={(e) => setForm({ ...form, hide_platform_branding: e.target.checked })} />
-                <span>{isAr ? "تفعيل الهوية البيضاء الكاملة" : "Enable Full White-Label"}</span>
-              </label>
-
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={useExternalDb} onChange={(e) => setUseExternalDb(e.target.checked)} />
-                <span>{isAr ? "استخدام خادم PostgreSQL خارجي مخصص" : "Connect External Dedicated PostgreSQL Server"}</span>
-              </label>
-
-              {useExternalDb && (
-                <div className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2 dark:border-white/10">
-                  <input required value={form.ext_db_host} onChange={(e) => setForm({ ...form, ext_db_host: e.target.value })} placeholder="db host" className="rounded border px-2 py-1.5" />
-                  <input type="number" value={form.ext_db_port} onChange={(e) => setForm({ ...form, ext_db_port: Number(e.target.value) || 5432 })} className="rounded border px-2 py-1.5" />
-                  <input required value={form.ext_db_name} onChange={(e) => setForm({ ...form, ext_db_name: e.target.value })} placeholder="db name" className="rounded border px-2 py-1.5" />
-                  <input required value={form.ext_db_user} onChange={(e) => setForm({ ...form, ext_db_user: e.target.value })} placeholder="db user" className="rounded border px-2 py-1.5" />
-                  <input required type="password" value={form.ext_db_password} onChange={(e) => setForm({ ...form, ext_db_password: e.target.value })} placeholder="db password" className="rounded border px-2 py-1.5" />
-                  <select value={form.ext_db_ssl_mode} onChange={(e) => setForm({ ...form, ext_db_ssl_mode: e.target.value })} className="rounded border px-2 py-1.5">
-                    <option value="require">require</option>
-                    <option value="verify-full">verify-full</option>
-                  </select>
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-3">
-                <button type="button" onClick={() => setShowProvisionModal(false)} className="rounded-lg border px-4 py-2 font-semibold">
-                  {isAr ? "إلغاء" : "Cancel"}
-                </button>
-                <button type="submit" disabled={submitting} className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white disabled:opacity-60">
-                  {submitting ? (isAr ? "جارٍ الإنشاء..." : "Provisioning...") : isAr ? "إنشاء المؤسسة" : "Create Tenant"}
-                </button>
-              </div>
-            </form>
-          </div>
+      <CrudModal
+        open={showProvisionModal}
+        isAr={isAr}
+        title={isAr ? "تسجيل مؤسسة تعليمية جديدة" : "Provision New School Tenant"}
+        onClose={() => setShowProvisionModal(false)}
+        onSubmit={handleProvision}
+        submitLabelAr="إنشاء المؤسسة"
+        submitLabelEn="Create Tenant"
+        busy={submitting}
+        error={errorMsg}
+      >
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <input required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="school-slug" className="rounded-lg border px-3 py-2 font-mono" />
+          <input dir="ltr" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })} placeholder="erp.school.edu.ye (optional)" className="rounded-lg border px-3 py-2 font-mono" />
+          <input required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="School Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المدرسة (عربي)" className="rounded-lg border px-3 py-2" />
+          <select value={form.institution_sector} onChange={(e) => setForm({ ...form, institution_sector: e.target.value })} className="rounded-lg border px-3 py-2">
+            <option value="PRIVATE">PRIVATE</option>
+            <option value="PUBLIC">PUBLIC</option>
+          </select>
+          <select value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2">
+            <option value="K12">K12</option>
+            <option value="MULTI_CAMPUS">MULTI_CAMPUS</option>
+            <option value="COLLEGE">COLLEGE</option>
+          </select>
+          <input value={form.currency_code} onChange={(e) => setForm({ ...form, currency_code: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} className="rounded-lg border px-3 py-2 font-mono" />
+          <input type="number" value={form.storage_quota_mb} onChange={(e) => setForm({ ...form, storage_quota_mb: Number(e.target.value) || 5120 })} className="rounded-lg border px-3 py-2" />
         </div>
-      )}
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={form.hide_platform_branding} onChange={(e) => setForm({ ...form, hide_platform_branding: e.target.checked })} />
+          <span>{isAr ? "تفعيل الهوية البيضاء الكاملة" : "Enable Full White-Label"}</span>
+        </label>
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={useExternalDb} onChange={(e) => setUseExternalDb(e.target.checked)} />
+          <span>{isAr ? "استخدام خادم PostgreSQL خارجي مخصص" : "Connect External Dedicated PostgreSQL Server"}</span>
+        </label>
+        {useExternalDb && (
+          <div className="grid gap-2 rounded-lg border p-3 text-xs sm:grid-cols-2">
+            <input required value={form.ext_db_host} onChange={(e) => setForm({ ...form, ext_db_host: e.target.value })} placeholder="db host" className="rounded border px-2 py-1.5" />
+            <input type="number" value={form.ext_db_port} onChange={(e) => setForm({ ...form, ext_db_port: Number(e.target.value) || 5432 })} className="rounded border px-2 py-1.5" />
+            <input required value={form.ext_db_name} onChange={(e) => setForm({ ...form, ext_db_name: e.target.value })} placeholder="db name" className="rounded border px-2 py-1.5" />
+            <input required value={form.ext_db_user} onChange={(e) => setForm({ ...form, ext_db_user: e.target.value })} placeholder="db user" className="rounded border px-2 py-1.5" />
+            <input required type="password" value={form.ext_db_password} onChange={(e) => setForm({ ...form, ext_db_password: e.target.value })} placeholder="db password" className="rounded border px-2 py-1.5" />
+            <select value={form.ext_db_ssl_mode} onChange={(e) => setForm({ ...form, ext_db_ssl_mode: e.target.value })} className="rounded border px-2 py-1.5">
+              <option value="require">require</option>
+              <option value="verify-full">verify-full</option>
+            </select>
+          </div>
+        )}
+      </CrudModal>
+
+      {/* Edit Tenant Modal */}
+      <CrudModal
+        open={Boolean(editingTenant)}
+        isAr={isAr}
+        title={isAr ? `تعديل بيانات المؤسسة (${editingTenant?.slug || ""})` : `Edit Tenant (${editingTenant?.slug || ""})`}
+        onClose={() => setEditingTenant(null)}
+        onSubmit={handleSaveTenantEdit}
+        busy={editTenantBusy}
+        error={editTenantError}
+      >
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالإنجليزية" : "Name (EN)"}</span>
+            <input required value={editTenantForm.name_en} onChange={(e) => setEditTenantForm({ ...editTenantForm, name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالعربية" : "Name (AR)"}</span>
+            <input required dir="rtl" value={editTenantForm.name_ar} onChange={(e) => setEditTenantForm({ ...editTenantForm, name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "النطاق المخصص" : "Custom Domain"}</span>
+            <input dir="ltr" value={editTenantForm.custom_domain} onChange={(e) => setEditTenantForm({ ...editTenantForm, custom_domain: e.target.value })} placeholder="erp.school.edu.ye" className="w-full rounded-lg border px-3 py-2 font-mono" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "العملة" : "Currency"}</span>
+            <input value={editTenantForm.currency_code} onChange={(e) => setEditTenantForm({ ...editTenantForm, currency_code: e.target.value.toUpperCase() })} maxLength={3} className="w-full rounded-lg border px-3 py-2 font-mono" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "القطاع" : "Sector"}</span>
+            <select value={editTenantForm.institution_sector} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_sector: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+              <option value="PRIVATE">PRIVATE</option>
+              <option value="PUBLIC">PUBLIC</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "نوع المؤسسة" : "Type"}</span>
+            <select value={editTenantForm.institution_type} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+              <option value="K12">K12</option>
+              <option value="MULTI_CAMPUS">MULTI_CAMPUS</option>
+              <option value="COLLEGE">COLLEGE</option>
+            </select>
+          </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="font-semibold text-slate-600">{isAr ? "حد التخزين (MB)" : "Storage Quota (MB)"}</span>
+            <input type="number" min={256} value={editTenantForm.storage_quota_mb} onChange={(e) => setEditTenantForm({ ...editTenantForm, storage_quota_mb: Number(e.target.value) || 5120 })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+        </div>
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={editTenantForm.hide_platform_branding} onChange={(e) => setEditTenantForm({ ...editTenantForm, hide_platform_branding: e.target.checked })} />
+          <span>{isAr ? "إخفاء شعار المنصة (White-Label)" : "Hide Platform Branding (White-Label)"}</span>
+        </label>
+      </CrudModal>
+
+      {/* Archive Tenant Confirm Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(archivingTenant)}
+        isAr={isAr}
+        actionType="archive"
+        itemLabel={archivingTenant ? `${archivingTenant.name_ar} (${archivingTenant.slug})` : ""}
+        detailMessage={
+          isAr
+            ? "سيتم نقل حالة المؤسسة إلى ARCHIVED وإيقاف الوصول إلى لوحتها مع الاحتفاظ بقاعدة البيانات."
+            : "This marks the tenant ARCHIVED and disables access while preserving its isolated database."
+        }
+        busy={archiveBusy}
+        error={archiveError}
+        onCancel={() => setArchivingTenant(null)}
+        onConfirm={handleConfirmArchiveTenant}
+      />
+
+      {/* Platform User Create / Edit Modal */}
+      <CrudModal
+        open={showUserModal}
+        isAr={isAr}
+        title={
+          editingUser
+            ? isAr
+              ? "تعديل مشرف المنصة"
+              : "Edit Platform Admin"
+            : isAr
+              ? "إضافة مشرف منصة جديد"
+              : "Add Platform Admin"
+        }
+        onClose={() => setShowUserModal(false)}
+        onSubmit={handleSaveUser}
+        submitLabelAr={editingUser ? "حفظ التعديلات" : "إنشاء الحساب"}
+        submitLabelEn={editingUser ? "Save Changes" : "Create Admin"}
+        busy={userBusy}
+        error={userError}
+      >
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <label className="space-y-1 sm:col-span-2">
+            <span className="font-semibold text-slate-600">{isAr ? "البريد الإلكتروني" : "Email"}</span>
+            <input
+              required
+              type="email"
+              dir="ltr"
+              disabled={Boolean(editingUser)}
+              value={userForm.email}
+              onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
+              placeholder="admin@edu-ye.online"
+              className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالإنجليزية" : "Full Name (EN)"}</span>
+            <input required value={userForm.full_name_en} onChange={(e) => setUserForm({ ...userForm, full_name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالعربية" : "Full Name (AR)"}</span>
+            <input required dir="rtl" value={userForm.full_name_ar} onChange={(e) => setUserForm({ ...userForm, full_name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "رقم الهاتف" : "Phone"}</span>
+            <input dir="ltr" value={userForm.phone} onChange={(e) => setUserForm({ ...userForm, phone: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-600">{isAr ? "الدور" : "Platform Role"}</span>
+            <select value={userForm.platform_role} onChange={(e) => setUserForm({ ...userForm, platform_role: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+              <option value="PLATFORM_SUPER_ADMIN">PLATFORM_SUPER_ADMIN</option>
+              <option value="SUPPORT_ENGINEER">SUPPORT_ENGINEER</option>
+              <option value="BILLING_ADMIN">BILLING_ADMIN</option>
+              <option value="MINISTRY_AUDITOR">MINISTRY_AUDITOR</option>
+            </select>
+          </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="font-semibold text-slate-600">
+              {editingUser
+                ? isAr
+                  ? "كلمة مرور جديدة (اختياري)"
+                  : "New Password (optional)"
+                : isAr
+                  ? "كلمة المرور (10+ أحرف مع رمز ورقم)"
+                  : "Password (10+ chars, upper/lower/digit/symbol)"}
+            </span>
+            <input
+              type="password"
+              required={!editingUser}
+              value={userForm.password}
+              onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+              className="w-full rounded-lg border px-3 py-2"
+            />
+          </label>
+        </div>
+        {editingUser && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={userForm.is_active} onChange={(e) => setUserForm({ ...userForm, is_active: e.target.checked })} />
+            <span>{isAr ? "الحساب نشط" : "Account Active"}</span>
+          </label>
+        )}
+      </CrudModal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deactivatingUser)}
+        isAr={isAr}
+        actionType="deactivate"
+        itemLabel={deactivatingUser?.email || ""}
+        busy={deactivateUserBusy}
+        onCancel={() => setDeactivatingUser(null)}
+        onConfirm={handleConfirmDeactivateUser}
+      />
     </div>
   );
 }

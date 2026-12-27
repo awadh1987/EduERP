@@ -136,8 +136,8 @@ export const SEED_FRONTEND_COURSES: FrontendLmsCourse[] = [
     titleAr: "المعادلات الخطية والتناسب",
     gradeEn: "Grade 7 · Section A",
     gradeAr: "الصف السابع · شعبة أ",
-    teacherEn: "Omar Bawazir",
-    teacherAr: "أ. عمر باوزير",
+    teacherEn: "Faculty Instructor",
+    teacherAr: "عضو هيئة التدريس",
     prerequisiteCourseId: null,
     lessons: [
       {
@@ -147,7 +147,7 @@ export const SEED_FRONTEND_COURSES: FrontendLmsCourse[] = [
         contentType: "VIDEO",
         durationMinutes: 15,
         offlineDownloadable: true,
-        mediaPath: "/media/alnoor-academy/lms/math7-linear-intro.mp4",
+        mediaPath: "/media/tenant/lms/math7-linear-intro.mp4",
         bodyEn: ["Apply inverse operations equally to both sides of an equation.", "Verify every solution by direct substitution."],
         bodyAr: ["طبّق العمليات العكسية بالتساوي على طرفي المعادلة.", "تحقق من صحة الحل بالتعويض المباشر."],
       },
@@ -158,7 +158,7 @@ export const SEED_FRONTEND_COURSES: FrontendLmsCourse[] = [
         contentType: "OFFLINE_PACKET",
         durationMinutes: 20,
         offlineDownloadable: true,
-        mediaPath: "/media/alnoor-academy/lms/math7-unit1-pack.zip",
+        mediaPath: "/media/tenant/lms/math7-unit1-pack.zip",
         bodyEn: ["Downloadable bilingual workbook with 12 solved ratio exercises."],
         bodyAr: ["كراسة ثنائية اللغة قابلة للتنزيل تحتوي على 12 تمريناً محلولاً."],
       },
@@ -171,8 +171,8 @@ export const SEED_FRONTEND_COURSES: FrontendLmsCourse[] = [
     titleAr: "الروبوتيك ومنطق المستشعرات (مسار التميز)",
     gradeEn: "Grade 7 · STEM Track",
     gradeAr: "الصف السابع · مسار STEM",
-    teacherEn: "Omar Bawazir",
-    teacherAr: "أ. عمر باوزير",
+    teacherEn: "Faculty Instructor",
+    teacherAr: "عضو هيئة التدريس",
     prerequisiteCourseId: "crs-math-g7",
     lessons: [
       {
@@ -182,7 +182,7 @@ export const SEED_FRONTEND_COURSES: FrontendLmsCourse[] = [
         contentType: "PDF",
         durationMinutes: 18,
         offlineDownloadable: true,
-        mediaPath: "/media/alnoor-academy/lms/stem7-ultrasonic.pdf",
+        mediaPath: "/media/tenant/lms/stem7-ultrasonic.pdf",
         bodyEn: ["Compute object distance from echo duration using d = (v * t) / 2."],
         bodyAr: ["احسب المسافة من زمن الصدى باستخدام المعادلة d = (v * t) / 2."],
       },
