@@ -828,14 +828,20 @@ async def create_lms_course(
                     campus_id, program_grade_id, section_id, subject_id, teacher_id,
                     academic_year_id, academic_term_id, code, title_ar, title_en,
                     description_ar, description_en, cover_image_url, is_published,
-                    completion_rule, prerequisite_course_id, offline_bundle_enabled
+                    completion_rule, prerequisite_course_id, offline_bundle_enabled,
+                    delivery_mode, estimated_hours, self_paced_retakes_unlimited,
+                    mastery_pass_percent, mastery_exam_template_id, lifetime_access,
+                    price_amount, currency_code
                 )
                 VALUES (
                     CAST(:campus_id AS uuid), CAST(:gid AS uuid), CAST(:sec_id AS uuid),
                     CAST(:sub_id AS uuid), CAST(:tid AS uuid), CAST(:ay_id AS uuid),
                     CAST(:term_id AS uuid), :code, :title_ar, :title_en, :desc_ar, :desc_en,
                     :cover_url, :is_published, :completion_rule, CAST(:prereq AS uuid),
-                    :offline_bundle
+                    :offline_bundle,
+                    :delivery_mode, CAST(:estimated_hours AS numeric), :retakes_unlimited,
+                    CAST(:mastery_pass_percent AS numeric), CAST(:mastery_tpl_id AS uuid), :lifetime_access,
+                    CAST(:price_amount AS numeric), :currency_code
                 )
                 RETURNING id::text AS id, campus_id::text AS campus_id,
                           program_grade_id::text AS program_grade_id,
@@ -846,7 +852,13 @@ async def create_lms_course(
                           code, title_ar, title_en, description_ar, description_en,
                           cover_image_url, is_published,
                           completion_rule, prerequisite_course_id::text AS prerequisite_course_id,
-                          offline_bundle_enabled, created_at
+                          offline_bundle_enabled,
+                          delivery_mode, estimated_hours::float AS estimated_hours,
+                          self_paced_retakes_unlimited,
+                          mastery_pass_percent::float AS mastery_pass_percent,
+                          mastery_exam_template_id::text AS mastery_exam_template_id,
+                          lifetime_access, price_amount::float AS price_amount, currency_code,
+                          created_at
                 """
             ),
             {
@@ -867,6 +879,14 @@ async def create_lms_course(
                 "completion_rule": payload.completion_rule,
                 "prereq": str(payload.prerequisite_course_id) if payload.prerequisite_course_id else None,
                 "offline_bundle": payload.offline_bundle_enabled,
+                "delivery_mode": payload.delivery_mode,
+                "estimated_hours": float(payload.estimated_hours),
+                "retakes_unlimited": payload.self_paced_retakes_unlimited,
+                "mastery_pass_percent": float(payload.mastery_pass_percent),
+                "mastery_tpl_id": str(payload.mastery_exam_template_id) if payload.mastery_exam_template_id else None,
+                "lifetime_access": payload.lifetime_access,
+                "price_amount": float(payload.price_amount),
+                "currency_code": payload.currency_code.strip().upper(),
             },
         )
     ).mappings().one()
@@ -941,10 +961,18 @@ async def list_lms_courses(
                        c.code, c.title_ar, c.title_en, c.description_ar, c.description_en,
                        c.cover_image_url, c.is_published,
                        c.completion_rule, c.prerequisite_course_id::text AS prerequisite_course_id,
-                       c.offline_bundle_enabled, c.created_at,
+                       c.offline_bundle_enabled,
+                       c.delivery_mode, c.estimated_hours::float AS estimated_hours,
+                       c.self_paced_retakes_unlimited,
+                       c.mastery_pass_percent::float AS mastery_pass_percent,
+                       c.mastery_exam_template_id::text AS mastery_exam_template_id,
+                       c.lifetime_access, c.price_amount::float AS price_amount, c.currency_code,
+                       c.created_at,
                        (SELECT COUNT(*) FROM lms_modules m WHERE m.course_id = c.id) AS module_count,
                        (SELECT COUNT(*) FROM lms_lessons l WHERE l.course_id = c.id) AS lesson_count,
-                       (SELECT COUNT(*) FROM lms_assignments a WHERE a.course_id = c.id) AS assignment_count
+                       (SELECT COUNT(*) FROM lms_assignments a WHERE a.course_id = c.id) AS assignment_count,
+                       (SELECT COUNT(*) FROM self_paced_chapters spc WHERE spc.lms_course_id = c.id) AS chapter_count,
+                       (SELECT COUNT(*) FROM self_paced_topics spt JOIN self_paced_chapters spc2 ON spc2.id = spt.chapter_id WHERE spc2.lms_course_id = c.id) AS topic_count
                 FROM lms_courses c
                 JOIN programs_or_grades pg ON pg.id = c.program_grade_id
                 JOIN subjects_courses sc ON sc.id = c.subject_id
@@ -1001,6 +1029,14 @@ async def update_lms_course(
                     completion_rule = COALESCE(:completion_rule, completion_rule),
                     prerequisite_course_id = COALESCE(CAST(:prereq AS uuid), prerequisite_course_id),
                     offline_bundle_enabled = COALESCE(:offline_bundle, offline_bundle_enabled),
+                    delivery_mode = COALESCE(:delivery_mode, delivery_mode),
+                    estimated_hours = COALESCE(CAST(:estimated_hours AS numeric), estimated_hours),
+                    self_paced_retakes_unlimited = COALESCE(:retakes_unlimited, self_paced_retakes_unlimited),
+                    mastery_pass_percent = COALESCE(CAST(:mastery_pass_percent AS numeric), mastery_pass_percent),
+                    mastery_exam_template_id = CASE WHEN :mastery_tpl_set THEN CAST(:mastery_tpl_id AS uuid) ELSE mastery_exam_template_id END,
+                    lifetime_access = COALESCE(:lifetime_access, lifetime_access),
+                    price_amount = COALESCE(CAST(:price_amount AS numeric), price_amount),
+                    currency_code = COALESCE(:currency_code, currency_code),
                     updated_at = NOW()
                 WHERE id = CAST(:cid AS uuid)
                 RETURNING id::text AS id, code, title_ar, title_en, description_ar, description_en,
@@ -1010,7 +1046,13 @@ async def update_lms_course(
                           teacher_id::text AS teacher_id,
                           academic_year_id::text AS academic_year_id,
                           cover_image_url, is_published,
-                          completion_rule, offline_bundle_enabled, updated_at
+                          completion_rule, offline_bundle_enabled,
+                          delivery_mode, estimated_hours::float AS estimated_hours,
+                          self_paced_retakes_unlimited,
+                          mastery_pass_percent::float AS mastery_pass_percent,
+                          mastery_exam_template_id::text AS mastery_exam_template_id,
+                          lifetime_access, price_amount::float AS price_amount, currency_code,
+                          updated_at
                 """
             ),
             {
@@ -1031,6 +1073,15 @@ async def update_lms_course(
                 "completion_rule": updates.get("completion_rule"),
                 "prereq": str(updates["prerequisite_course_id"]) if updates.get("prerequisite_course_id") else None,
                 "offline_bundle": updates.get("offline_bundle_enabled"),
+                "delivery_mode": updates.get("delivery_mode"),
+                "estimated_hours": float(updates["estimated_hours"]) if updates.get("estimated_hours") is not None else None,
+                "retakes_unlimited": updates.get("self_paced_retakes_unlimited"),
+                "mastery_pass_percent": float(updates["mastery_pass_percent"]) if updates.get("mastery_pass_percent") is not None else None,
+                "mastery_tpl_set": "mastery_exam_template_id" in updates,
+                "mastery_tpl_id": str(updates["mastery_exam_template_id"]) if updates.get("mastery_exam_template_id") else None,
+                "lifetime_access": updates.get("lifetime_access"),
+                "price_amount": float(updates["price_amount"]) if updates.get("price_amount") is not None else None,
+                "currency_code": updates["currency_code"].strip().upper() if updates.get("currency_code") else None,
             },
         )
     ).mappings().one()
@@ -3745,7 +3796,14 @@ async def get_lms_course_detail(
                        c.code, c.title_ar, c.title_en, c.description_ar, c.description_en,
                        c.cover_image_url, c.is_published, c.completion_rule,
                        c.prerequisite_course_id::text AS prerequisite_course_id,
-                       c.offline_bundle_enabled, c.created_at
+                       c.offline_bundle_enabled,
+                       c.delivery_mode, c.estimated_hours::float AS estimated_hours,
+                       c.self_paced_retakes_unlimited,
+                       c.mastery_pass_percent::float AS mastery_pass_percent,
+                       c.mastery_exam_template_id::text AS mastery_exam_template_id,
+                       c.lifetime_access, c.price_amount::float AS price_amount, c.currency_code,
+                       (SELECT COUNT(*) FROM self_paced_chapters spc WHERE spc.lms_course_id = c.id AND spc.is_published = TRUE) AS chapter_count,
+                       c.created_at
                 FROM lms_courses c
                 JOIN programs_or_grades pg ON pg.id = c.program_grade_id
                 JOIN subjects_courses sc ON sc.id = c.subject_id
@@ -4641,9 +4699,11 @@ async def get_portal_my_courses(
                     section_ids.append(k["sec_id"])
 
     where_c = ["c.is_published = TRUE"]
-    params_c: dict[str, Any] = {"sid": target_student_id}
+    params_c: dict[str, Any] = {"sid": target_student_id, "uid": current_user.user_id}
     if grade_ids and _is_student_or_parent_only(current_user):
-        where_c.append("c.program_grade_id = ANY(CAST(:gids AS uuid[]))")
+        where_c.append(
+            "(c.program_grade_id = ANY(CAST(:gids AS uuid[])) OR (c.delivery_mode = 'SELF_PACED_CHAPTERS' AND c.section_id IS NULL) OR EXISTS (SELECT 1 FROM learner_chapter_progress lcp0 WHERE lcp0.lms_course_id = c.id AND lcp0.user_id = CAST(:uid AS uuid)))"
+        )
         params_c["gids"] = grade_ids
     if section_ids and _is_student_or_parent_only(current_user):
         where_c.append("(c.section_id IS NULL OR c.section_id = ANY(CAST(:sec_ids AS uuid[])))")
@@ -4655,6 +4715,10 @@ async def get_portal_my_courses(
                 f"""
                 SELECT c.id::text AS id, c.code, c.title_en, c.title_ar,
                        c.description_en, c.description_ar, c.cover_image_url,
+                       c.delivery_mode, c.estimated_hours::float AS estimated_hours,
+                       c.self_paced_retakes_unlimited,
+                       c.mastery_pass_percent::float AS mastery_pass_percent,
+                       c.mastery_exam_template_id::text AS mastery_exam_template_id,
                        pg.name_en AS grade_name_en, pg.name_ar AS grade_name_ar,
                        sec.name_en AS section_name_en, sec.name_ar AS section_name_ar,
                        sc.name_en AS subject_name_en, sc.name_ar AS subject_name_ar,
@@ -4662,12 +4726,18 @@ async def get_portal_my_courses(
                        u.full_name_en AS teacher_name_en, u.full_name_ar AS teacher_name_ar,
                        (SELECT COUNT(*) FROM lms_lessons l WHERE l.course_id = c.id AND l.is_published = TRUE) AS lesson_count,
                        (SELECT COUNT(*) FROM lms_lesson_progress p WHERE p.course_id = c.id AND p.student_id = CAST(:sid AS uuid) AND p.status = 'COMPLETED') AS completed_lessons,
-                       (SELECT COALESCE(SUM(p.watched_seconds), 0) FROM lms_lesson_progress p WHERE p.course_id = c.id AND p.student_id = CAST(:sid AS uuid)) AS watched_seconds
+                       (SELECT COALESCE(SUM(p.watched_seconds), 0) FROM lms_lesson_progress p WHERE p.course_id = c.id AND p.student_id = CAST(:sid AS uuid)) AS watched_seconds,
+                       (SELECT COUNT(*) FROM self_paced_chapters spc WHERE spc.lms_course_id = c.id AND spc.is_published = TRUE) AS chapter_count,
+                       (SELECT COUNT(*) FROM self_paced_topics spt JOIN self_paced_chapters spc2 ON spc2.id = spt.chapter_id WHERE spc2.lms_course_id = c.id AND spc2.is_published = TRUE) AS topic_count,
+                       lcp.progress_percent::float AS self_paced_progress_pct,
+                       COALESCE(lcp.quiz_passed, FALSE) AS quiz_passed,
+                       lcp.best_quiz_score::float AS best_quiz_score
                 FROM lms_courses c
                 JOIN programs_or_grades pg ON pg.id = c.program_grade_id
                 JOIN subjects_courses sc ON sc.id = c.subject_id
                 LEFT JOIN sections sec ON sec.id = c.section_id
                 LEFT JOIN users u ON u.id = c.teacher_id
+                LEFT JOIN learner_chapter_progress lcp ON lcp.lms_course_id = c.id AND lcp.user_id = CAST(:uid AS uuid)
                 WHERE {" AND ".join(where_c)}
                 ORDER BY c.created_at DESC
                 LIMIT 50
@@ -4681,7 +4751,14 @@ async def get_portal_my_courses(
     for r in course_rows:
         lc = int(r["lesson_count"] or 0)
         cc = int(r["completed_lessons"] or 0)
-        pct = round((cc / lc) * 100.0, 1) if lc > 0 else 0.0
+        sp_pct = float(r["self_paced_progress_pct"]) if r["self_paced_progress_pct"] is not None else 0.0
+        tc = int(r["topic_count"] or 0)
+        if lc > 0:
+            pct = round((cc / lc) * 100.0, 1)
+        elif tc > 0:
+            pct = round(sp_pct, 1)
+        else:
+            pct = 0.0
         courses_out.append({**dict(r), "completion_pct": pct})
 
     where_ls = ["ls.status IN ('LIVE', 'SCHEDULED')"]
@@ -6152,3 +6229,9 @@ async def record_video_watch_heartbeat(
         **dict(log_row),
         "view_count_incremented": is_first_view,
     }
+
+
+# Mount Phase U2 Self-Paced Chapter + Audio Player, Auto-Save Resume & Mastery Quiz routes
+from app.modules.lms.self_paced_router import self_paced_router as _self_paced_router  # noqa: E402
+
+lms_router.include_router(_self_paced_router)

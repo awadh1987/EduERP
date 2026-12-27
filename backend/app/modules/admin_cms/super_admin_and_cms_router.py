@@ -355,7 +355,7 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                         :db_provisioning_mode, :db_host, :db_port, :db_name, :db_user,
                         :db_password_encrypted, :db_ssl_mode, 'ACTIVE', CAST(:enabled_modules AS jsonb),
                         CAST(:workspace_policy_json AS jsonb), :default_locale, :currency_code,
-                        :hide_platform_branding, :storage_quota_mb, '0030_higher_ed_admissions_and_student_affairs'
+                        :hide_platform_branding, :storage_quota_mb, '0031_self_paced_chapters_audio_and_mastery'
                     )
                     RETURNING id::text AS tenant_id, slug, custom_domain, db_host, db_name, status
                     """

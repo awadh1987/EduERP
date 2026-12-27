@@ -9,6 +9,7 @@ import {
   formatVideoDuration,
   type VideoChapter,
 } from "@/components/dashboard/VideoMediaStudioPanel";
+import SelfPacedChapterPlayer from "@/components/portal/SelfPacedChapterPlayer";
 
 interface PortalCourseSummary {
   id: string;
@@ -26,6 +27,13 @@ interface PortalCourseSummary {
   lesson_count?: number;
   completed_lessons?: number;
   completion_pct?: number;
+  delivery_mode?: string;
+  estimated_hours?: number;
+  chapter_count?: number;
+  topic_count?: number;
+  self_paced_progress_pct?: number | null;
+  quiz_passed?: boolean;
+  best_quiz_score?: number | null;
 }
 
 interface PortalLesson {
@@ -115,6 +123,8 @@ interface PortalCourseDetail {
   teacher_name_en?: string | null;
   teacher_name_ar?: string | null;
   student_completion_pct: number;
+  delivery_mode?: string;
+  chapter_count?: number;
   modules: Array<{
     id: string;
     sequence_order: number;
@@ -163,7 +173,7 @@ export default function PortalLmsCoursePlayer({
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [courseDetail, setCourseDetail] = useState<PortalCourseDetail | null>(null);
   const [activeLesson, setActiveLesson] = useState<PortalLesson | null>(null);
-  const [playerSubTab, setPlayerSubTab] = useState<"lesson" | "assignments" | "qa">("lesson");
+  const [playerSubTab, setPlayerSubTab] = useState<"chapters" | "lesson" | "assignments" | "qa">("lesson");
 
   const [discussions, setDiscussions] = useState<PortalDiscussion[]>([]);
   const [newQTitle, setNewQTitle] = useState("");
@@ -442,9 +452,10 @@ export default function PortalLmsCoursePlayer({
               </div>
             </div>
 
-            <div className="flex gap-1 rounded-xl border bg-slate-50 p-1 dark:border-white/10 dark:bg-slate-950">
+            <div className="flex flex-wrap gap-1 rounded-xl border bg-slate-50 p-1 dark:border-white/10 dark:bg-slate-950">
               {(
                 [
+                  { id: "chapters", en: `🎧 Chapters & Audio${courseDetail.chapter_count ? ` (${courseDetail.chapter_count})` : ""}`, ar: `🎧 الفصول والصوت${courseDetail.chapter_count ? ` (${courseDetail.chapter_count})` : ""}` },
                   { id: "lesson", en: "Lesson Player", ar: "مشغل الدروس" },
                   { id: "assignments", en: `Assignments (${courseDetail.assignments.length})`, ar: `الواجبات (${courseDetail.assignments.length})` },
                   { id: "qa", en: `Q&A (${discussions.length})`, ar: `الأسئلة والنقاش (${discussions.length})` },
@@ -464,6 +475,15 @@ export default function PortalLmsCoursePlayer({
             </div>
           </div>
         </div>
+
+        {/* SUB-TAB 0: PHASE U2 DISTRACTION-FREE SELF-PACED CHAPTER + AUDIO + MASTERY PLAYER */}
+        {playerSubTab === "chapters" && (
+          <SelfPacedChapterPlayer
+            courseId={selectedCourseId}
+            onJoinLiveSession={(sess) => onJoinLiveSession(sess)}
+            onProgressUpdated={() => loadMyCourses()}
+          />
+        )}
 
         {/* SUB-TAB 1: LESSON PLAYER */}
         {playerSubTab === "lesson" && (
@@ -942,6 +962,33 @@ export default function PortalLmsCoursePlayer({
                     {c.subject_name_en ? (isAr ? c.subject_name_ar : c.subject_name_en) : ""}
                     {c.teacher_name_en ? ` · ${isAr ? c.teacher_name_ar || c.teacher_name_en : c.teacher_name_en}` : ""}
                   </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
+                    {c.delivery_mode && (
+                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono font-bold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200">
+                        {c.delivery_mode === "SELF_PACED_CHAPTERS"
+                          ? isAr
+                            ? "تعلم ذاتي"
+                            : "Self-Paced"
+                          : c.delivery_mode === "BLENDED_HYBRID"
+                            ? isAr
+                              ? "تعلم مدمج"
+                              : "Blended Hybrid"
+                            : isAr
+                              ? "مباشر"
+                              : "Live Cohort"}
+                      </span>
+                    )}
+                    {(c.chapter_count ?? 0) > 0 && (
+                      <span className="rounded-full bg-amber-50 px-2 py-0.5 font-bold text-amber-800 dark:bg-amber-500/15 dark:text-amber-200">
+                        🎧 {c.chapter_count} {isAr ? "فصول" : "chapters"}
+                      </span>
+                    )}
+                    {c.quiz_passed && (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
+                        ✓ {isAr ? `مجتاز (${c.best_quiz_score ?? 100}%)` : `Passed (${c.best_quiz_score ?? 100}%)`}
+                      </span>
+                    )}
+                  </div>
                   {typeof c.completion_pct === "number" && (
                     <div className="mt-3">
                       <div className="flex justify-between text-[10px] font-bold text-slate-500">
@@ -957,11 +1004,17 @@ export default function PortalLmsCoursePlayer({
                     type="button"
                     onClick={() => {
                       setSelectedCourseId(c.id);
-                      setPlayerSubTab("lesson");
+                      setPlayerSubTab((c.chapter_count ?? 0) > 0 ? "chapters" : "lesson");
                     }}
                     className="mt-4 w-full rounded-xl bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-500"
                   >
-                    {isAr ? "▶ دخول المقرر والمتابعة" : "▶ Open Course Player"}
+                    {(c.chapter_count ?? 0) > 0
+                      ? isAr
+                        ? "🎧 استئناف القراءة والاستماع"
+                        : "🎧 Resume Chapters & Audio"
+                      : isAr
+                        ? "▶ دخول المقرر والمتابعة"
+                        : "▶ Open Course Player"}
                   </button>
                 </div>
               </div>

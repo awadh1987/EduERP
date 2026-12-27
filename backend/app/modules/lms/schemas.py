@@ -33,6 +33,14 @@ class CourseCreate(BaseModel):
     ] = "ALL_LESSONS_AND_ASSESSMENTS"
     prerequisite_course_id: UUID | None = None
     offline_bundle_enabled: bool = False
+    delivery_mode: Literal["LIVE_COHORT", "SELF_PACED_CHAPTERS", "BLENDED_HYBRID"] = "BLENDED_HYBRID"
+    estimated_hours: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0"), le=Decimal("9999.99"))
+    self_paced_retakes_unlimited: bool = True
+    mastery_pass_percent: Decimal = Field(default=Decimal("70.00"), ge=Decimal("0"), le=Decimal("100"))
+    mastery_exam_template_id: UUID | None = None
+    lifetime_access: bool = True
+    price_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    currency_code: str = Field(default="USD", min_length=2, max_length=8)
 
 
 class CourseUpdate(BaseModel):
@@ -56,6 +64,14 @@ class CourseUpdate(BaseModel):
     ] | None = None
     prerequisite_course_id: UUID | None = None
     offline_bundle_enabled: bool | None = None
+    delivery_mode: Literal["LIVE_COHORT", "SELF_PACED_CHAPTERS", "BLENDED_HYBRID"] | None = None
+    estimated_hours: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("9999.99"))
+    self_paced_retakes_unlimited: bool | None = None
+    mastery_pass_percent: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
+    mastery_exam_template_id: UUID | None = None
+    lifetime_access: bool | None = None
+    price_amount: Decimal | None = Field(default=None, ge=Decimal("0"))
+    currency_code: str | None = Field(default=None, min_length=2, max_length=8)
 
 
 class ModuleCreate(BaseModel):

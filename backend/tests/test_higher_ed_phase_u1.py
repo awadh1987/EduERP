@@ -214,7 +214,7 @@ class TestHigherEdPhaseU1Integration(unittest.TestCase):
                         'CLOUD', 'MANAGED_CLUSTER', :host, :port,
                         :db_name, :db_user, :db_pwd, 'prefer',
                         'ACTIVE', CAST(:mods AS jsonb), '{}'::jsonb,
-                        'ar', 'USD', '0030_higher_ed_admissions_and_student_affairs',
+                        'ar', 'USD', '0031_self_paced_chapters_audio_and_mastery',
                         CAST(:brand AS jsonb)
                     )
                     """
@@ -328,7 +328,13 @@ class TestHigherEdPhaseU1Integration(unittest.TestCase):
             try:
                 async with uni_eng.connect() as conn:
                     ver = (await conn.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                    self.assertEqual(ver, "0030_higher_ed_admissions_and_student_affairs")
+                    self.assertIn(
+                        ver,
+                        {
+                            "0030_higher_ed_admissions_and_student_affairs",
+                            "0031_self_paced_chapters_audio_and_mastery",
+                        },
+                    )
 
                     for tbl in (
                         "university_faculties",

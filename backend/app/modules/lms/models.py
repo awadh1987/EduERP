@@ -82,10 +82,23 @@ class LmsCourse(LmsBase):
         PG_UUID(as_uuid=True), ForeignKey("lms_courses.id", ondelete="SET NULL")
     )
     offline_bundle_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    delivery_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="BLENDED_HYBRID")
+    estimated_hours: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False, default=Decimal("10.00"))
+    self_paced_retakes_unlimited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    mastery_pass_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("70.00"))
+    mastery_exam_template_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("exam_templates.id", ondelete="SET NULL")
+    )
+    lifetime_access: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    price_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
+    currency_code: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     modules: Mapped[list[LmsModule]] = relationship(back_populates="course", cascade="all, delete-orphan")
+    self_paced_chapters: Mapped[list[SelfPacedChapter]] = relationship(
+        back_populates="course", cascade="all, delete-orphan"
+    )
 
 
 class LmsModule(LmsBase):
@@ -596,3 +609,94 @@ class LmsSubmission(LmsBase):
     score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     feedback: Mapped[str | None] = mapped_column(Text)
     graded_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("users.id"))
+
+
+class SelfPacedChapter(LmsBase):
+    """Phase U2 self-paced learning chapter with mental-model process steps and bilingual audio."""
+
+    __tablename__ = "self_paced_chapters"
+    __table_args__ = (
+        CheckConstraint("chapter_order >= 1", name="ck_self_paced_chapters_order"),
+        CheckConstraint("estimated_minutes >= 1", name="ck_self_paced_chapters_minutes"),
+        Index("idx_self_paced_chapters_course_order", "lms_course_id", "chapter_order", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    lms_course_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("lms_courses.id", ondelete="CASCADE"), nullable=False
+    )
+    chapter_order: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    title_ar: Mapped[str] = mapped_column(String(240), nullable=False)
+    title_en: Mapped[str] = mapped_column(String(240), nullable=False)
+    estimated_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    summary_ar: Mapped[str | None] = mapped_column(Text)
+    summary_en: Mapped[str | None] = mapped_column(Text)
+    process_steps_json: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    audio_file_path_ar: Mapped[str | None] = mapped_column(String(500))
+    audio_file_path_en: Mapped[str | None] = mapped_column(String(500))
+    is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    course: Mapped[LmsCourse] = relationship(back_populates="self_paced_chapters")
+    topics: Mapped[list[SelfPacedTopic]] = relationship(back_populates="chapter", cascade="all, delete-orphan")
+
+
+class SelfPacedTopic(LmsBase):
+    """Phase U2 self-paced topic with bilingual markdown, real-world case study, and bilingual audio."""
+
+    __tablename__ = "self_paced_topics"
+    __table_args__ = (
+        CheckConstraint("topic_order >= 1", name="ck_self_paced_topics_order"),
+        Index("idx_self_paced_topics_chapter_order", "chapter_id", "topic_order", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    chapter_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("self_paced_chapters.id", ondelete="CASCADE"), nullable=False
+    )
+    topic_order: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    title_ar: Mapped[str] = mapped_column(String(240), nullable=False)
+    title_en: Mapped[str] = mapped_column(String(240), nullable=False)
+    body_markdown_ar: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    body_markdown_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    real_world_case_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    audio_file_path_ar: Mapped[str | None] = mapped_column(String(500))
+    audio_file_path_en: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    chapter: Mapped[SelfPacedChapter] = relationship(back_populates="topics")
+
+
+class LearnerChapterProgress(LmsBase):
+    """Phase U2 cloud auto-save resume state and mastery final quiz progress per user & course."""
+
+    __tablename__ = "learner_chapter_progress"
+    __table_args__ = (
+        UniqueConstraint("user_id", "lms_course_id", name="uq_learner_chapter_progress_user_course"),
+        Index("idx_learner_chapter_progress_course", "lms_course_id", "quiz_passed", "updated_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    lms_course_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("lms_courses.id", ondelete="CASCADE"), nullable=False
+    )
+    last_chapter_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("self_paced_chapters.id", ondelete="SET NULL")
+    )
+    last_topic_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("self_paced_topics.id", ondelete="SET NULL")
+    )
+    completed_topic_ids_json: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    audio_position_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    scroll_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
+    progress_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
+    quiz_attempts_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    quiz_passed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    best_quiz_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

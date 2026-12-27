@@ -456,6 +456,7 @@ class TestEduPhase4LibraryAndInventory(unittest.IsolatedAsyncioTestCase):
                         "0028_phase_s2_nursery_care_and_group_ops",
                         "0029_institution_program_level_types",
                         "0030_higher_ed_admissions_and_student_affairs",
+                        "0031_self_paced_chapters_audio_and_mastery",
                     },
                 )
 

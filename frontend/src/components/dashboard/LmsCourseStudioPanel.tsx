@@ -13,6 +13,7 @@ import {
 import BookDocumentPreviewModal, {
   type PreviewableDocument,
 } from "@/components/shared/BookDocumentPreviewModal";
+import SelfPacedChaptersStudioTab from "@/components/dashboard/SelfPacedChaptersStudioTab";
 
 interface LmsCourseItem {
   id: string;
@@ -42,9 +43,15 @@ interface LmsCourseItem {
   cover_image_url?: string | null;
   is_published: boolean;
   completion_rule: string;
+  delivery_mode?: "LIVE_COHORT" | "SELF_PACED_CHAPTERS" | "BLENDED_HYBRID";
+  estimated_hours?: number;
+  self_paced_retakes_unlimited?: boolean;
+  mastery_pass_percent?: number;
   module_count?: number;
   lesson_count?: number;
   assignment_count?: number;
+  chapter_count?: number;
+  topic_count?: number;
 }
 
 interface LmsLessonItem {
@@ -193,7 +200,7 @@ interface CourseAnalyticsDetail {
   }>;
 }
 
-type StudioTab = "catalog" | "builder" | "assignments" | "analytics";
+type StudioTab = "catalog" | "builder" | "chapters" | "assignments" | "analytics";
 
 export default function LmsCourseStudioPanel({
   campusId,
@@ -241,6 +248,10 @@ export default function LmsCourseStudioPanel({
     academic_year_id: "",
     academic_term_id: "",
     is_published: true,
+    delivery_mode: "BLENDED_HYBRID" as "LIVE_COHORT" | "SELF_PACED_CHAPTERS" | "BLENDED_HYBRID",
+    estimated_hours: 10,
+    mastery_pass_percent: 70,
+    self_paced_retakes_unlimited: true,
   });
 
   // Builder State
@@ -420,6 +431,10 @@ export default function LmsCourseStudioPanel({
         academic_year_id: course.academic_year_id || "",
         academic_term_id: course.academic_term_id || "",
         is_published: course.is_published,
+        delivery_mode: course.delivery_mode || "BLENDED_HYBRID",
+        estimated_hours: course.estimated_hours ?? 10,
+        mastery_pass_percent: course.mastery_pass_percent ?? 70,
+        self_paced_retakes_unlimited: course.self_paced_retakes_unlimited ?? true,
       });
     } else {
       setCourseForm({
@@ -435,6 +450,10 @@ export default function LmsCourseStudioPanel({
         academic_year_id: String(years[0]?.id || ""),
         academic_term_id: String(terms[0]?.id || ""),
         is_published: true,
+        delivery_mode: "BLENDED_HYBRID",
+        estimated_hours: 10,
+        mastery_pass_percent: 70,
+        self_paced_retakes_unlimited: true,
       });
     }
     setCourseModalOpen(true);
@@ -462,6 +481,10 @@ export default function LmsCourseStudioPanel({
             academic_year_id: courseForm.academic_year_id || undefined,
             academic_term_id: courseForm.academic_term_id || undefined,
             is_published: courseForm.is_published,
+            delivery_mode: courseForm.delivery_mode,
+            estimated_hours: Number(courseForm.estimated_hours) || 10,
+            mastery_pass_percent: Number(courseForm.mastery_pass_percent) || 70,
+            self_paced_retakes_unlimited: courseForm.self_paced_retakes_unlimited,
           }),
         });
       } else {
@@ -482,6 +505,10 @@ export default function LmsCourseStudioPanel({
             academic_year_id: courseForm.academic_year_id || undefined,
             academic_term_id: courseForm.academic_term_id || undefined,
             is_published: courseForm.is_published,
+            delivery_mode: courseForm.delivery_mode,
+            estimated_hours: Number(courseForm.estimated_hours) || 10,
+            mastery_pass_percent: Number(courseForm.mastery_pass_percent) || 70,
+            self_paced_retakes_unlimited: courseForm.self_paced_retakes_unlimited,
           }),
         });
         targetCourseId = created.id;
@@ -720,6 +747,7 @@ export default function LmsCourseStudioPanel({
             [
               { id: "catalog", en: "Courses Catalog", ar: "كتالوج المقررات" },
               { id: "builder", en: "Course Builder", ar: "منشئ المقرر" },
+              { id: "chapters", en: "Self-Paced Chapters & Audio", ar: "الفصول والمحاور الصوتية" },
               { id: "assignments", en: "Assignments & Grading", ar: "الواجبات والتصحيح" },
               { id: "analytics", en: "LMS Analytics", ar: "تحليلات LMS" },
             ] as const
@@ -817,20 +845,38 @@ export default function LmsCourseStudioPanel({
                       👤 {isAr ? c.teacher_name_ar || c.teacher_name_en || "—" : c.teacher_name_en || "—"}
                     </div>
                     <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 font-mono text-[11px] text-slate-500 dark:border-white/10">
-                      <span>{c.module_count ?? 0} {isAr ? "وحدات" : "modules"}</span>
+                      <span>{c.chapter_count ?? 0} {isAr ? "فصول ذاتية" : "chapters"}</span>
                       <span>{c.lesson_count ?? 0} {isAr ? "دروس" : "lessons"}</span>
-                      <span>{c.assignment_count ?? 0} {isAr ? "واجبات" : "tasks"}</span>
+                      <span>{c.estimated_hours ?? 10}h</span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-bold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200">
+                        {c.delivery_mode || "BLENDED_HYBRID"}
+                      </span>
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-200">
+                        {isAr ? `إتقان ${c.mastery_pass_percent ?? 70}%` : `Pass ${c.mastery_pass_percent ?? 70}%`}
+                      </span>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
                           setSelectedCourseId(c.id);
+                          setTab("chapters");
+                        }}
+                        className="flex-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-bold text-white hover:bg-emerald-500"
+                      >
+                        {isAr ? "🎧 الفصول والصوت" : "🎧 Chapters & Audio"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCourseId(c.id);
                           setTab("builder");
                         }}
-                        className="flex-1 rounded-xl bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-500"
+                        className="rounded-xl bg-indigo-600 px-2.5 py-1.5 font-bold text-white hover:bg-indigo-500"
                       >
-                        {isAr ? "فتح المنشئ" : "Open Builder"}
+                        {isAr ? "الوحدات" : "Modules"}
                       </button>
                       <button
                         type="button"
@@ -1069,6 +1115,16 @@ export default function LmsCourseStudioPanel({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 2B: SELF-PACED CHAPTERS, AUDIO & MASTERY QUIZ BUILDER */}
+      {tab === "chapters" && (
+        <SelfPacedChaptersStudioTab
+          courses={courses}
+          selectedCourseId={selectedCourseId}
+          onSelectCourse={setSelectedCourseId}
+          onChanged={loadBaseData}
+        />
       )}
 
       {/* TAB 3: ASSIGNMENTS & GRADING QUEUE */}
@@ -1434,6 +1490,54 @@ export default function LmsCourseStudioPanel({
               <option key={String(t.id)} value={String(t.id)}>{String(isAr ? t.name_ar : t.name_en)}</option>
             ))}
           </select>
+          <select
+            value={courseForm.delivery_mode}
+            onChange={(e) =>
+              setCourseForm({
+                ...courseForm,
+                delivery_mode: e.target.value as "LIVE_COHORT" | "SELF_PACED_CHAPTERS" | "BLENDED_HYBRID",
+              })
+            }
+            className="rounded-xl border px-3 py-2 font-semibold dark:border-white/10 dark:bg-slate-950"
+          >
+            <option value="BLENDED_HYBRID">
+              {isAr ? "مدمج (فصول ذاتية + محاضرات مباشرة)" : "BLENDED_HYBRID (Self-Paced + Live)"}
+            </option>
+            <option value="SELF_PACED_CHAPTERS">
+              {isAr ? "تعلم ذاتي بالفصول والصوت فقط" : "SELF_PACED_CHAPTERS (Self-Paced Only)"}
+            </option>
+            <option value="LIVE_COHORT">
+              {isAr ? "دفعات محاضرات مباشرة" : "LIVE_COHORT (Live Classroom)"}
+            </option>
+          </select>
+          <input
+            type="number"
+            min={0}
+            step="0.5"
+            value={courseForm.estimated_hours}
+            onChange={(e) => setCourseForm({ ...courseForm, estimated_hours: Number(e.target.value) || 0 })}
+            placeholder={isAr ? "الساعات التقديرية (مثال: 10)" : "Estimated Hours (e.g. 10)"}
+            className="rounded-xl border px-3 py-2 font-mono dark:border-white/10 dark:bg-slate-950"
+          />
+          <input
+            type="number"
+            min={0}
+            max={100}
+            value={courseForm.mastery_pass_percent}
+            onChange={(e) => setCourseForm({ ...courseForm, mastery_pass_percent: Number(e.target.value) || 70 })}
+            placeholder={isAr ? "نسبة النجاح في اختبار الإتقان %" : "Mastery Pass % (default 70)"}
+            className="rounded-xl border px-3 py-2 font-mono dark:border-white/10 dark:bg-slate-950"
+          />
+          <label className="flex items-center gap-2 font-semibold">
+            <input
+              type="checkbox"
+              checked={courseForm.self_paced_retakes_unlimited}
+              onChange={(e) =>
+                setCourseForm({ ...courseForm, self_paced_retakes_unlimited: e.target.checked })
+              }
+            />
+            <span>{isAr ? "إعادة مجانية غير محدودة لاختبار الإتقان" : "Unlimited Free Mastery Retakes"}</span>
+          </label>
           <div className="sm:col-span-2">
             <label className="block text-[10px] font-semibold text-slate-500">
               {isAr ? "صورة غلاف المقرر (PNG/JPG/WebP)" : "Course Cover Image (PNG/JPG/WebP)"}
