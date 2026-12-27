@@ -37,7 +37,7 @@ export const DEFAULT_BRANDING: SchoolBranding = {
   brand_name_en: "Al-Noor International Academy",
   brand_name_ar: "أكاديمية النور الدولية",
   logo_light_url: "/assets/default-school-logo.svg",
-  favicon_url: "/assets/default-favicon.ico",
+  favicon_url: "/assets/default-school-logo.svg",
   primary_color: "#1E3A8A",
   secondary_color: "#0D9488",
   accent_color: "#D97706",
@@ -182,6 +182,17 @@ export async function clientApiFetch<T>(
       const err = await res.json();
       if (typeof err?.detail === "string") {
         message = err.detail;
+      } else if (err?.detail && typeof err.detail === "object" && !Array.isArray(err.detail)) {
+        message =
+          (locale === "ar" ? err.detail.message_ar : err.detail.message_en) ||
+          err.detail.message_en ||
+          err.detail.message_ar ||
+          message;
+      } else if (Array.isArray(err?.detail) && err.detail.length > 0) {
+        const first = err.detail[0];
+        if (typeof first?.msg === "string") {
+          message = first.loc ? `${first.loc.slice(-1)[0]}: ${first.msg}` : first.msg;
+        }
       }
     } catch {
       // ignore json parse error

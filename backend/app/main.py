@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -74,6 +75,11 @@ ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 ALLOW_CREDENTIALS = "*" not in ALLOWED_ORIGINS
+ALLOW_ORIGIN_REGEX = (
+    rf"^https://([a-z0-9-]+\.)?{re.escape(settings.BASE_DOMAIN)}$"
+    if settings.BASE_DOMAIN
+    else None
+)
 
 
 @asynccontextmanager
@@ -97,6 +103,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=ALLOW_ORIGIN_REGEX,
     allow_credentials=ALLOW_CREDENTIALS,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const INTERNAL_API_URL = process.env.INTERNAL_API_URL || "http://api:8000";
+const INTERNAL_API_URL =
+  process.env.INTERNAL_API_URL ||
+  process.env.INTERNAL_API_BASE_URL ||
+  "http://127.0.0.1:8120";
 
 export async function PATCH(
   request: NextRequest,

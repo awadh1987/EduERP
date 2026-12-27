@@ -1374,8 +1374,8 @@ async def provision_self_registered_tenant_async(
 
     from app.core.billing_gate import invalidate_billing_entitlements_cache
     from app.core.tenancy import ControlSessionLocal, invalidate_tenant_cache, settings
-    from manage import _direct_pg_target, _run_alembic_upgrade_head
-    from seed_tenant import seed_tenant_database
+    from manage import _direct_pg_target, _fetch_tenant_alembic_version, _run_alembic_upgrade_head
+    from seed_tenant import build_default_tenant_branding_config, seed_tenant_database
 
     _logger = _logging.getLogger("eduerp.onboarding.provisioning")
 
@@ -1534,8 +1534,9 @@ async def provision_self_registered_tenant_async(
             db_name = f"tenant_{safe_ident}"[:63]
             db_user = f"usr_{safe_ident}"[:63]
             db_password = secrets.token_urlsafe(24)
-            db_host = "pgbouncer"
-            db_port = 6432
+            ctrl_parsed = _urlparse(settings.CONTROL_DATABASE_URL.replace("+asyncpg", ""))
+            db_host = (os.getenv("MANAGED_TENANT_DB_HOST") or ctrl_parsed.hostname or "pgbouncer").strip()
+            db_port = int(os.getenv("MANAGED_TENANT_DB_PORT") or ctrl_parsed.port or 6432)
             db_ssl_mode = "prefer"
 
             if provision_db_fn is not None:
@@ -1545,11 +1546,12 @@ async def provision_self_registered_tenant_async(
                 )
             else:
                 admin_parsed = _urlparse(settings.POSTGRES_ADMIN_URL.replace("+asyncpg", ""))
+                admin_user = admin_parsed.username or "erp_admin"
                 admin_conn = await asyncpg.connect(
                     host=admin_parsed.hostname or "postgres",
                     port=admin_parsed.port or 5432,
                     database=(admin_parsed.path or "/postgres").lstrip("/") or "postgres",
-                    user=admin_parsed.username or "erp_admin",
+                    user=admin_user,
                     password=admin_parsed.password or "",
                     timeout=15.0,
                 )
@@ -1562,6 +1564,8 @@ async def provision_self_registered_tenant_async(
                         await admin_conn.execute(
                             f"CREATE ROLE {db_user} WITH LOGIN PASSWORD '{escaped_pwd}'"
                         )
+                    if admin_user != db_user:
+                        await admin_conn.execute(f"GRANT {db_user} TO {admin_user}")
                     db_exists = await admin_conn.fetchval(
                         "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", db_name
                     )
@@ -1573,6 +1577,12 @@ async def provision_self_registered_tenant_async(
         db_password_encrypted = encrypt_secret(db_password)
         plan_modules = dict(plan_row["included_modules_json"] or {})
         plan_modules["public_school_mode"] = reg["institution_sector"] == "PUBLIC"
+        initial_branding_cfg = build_default_tenant_branding_config(
+            name_en=reg["school_name_en"],
+            name_ar=reg["school_name_ar"],
+            tenant_slug=slug,
+            hide_platform_branding=bool(plan_row["hide_platform_branding"]),
+        )
 
         # 3. Create Control-Plane Tenant Record
         async with ControlSessionLocal() as ctrl_db:
@@ -1589,6 +1599,7 @@ async def provision_self_registered_tenant_async(
                             db_host, db_port, db_name, db_user, db_password_encrypted,
                             db_ssl_mode, db_ca_cert_encrypted, db_pool_size, db_max_overflow,
                             db_statement_cache_size, status, enabled_modules,
+                            branding_config,
                             default_locale, currency_code, hide_platform_branding,
                             storage_quota_mb
                         )
@@ -1601,6 +1612,7 @@ async def provision_self_registered_tenant_async(
                             :db_host, :db_port, :db_name, :db_user, :db_pwd_enc,
                             :db_ssl, :db_ca_enc, :pool_size, :max_overflow,
                             0, 'PROVISIONING', CAST(:enabled_modules AS jsonb),
+                            CAST(:branding_config AS jsonb),
                             :locale, :currency, :hide_branding, :storage_quota
                         )
                         RETURNING id::text
@@ -1628,6 +1640,7 @@ async def provision_self_registered_tenant_async(
                         "pool_size": pool_size,
                         "max_overflow": max_overflow,
                         "enabled_modules": json.dumps(plan_modules),
+                        "branding_config": json.dumps(initial_branding_cfg, ensure_ascii=False),
                         "locale": reg["default_locale"],
                         "currency": reg["currency_code"],
                         "hide_branding": bool(plan_row["hide_platform_branding"]),
@@ -1660,7 +1673,17 @@ async def provision_self_registered_tenant_async(
             if proc.returncode != 0:
                 err_txt = (proc.stderr or proc.stdout or "Alembic tenant upgrade failed").strip()
                 raise RuntimeError(f"Tenant schema migration failed: {err_txt[:300]}")
-            applied_rev = LATEST_TENANT_SCHEMA_VERSION
+            applied_rev = (
+                await _fetch_tenant_alembic_version(
+                    host=direct_host,
+                    port=direct_port,
+                    database=db_name,
+                    user=db_user,
+                    password=db_password,
+                    ssl_mode=db_ssl_mode,
+                )
+                or LATEST_TENANT_SCHEMA_VERSION
+            )
         mig_duration_ms = max(1, int((time.perf_counter() - mig_started) * 1000))
 
         async with ControlSessionLocal() as ctrl_db:

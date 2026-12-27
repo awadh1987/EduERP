@@ -10,9 +10,43 @@ import {
   type NextLandingMotionConfig,
 } from "@/lib/phaseE91LandingMotionApi";
 
+function resolveInternalApiUrl(): string {
+  return (
+    process.env.INTERNAL_API_URL ||
+    process.env.INTERNAL_API_BASE_URL ||
+    "http://127.0.0.1:8120"
+  ).replace(/\/+$/, "");
+}
+
+function getBaseDomain(): string {
+  return (process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online")
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+/, "");
+}
+
 function isRootPlatformHost(host: string): boolean {
   const clean = (host || "").toLowerCase().split(":")[0];
-  return clean === "edu-ye.online" || clean === "www.edu-ye.online";
+  const base = getBaseDomain();
+  return clean === base || clean === `www.${base}` || clean === "localhost" || clean === "127.0.0.1";
+}
+
+function resolveTenantSlugFromHost(host: string, explicitSlug: string | null): string | null {
+  if (explicitSlug && explicitSlug.trim()) {
+    return explicitSlug.trim().toLowerCase();
+  }
+  const clean = (host || "").toLowerCase().split(":")[0];
+  const base = getBaseDomain();
+  if (!clean || isRootPlatformHost(clean)) {
+    return null;
+  }
+  if (clean.endsWith(`.${base}`)) {
+    const sub = clean.slice(0, -(base.length + 1));
+    if (sub && !sub.includes(".")) {
+      return sub;
+    }
+  }
+  return null;
 }
 
 async function fetchPlatformMotion(): Promise<{
@@ -21,10 +55,10 @@ async function fetchPlatformMotion(): Promise<{
   logo_light_url?: string | null;
   landing_motion_config: NextLandingMotionConfig;
 }> {
-  const apiInternalUrl = process.env.INTERNAL_API_URL || "http://api:8000";
+  const apiInternalUrl = resolveInternalApiUrl();
   try {
     const res = await fetch(`${apiInternalUrl}/api/v1/platform/landing-motion`, {
-      next: { revalidate: 60 },
+      cache: "no-store",
     });
     if (res.ok) {
       const data = await res.json();
@@ -45,14 +79,21 @@ async function fetchPlatformMotion(): Promise<{
 
 async function fetchSchoolLandingPage(): Promise<SchoolLandingData> {
   const hdrs = await headers();
-  const host = hdrs.get("host") || "";
-  const tenantSlug = hdrs.get("x-tenant-slug") || host.split(".")[0] || "future-academy-ye";
-  const apiInternalUrl = process.env.INTERNAL_API_URL || "http://api:8000";
+  const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
+  const tenantSlug = resolveTenantSlugFromHost(host, hdrs.get("x-tenant-slug"));
+  const apiInternalUrl = resolveInternalApiUrl();
 
   try {
+    const reqHeaders: Record<string, string> = {
+      Host: host,
+      "X-Forwarded-Host": host,
+    };
+    if (tenantSlug) {
+      reqHeaders["X-Tenant-Slug"] = tenantSlug;
+    }
     const res = await fetch(`${apiInternalUrl}/api/v1/cms/landing-page`, {
-      headers: { Host: host, "X-Tenant-Slug": tenantSlug },
-      next: { revalidate: 60 },
+      headers: reqHeaders,
+      cache: "no-store",
     });
     if (res.ok) {
       return (await res.json()) as SchoolLandingData;
@@ -69,13 +110,21 @@ async function fetchTenantLandingMotion(
   schoolNameAr: string,
 ): Promise<NextLandingMotionConfig> {
   const hdrs = await headers();
-  const host = hdrs.get("host") || "";
-  const apiInternalUrl = process.env.INTERNAL_API_URL || "http://api:8000";
+  const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
+  const resolvedSlug = resolveTenantSlugFromHost(host, hdrs.get("x-tenant-slug")) || tenantSlug;
+  const apiInternalUrl = resolveInternalApiUrl();
 
   try {
+    const reqHeaders: Record<string, string> = {
+      Host: host,
+      "X-Forwarded-Host": host,
+    };
+    if (resolvedSlug) {
+      reqHeaders["X-Tenant-Slug"] = resolvedSlug;
+    }
     const res = await fetch(`${apiInternalUrl}/api/v1/public/cms/landing-motion`, {
-      headers: { Host: host, "X-Tenant-Slug": tenantSlug },
-      next: { revalidate: 60 },
+      headers: reqHeaders,
+      cache: "no-store",
     });
     if (res.ok) {
       const data = await res.json();
@@ -86,12 +135,12 @@ async function fetchTenantLandingMotion(
   } catch {
     // Offline fallback
   }
-  return buildDefaultNextTenantDeck(tenantSlug, schoolNameEn, schoolNameAr);
+  return buildDefaultNextTenantDeck(resolvedSlug, schoolNameEn, schoolNameAr);
 }
 
 export default async function HomePage() {
   const hdrs = await headers();
-  const host = hdrs.get("host") || "";
+  const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
   const explicitTenant = hdrs.get("x-tenant-slug");
 
   if (isRootPlatformHost(host) && !explicitTenant) {

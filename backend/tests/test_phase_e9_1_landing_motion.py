@@ -297,6 +297,43 @@ class TestPhaseE91SecurityAndSchema(unittest.TestCase):
         self.assertEqual(custom_scope["scope"], "tenant")
         self.assertEqual(custom_scope["custom_domain"], "portal.futureacademy.edu.ye")
 
+    def test_seed_tenant_media_assets_creates_confined_logo_favicon_and_slides(self) -> None:
+        from seed_tenant import build_default_tenant_branding_config, seed_tenant_media_assets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seeded = seed_tenant_media_assets(
+                "alwaha",
+                institution_sector="PRIVATE",
+                media_root=root,
+            )
+            self.assertEqual(seeded["logo_light_url"], "/media/alwaha/branding/default-school-logo.svg")
+            self.assertEqual(seeded["favicon_url"], "/media/alwaha/branding/default-favicon.svg")
+            self.assertTrue((root / "alwaha" / "branding" / "default-school-logo.svg").is_file())
+            self.assertTrue((root / "alwaha" / "branding" / "default-favicon.svg").is_file())
+            for slide_name in (
+                "campus-panorama.jpg",
+                "stem-lab.jpg",
+                "admissions-welcome.jpg",
+                "library-hall.jpg",
+            ):
+                slide_path = root / "alwaha" / "landing" / slide_name
+                self.assertTrue(slide_path.is_file(), f"Missing seeded slide: {slide_name}")
+                self.assertGreater(slide_path.stat().st_size, 0)
+
+            cfg = build_default_tenant_branding_config(
+                name_en="Al-Waha International School",
+                name_ar="مدارس الواحة الدولية",
+                tenant_slug="alwaha",
+            )
+            self.assertEqual(cfg["brand_name_en"], "Al-Waha International School")
+            self.assertEqual(cfg["brand_name_ar"], "مدارس الواحة الدولية")
+            self.assertEqual(cfg["logo_light_url"], "/media/alwaha/branding/default-school-logo.svg")
+            self.assertEqual(cfg["favicon_url"], "/media/alwaha/branding/default-favicon.svg")
+
+            with self.assertRaises(ValueError):
+                seed_tenant_media_assets("../escape", media_root=root)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -45,7 +45,7 @@ from app.core.tenancy import (
     settings,
     verify_external_db_connection,
 )
-from seed_tenant import seed_tenant_database
+from seed_tenant import build_default_tenant_branding_config, seed_tenant_database
 
 BACKEND_DIR = Path(__file__).resolve().parent
 ALEMBIC_TENANT_INI = BACKEND_DIR / "alembic_tenant.ini"
@@ -357,17 +357,19 @@ async def provision_tenant_cli(args: argparse.Namespace) -> int:
         db_name = _validate_identifier(f"tenant_{safe_ident}"[:63], "db_name")
         db_user = _validate_identifier(f"usr_{safe_ident}"[:63], "db_user")
         db_password = secrets.token_urlsafe(24)
-        db_host = "pgbouncer"
-        db_port = 6432
+        ctrl_parsed = urlparse(settings.CONTROL_DATABASE_URL.replace("+asyncpg", ""))
+        db_host = (os.getenv("MANAGED_TENANT_DB_HOST") or ctrl_parsed.hostname or "pgbouncer").strip()
+        db_port = int(os.getenv("MANAGED_TENANT_DB_PORT") or ctrl_parsed.port or 6432)
         db_ssl_mode = "prefer"
         provisioning_mode = "MANAGED_CLUSTER"
 
         admin_parsed = urlparse(settings.POSTGRES_ADMIN_URL.replace("+asyncpg", ""))
+        admin_user = admin_parsed.username or "erp_admin"
         admin_conn = await asyncpg.connect(
             host=admin_parsed.hostname or "postgres",
             port=admin_parsed.port or 5432,
             database=(admin_parsed.path or "/postgres").lstrip("/") or "postgres",
-            user=admin_parsed.username or "erp_admin",
+            user=admin_user,
             password=admin_parsed.password or "",
             timeout=15.0,
         )
@@ -380,6 +382,8 @@ async def provision_tenant_cli(args: argparse.Namespace) -> int:
                 # Identifiers are strictly regex-validated via _validate_identifier above
                 escaped_pwd = db_password.replace("'", "''")
                 await admin_conn.execute(f"CREATE ROLE {db_user} WITH LOGIN PASSWORD '{escaped_pwd}'")
+            if admin_user != db_user:
+                await admin_conn.execute(f"GRANT {db_user} TO {admin_user}")
             db_exists = await admin_conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)",
                 db_name,
@@ -399,6 +403,12 @@ async def provision_tenant_cli(args: argparse.Namespace) -> int:
         "hr": True,
         "public_school_mode": args.sector == "PUBLIC",
     }
+    initial_branding_cfg = build_default_tenant_branding_config(
+        name_en=args.name_en.strip(),
+        name_ar=args.name_ar.strip(),
+        tenant_slug=slug,
+        hide_platform_branding=bool(args.hide_platform_branding),
+    )
 
     async with ControlSessionLocal() as ctrl_db:
         tenant_id = (
@@ -410,7 +420,8 @@ async def provision_tenant_cli(args: argparse.Namespace) -> int:
                         institution_type, institution_sector, deployment_mode,
                         db_provisioning_mode, db_host, db_port, db_name,
                         db_user, db_password_encrypted, db_ssl_mode,
-                        status, enabled_modules, default_locale, currency_code,
+                        status, enabled_modules, branding_config,
+                        default_locale, currency_code,
                         hide_platform_branding, storage_quota_mb
                     )
                     VALUES (
@@ -419,6 +430,7 @@ async def provision_tenant_cli(args: argparse.Namespace) -> int:
                         :db_provisioning_mode, :db_host, :db_port, :db_name,
                         :db_user, :db_password_encrypted, :db_ssl_mode,
                         'PROVISIONING', CAST(:enabled_modules AS jsonb),
+                        CAST(:branding_config AS jsonb),
                         :default_locale, :currency_code,
                         :hide_platform_branding, :storage_quota_mb
                     )
@@ -441,6 +453,7 @@ async def provision_tenant_cli(args: argparse.Namespace) -> int:
                     "db_password_encrypted": encrypted_pwd,
                     "db_ssl_mode": db_ssl_mode,
                     "enabled_modules": json.dumps(enabled_modules),
+                    "branding_config": json.dumps(initial_branding_cfg, ensure_ascii=False),
                     "default_locale": args.locale,
                     "currency_code": args.currency.upper(),
                     "hide_platform_branding": bool(args.hide_platform_branding),
@@ -482,6 +495,7 @@ async def provision_tenant_cli(args: argparse.Namespace) -> int:
         institution_type=args.institution_type,
         name_en=args.name_en.strip(),
         name_ar=args.name_ar.strip(),
+        tenant_slug=slug,
     )
 
     async with ControlSessionLocal() as ctrl_db:

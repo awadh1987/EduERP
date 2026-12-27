@@ -1,10 +1,177 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.grade_matrix import CANONICAL_23_GRADES, SEPARATED_35_GRADE_MATRIX
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_TENANT_SLUG_SAFE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+
+_FALLBACK_SCHOOL_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+  <rect width="40" height="40" rx="10" fill="url(#g)"/>
+  <path d="M20 9L8 15l12 6 12-6-12-6zm-8 9.2v6.3c0 2.5 3.6 4.5 8 4.5s8-2 8-4.5v-6.3l-8 4-8-4z" fill="#fff"/>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1E3A8A"/>
+      <stop offset="1" stop-color="#0D9488"/>
+    </linearGradient>
+  </defs>
+</svg>
+"""
+
+
+def _resolve_media_root(media_root: Path | None = None) -> Path:
+    if media_root is not None:
+        return Path(media_root)
+    env_root = (os.getenv("MEDIA_ROOT") or "").strip()
+    if env_root:
+        return Path(env_root)
+    repo_media = _REPO_ROOT / "media"
+    if repo_media.exists():
+        return repo_media
+    return Path("/app/media")
+
+
+def _first_existing_path(candidates: list[Path]) -> Path | None:
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def seed_tenant_media_assets(
+    tenant_slug: str,
+    *,
+    institution_sector: str = "PRIVATE",
+    media_root: Path | None = None,
+    media_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Seeds real default logo, favicon, and panoramic landing images for a tenant under MEDIA_ROOT.
+
+    Files are strictly confined to `{MEDIA_ROOT}/{slug}/branding/` and `{MEDIA_ROOT}/{slug}/landing/`.
+    Existing non-empty customized files are never overwritten.
+    """
+    slug = (tenant_slug or "").strip().lower()
+    if not _TENANT_SLUG_SAFE_RE.fullmatch(slug) or slug == "platform":
+        raise ValueError(f"Invalid tenant_slug for media seeding: {tenant_slug!r}")
+
+    root = _resolve_media_root(media_root)
+    base_url = (media_base_url or os.getenv("MEDIA_BASE_URL", "/media")).rstrip("/")
+
+    branding_dir = (root / slug / "branding").resolve()
+    landing_dir = (root / slug / "landing").resolve()
+    root_resolved = root.resolve()
+    branding_dir.mkdir(parents=True, exist_ok=True)
+    landing_dir.mkdir(parents=True, exist_ok=True)
+    if not branding_dir.is_relative_to(root_resolved) or not landing_dir.is_relative_to(root_resolved):
+        raise ValueError("Seeded tenant media directories escaped MEDIA_ROOT boundary.")
+
+    logo_source = _first_existing_path(
+        [
+            _REPO_ROOT / "frontend" / "public" / "assets" / "default-school-logo.svg",
+            root / "platform" / "branding" / "logo-light.svg",
+        ]
+    )
+    for filename in ("default-school-logo.svg", "default-favicon.svg"):
+        dest = branding_dir / filename
+        if not dest.exists() or dest.stat().st_size == 0:
+            if logo_source is not None:
+                shutil.copyfile(logo_source, dest)
+            else:
+                dest.write_text(_FALLBACK_SCHOOL_LOGO_SVG, encoding="utf-8")
+
+    src_images = _REPO_ROOT / "src" / "assets" / "images"
+    platform_landing = root / "platform" / "landing"
+
+    slide_templates: dict[str, list[Path]] = {
+        "campus-panorama.jpg": [
+            src_images / "school_campus_hero_1798129782778.jpg",
+            platform_landing / "platform-campus-edge-panorama.jpg",
+            platform_landing / "platform-multitenant-panorama.jpg",
+        ],
+        "stem-lab.jpg": [
+            src_images / "stem_lab_program_1798129785223.jpg",
+            platform_landing / "platform-ai-copilot-panorama.jpg",
+        ],
+        "science-labs.jpg": [
+            src_images / "stem_lab_program_1798129785223.jpg",
+            platform_landing / "platform-ai-copilot-panorama.jpg",
+        ],
+        "admissions-welcome.jpg": [
+            src_images / "platform_online_learning_panorama_1798329587372.jpg",
+            platform_landing / "platform-online-learning-panorama.jpg",
+        ],
+        "library-hall.jpg": [
+            src_images / "school_library_hall_1798129786036.jpg",
+            platform_landing / "platform-multitenant-panorama.jpg",
+        ],
+    }
+
+    target_slides = (
+        ("campus-panorama.jpg", "science-labs.jpg", "library-hall.jpg")
+        if (institution_sector or "").upper() == "PUBLIC"
+        else ("campus-panorama.jpg", "stem-lab.jpg", "admissions-welcome.jpg", "library-hall.jpg")
+    )
+
+    seeded_slides: list[str] = []
+    for filename in target_slides:
+        dest = landing_dir / filename
+        if not dest.exists() or dest.stat().st_size == 0:
+            src = _first_existing_path(slide_templates[filename])
+            if src is not None:
+                shutil.copyfile(src, dest)
+        if dest.exists() and dest.stat().st_size > 0:
+            seeded_slides.append(f"{base_url}/{slug}/landing/{filename}")
+
+    return {
+        "logo_light_url": f"{base_url}/{slug}/branding/default-school-logo.svg",
+        "favicon_url": f"{base_url}/{slug}/branding/default-favicon.svg",
+        "apple_touch_icon_url": f"{base_url}/{slug}/branding/default-school-logo.svg",
+        "landing_urls": seeded_slides,
+    }
+
+
+def build_default_tenant_branding_config(
+    *,
+    name_en: str,
+    name_ar: str,
+    tenant_slug: str | None = None,
+    hide_platform_branding: bool = False,
+    media_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Returns canonical initial branding payload synced across tenant DB and Control Plane."""
+    base_url = (media_base_url or os.getenv("MEDIA_BASE_URL", "/media")).rstrip("/")
+    slug = (tenant_slug or "").strip().lower()
+    if slug and _TENANT_SLUG_SAFE_RE.fullmatch(slug) and slug != "platform":
+        logo_url = f"{base_url}/{slug}/branding/default-school-logo.svg"
+        favicon_url = f"{base_url}/{slug}/branding/default-favicon.svg"
+    else:
+        logo_url = "/assets/default-school-logo.svg"
+        favicon_url = "/assets/default-school-logo.svg"
+
+    return {
+        "brand_name_en": name_en,
+        "brand_name_ar": name_ar,
+        "logo_light_url": logo_url,
+        "favicon_url": favicon_url,
+        "apple_touch_icon_url": logo_url,
+        "primary_color": "#1E3A8A",
+        "secondary_color": "#0D9488",
+        "accent_color": "#D97706",
+        "hide_platform_branding": bool(hide_platform_branding),
+    }
 
 BILINGUAL_CHART_OF_ACCOUNTS = [
     ("1000", "Assets", "الأصول", "ASSET", None),
@@ -151,6 +318,23 @@ async def seed_tenant_database(
     tenant_slug: str | None = None,
     seed_lms: bool = False,
 ) -> None:
+    seeded_media: dict[str, Any] | None = None
+    if tenant_slug:
+        seeded_media = seed_tenant_media_assets(
+            tenant_slug,
+            institution_sector=institution_sector,
+        )
+
+    branding_defaults = build_default_tenant_branding_config(
+        name_en=name_en,
+        name_ar=name_ar,
+        tenant_slug=tenant_slug,
+    )
+    if seeded_media:
+        branding_defaults["logo_light_url"] = seeded_media["logo_light_url"]
+        branding_defaults["favicon_url"] = seeded_media["favicon_url"]
+        branding_defaults["apple_touch_icon_url"] = seeded_media["apple_touch_icon_url"]
+
     engine = create_async_engine(tenant_db_url, connect_args={"statement_cache_size": 0})
     async with engine.begin() as conn:
         await conn.execute(
@@ -164,16 +348,62 @@ async def seed_tenant_database(
             {"name_en": f"{name_en} - Main Campus", "name_ar": f"{name_ar} - الفرع الرئيسي"},
         )
 
-        await conn.execute(
-            text(
-                """
-                INSERT INTO school_branding_settings (campus_id, brand_name_en, brand_name_ar)
-                VALUES (NULL, :name_en, :name_ar)
-                ON CONFLICT DO NOTHING
-                """
-            ),
-            {"name_en": name_en, "name_ar": name_ar},
-        )
+        existing_brand = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT id::text, logo_light_url, favicon_url
+                    FROM school_branding_settings
+                    WHERE campus_id IS NULL
+                    LIMIT 1
+                    """
+                )
+            )
+        ).mappings().first()
+        if not existing_brand:
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO school_branding_settings (
+                        campus_id, brand_name_en, brand_name_ar,
+                        logo_light_url, favicon_url, apple_touch_icon_url
+                    )
+                    VALUES (
+                        NULL, :name_en, :name_ar,
+                        :logo_light_url, :favicon_url, :apple_touch_icon_url
+                    )
+                    """
+                ),
+                {
+                    "name_en": name_en,
+                    "name_ar": name_ar,
+                    "logo_light_url": branding_defaults["logo_light_url"],
+                    "favicon_url": branding_defaults["favicon_url"],
+                    "apple_touch_icon_url": branding_defaults["apple_touch_icon_url"],
+                },
+            )
+        elif existing_brand["favicon_url"] == "/assets/default-favicon.ico":
+            await conn.execute(
+                text(
+                    """
+                    UPDATE school_branding_settings
+                    SET logo_light_url = CASE
+                            WHEN logo_light_url = '/assets/default-school-logo.svg' THEN :logo_light_url
+                            ELSE logo_light_url
+                        END,
+                        favicon_url = :favicon_url,
+                        apple_touch_icon_url = COALESCE(apple_touch_icon_url, :apple_touch_icon_url),
+                        updated_at = NOW()
+                    WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {
+                    "id": existing_brand["id"],
+                    "logo_light_url": branding_defaults["logo_light_url"],
+                    "favicon_url": branding_defaults["favicon_url"],
+                    "apple_touch_icon_url": branding_defaults["apple_touch_icon_url"],
+                },
+            )
 
         code_to_id: dict[str, str] = {}
         for code, acc_en, acc_ar, acc_type, parent_code in BILINGUAL_CHART_OF_ACCOUNTS:
@@ -284,34 +514,69 @@ async def seed_tenant_database(
             grade_id_by_code[g.code] = gid
 
         for sec in SEPARATED_35_GRADE_MATRIX:
-            await conn.execute(
-                text(
-                    """
-                    INSERT INTO sections (
-                        campus_id, program_grade_id, academic_year_id,
-                        code, name_en, name_ar, gender_scope, capacity
-                    )
-                    VALUES (
-                        :campus_id, :pg_id, :ay_id,
-                        :code, :name_en, :name_ar, :gender_scope, :capacity
-                    )
-                    ON CONFLICT (campus_id, program_grade_id, academic_year_id, code) DO UPDATE
-                    SET gender_scope = EXCLUDED.gender_scope,
-                        name_en = EXCLUDED.name_en,
-                        name_ar = EXCLUDED.name_ar
-                    """
-                ),
-                {
-                    "campus_id": campus_id,
-                    "pg_id": grade_id_by_code[sec.grade_code],
-                    "ay_id": ay_id,
-                    "code": sec.section_code,
-                    "name_en": sec.section_name_en,
-                    "name_ar": sec.section_name_ar,
-                    "gender_scope": sec.gender_scope,
-                    "capacity": sec.default_capacity,
-                },
-            )
+            pg_id = grade_id_by_code[sec.grade_code]
+            existing_sec_id = (
+                await conn.execute(
+                    text(
+                        """
+                        SELECT id FROM sections
+                        WHERE program_grade_id = :pg_id
+                          AND academic_year_id = :ay_id
+                          AND section_code = :section_code
+                        LIMIT 1
+                        """
+                    ),
+                    {
+                        "pg_id": pg_id,
+                        "ay_id": ay_id,
+                        "section_code": sec.section_code,
+                    },
+                )
+            ).scalar_one_or_none()
+            if existing_sec_id:
+                await conn.execute(
+                    text(
+                        """
+                        UPDATE sections
+                        SET gender_scope = :gender_scope,
+                            name_en = :name_en,
+                            name_ar = :name_ar,
+                            capacity = :capacity
+                        WHERE id = :sid
+                        """
+                    ),
+                    {
+                        "sid": existing_sec_id,
+                        "gender_scope": sec.gender_scope,
+                        "name_en": sec.section_name_en,
+                        "name_ar": sec.section_name_ar,
+                        "capacity": sec.default_capacity,
+                    },
+                )
+            else:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO sections (
+                            program_grade_id, academic_year_id,
+                            section_code, name_en, name_ar, gender_scope, capacity
+                        )
+                        VALUES (
+                            :pg_id, :ay_id,
+                            :section_code, :name_en, :name_ar, :gender_scope, :capacity
+                        )
+                        """
+                    ),
+                    {
+                        "pg_id": pg_id,
+                        "ay_id": ay_id,
+                        "section_code": sec.section_code,
+                        "name_en": sec.section_name_en,
+                        "name_ar": sec.section_name_ar,
+                        "gender_scope": sec.gender_scope,
+                        "capacity": sec.default_capacity,
+                    },
+                )
 
         if seed_lms and tenant_slug:
             term_id = (
@@ -362,7 +627,6 @@ async def seed_tenant_database(
 
         # Seed default bilingual Panoramic Motion & PowerPoint Slide Deck (Phase E9.1)
         if tenant_slug:
-            import json as _json
             from app.modules.admin_cms.landing_motion_schema import (
                 build_default_tenant_landing_motion_config,
             )
@@ -372,6 +636,81 @@ async def seed_tenant_database(
                 institution_sector=institution_sector,
                 school_name_en=name_en,
                 school_name_ar=name_ar,
+            )
+            default_sections = [
+                {
+                    "type": "PROGRAMS",
+                    "title_en": "Academic Stages & Programs",
+                    "title_ar": "المراحل والبرامج الدراسية",
+                    "items": [
+                        {
+                            "title_en": "Primary & Elementary (Grades 1–6)",
+                            "title_ar": "المرحلة الابتدائية (الصفوف 1–6)",
+                            "description_en": "Foundational Arabic literacy, English immersion, and interactive numeracy.",
+                            "description_ar": "تأسيس متكامل في اللغة العربية والإنجليزية والرياضيات التفاعلية.",
+                            "badge": "K-12",
+                        },
+                        {
+                            "title_en": "Preparatory & Middle School (Grades 7–9)",
+                            "title_ar": "المرحلة الإعدادية (الصفوف 7–9)",
+                            "description_en": "Inquiry-driven STEM labs, robotics, and bilingual academic coaching.",
+                            "description_ar": "مختبرات علوم وروبوتات وتوجيه أكاديمي متقدم.",
+                            "badge": "STEM",
+                        },
+                        {
+                            "title_en": "High School & Honors Track (Grades 10–12)",
+                            "title_ar": "المرحلة الثانوية ومسار التفوق (الصفوف 10–12)",
+                            "description_en": "University readiness, exam preparation, and career counseling.",
+                            "description_ar": "تأهيل جامعي واختبارات دولية وإرشاد مهني متكامل.",
+                            "badge": "HONORS",
+                        },
+                    ],
+                },
+                {
+                    "type": "STATS",
+                    "title_en": "Institution at a Glance",
+                    "title_ar": "المؤسسة بالأرقام",
+                    "items": [
+                        {
+                            "title_en": "Modern Bilingual Campus",
+                            "title_ar": "حرم تعليمي حديث ثنائي اللغة",
+                            "description_en": "Dedicated classrooms, science laboratories, and digital library.",
+                            "description_ar": "فصول دراسية حديثة ومختبرات علمية ومكتبة رقمية متكاملة.",
+                        },
+                        {
+                            "title_en": "Accredited Academic Tracks",
+                            "title_ar": "مسارات أكاديمية معتمدة",
+                            "description_en": "Structured assessments and QR-verified bilingual report cards.",
+                            "description_ar": "تقييمات منهجية وكشوف درجات ثنائية اللغة موثّقة برمز QR.",
+                        },
+                        {
+                            "title_en": "100% Digital Parent Portal",
+                            "title_ar": "بوابة إلكترونية متكاملة لأولياء الأمور",
+                            "description_en": "Real-time attendance updates, tuition tracking, and online admissions.",
+                            "description_ar": "متابعة فورية للحضور والرسوم الدراسية والقبول الإلكتروني.",
+                        },
+                    ],
+                },
+            ]
+            default_contact = {
+                "email": f"admissions@{tenant_slug}.{os.getenv('BASE_DOMAIN', 'edu-ye.online')}",
+                "address_en": f"{name_en} — Main Campus",
+                "address_ar": f"{name_ar} — الفرع الرئيسي",
+            }
+            hero_subtitle_en = (
+                "Accredited bilingual education with integrated parent communication, "
+                "transparent tuition tracking, and digital campus safety."
+            )
+            hero_subtitle_ar = (
+                "تعليم معتمد ثنائي اللغة مع تواصل مباشر لأولياء الأمور وشفافية كاملة في الحضور والدرجات والرسوم."
+            )
+            about_en = (
+                f"{name_en} delivers structured modern curricula, science and computer labs, "
+                "and a unified digital portal for students, parents, and educators."
+            )
+            about_ar = (
+                f"تقدم {name_ar} مناهج تعليمية متطورة ومختبرات علمية وحاسوبية حديثة "
+                "مع بوابة رقمية موحدة للطلاب وأولياء الأمور والكادر التعليمي."
             )
             existing_landing = (
                 await conn.execute(
@@ -383,13 +722,39 @@ async def seed_tenant_database(
                     text(
                         """
                         UPDATE school_landing_pages
-                        SET landing_motion_config = CAST(:cfg AS jsonb),
+                        SET landing_motion_config = CASE
+                                WHEN landing_motion_config IS NULL OR landing_motion_config = '{}'::jsonb
+                                THEN CAST(:cfg AS jsonb)
+                                ELSE landing_motion_config
+                            END,
+                            hero_subtitle_en = COALESCE(hero_subtitle_en, :sub_en),
+                            hero_subtitle_ar = COALESCE(hero_subtitle_ar, :sub_ar),
+                            about_en = COALESCE(about_en, :about_en),
+                            about_ar = COALESCE(about_ar, :about_ar),
+                            sections_json = CASE
+                                WHEN sections_json IS NULL OR sections_json = '[]'::jsonb
+                                THEN CAST(:sections AS jsonb)
+                                ELSE sections_json
+                            END,
+                            contact_json = CASE
+                                WHEN contact_json IS NULL OR contact_json = '{}'::jsonb
+                                THEN CAST(:contact AS jsonb)
+                                ELSE contact_json
+                            END,
                             updated_at = NOW()
                         WHERE id = CAST(:id AS uuid)
-                          AND (landing_motion_config IS NULL OR landing_motion_config = '{}'::jsonb)
                         """
                     ),
-                    {"id": existing_landing, "cfg": _json.dumps(default_deck, ensure_ascii=False)},
+                    {
+                        "id": existing_landing,
+                        "cfg": json.dumps(default_deck, ensure_ascii=False),
+                        "sub_en": hero_subtitle_en,
+                        "sub_ar": hero_subtitle_ar,
+                        "about_en": about_en,
+                        "about_ar": about_ar,
+                        "sections": json.dumps(default_sections, ensure_ascii=False),
+                        "contact": json.dumps(default_contact, ensure_ascii=False),
+                    },
                 )
             else:
                 await conn.execute(
@@ -397,10 +762,16 @@ async def seed_tenant_database(
                         """
                         INSERT INTO school_landing_pages (
                             campus_id, hero_title_en, hero_title_ar,
+                            hero_subtitle_en, hero_subtitle_ar,
+                            about_en, about_ar, admissions_open,
+                            sections_json, contact_json,
                             landing_motion_config, is_published
                         )
                         VALUES (
                             NULL, :hero_en, :hero_ar,
+                            :sub_en, :sub_ar,
+                            :about_en, :about_ar, TRUE,
+                            CAST(:sections AS jsonb), CAST(:contact AS jsonb),
                             CAST(:cfg AS jsonb), TRUE
                         )
                         """
@@ -408,7 +779,13 @@ async def seed_tenant_database(
                     {
                         "hero_en": name_en,
                         "hero_ar": name_ar,
-                        "cfg": _json.dumps(default_deck, ensure_ascii=False),
+                        "sub_en": hero_subtitle_en,
+                        "sub_ar": hero_subtitle_ar,
+                        "about_en": about_en,
+                        "about_ar": about_ar,
+                        "sections": json.dumps(default_sections, ensure_ascii=False),
+                        "contact": json.dumps(default_contact, ensure_ascii=False),
+                        "cfg": json.dumps(default_deck, ensure_ascii=False),
                     },
                 )
 

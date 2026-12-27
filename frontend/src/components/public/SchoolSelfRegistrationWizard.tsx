@@ -67,9 +67,12 @@ export default function SchoolSelfRegistrationWizard() {
   const [adminPhone, setAdminPhone] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [regToken, setRegToken] = useState<string | null>(null);
-  const [devOtp, setDevOtp] = useState("482916");
+  const [devOtp, setDevOtp] = useState<string | null>(null);
   const [otpInput, setOtpInput] = useState("");
   const [provIdx, setProvIdx] = useState(-1);
+  const [provPercent, setProvPercent] = useState(0);
+  const [provStatus, setProvStatus] = useState<string | null>(null);
+  const [provStepLabel, setProvStepLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const localSlug = validateNextSlugLocal(slug);
@@ -95,23 +98,55 @@ export default function SchoolSelfRegistrationWizard() {
   }, [slug, localSlug.available, localSlug.slug, localSlug.reason, locale]);
 
   useEffect(() => {
-    if (provIdx < 0 || provIdx >= PROVISIONING_MILESTONES.length - 1) return;
+    if (provIdx < 0 || !regToken || provStatus === "COMPLETED" || provStatus === "FAILED") return;
+    let cancelled = false;
     const t = window.setTimeout(async () => {
-      if (regToken) {
-        try {
-          const statusRes = await pollSchoolRegistrationStatusApi(regToken, locale);
-          if (statusRes.progress_percent >= 100) {
-            setProvIdx(PROVISIONING_MILESTONES.length - 1);
+      try {
+        const statusRes = await pollSchoolRegistrationStatusApi(regToken, locale);
+        if (cancelled) return;
+        const pct = Math.max(0, Math.min(100, Number(statusRes.progress_percent ?? 25)));
+        setProvPercent(pct);
+        setProvStatus(statusRes.status);
+        setProvStepLabel(statusRes.current_step || null);
+
+        if (statusRes.status === "COMPLETED" || pct >= 100) {
+          if (statusRes.status === "FAILED") {
+            setErrorMsg(
+              (statusRes as { error_message?: string }).error_message ||
+                (isAr ? "فشل تجهيز مساحة المدرسة. يرجى التواصل مع الدعم." : "Tenant provisioning failed."),
+            );
             return;
           }
-        } catch {
-          // continue smooth progress fallback
+          setProvStatus("COMPLETED");
+          setProvPercent(100);
+          setProvIdx(PROVISIONING_MILESTONES.length - 1);
+          return;
         }
+        if (statusRes.status === "FAILED") {
+          setErrorMsg(
+            (statusRes as { error_message?: string }).error_message ||
+              (isAr ? "فشل تجهيز مساحة المدرسة. يرجى التواصل مع الدعم." : "Tenant provisioning failed."),
+          );
+          return;
+        }
+        const nextIdx = pct >= 75 ? 2 : pct >= 45 ? 1 : 0;
+        setProvIdx(nextIdx);
+      } catch (err) {
+        if (cancelled) return;
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? "تعذر التحقق من حالة التجهيز."
+              : "Could not poll provisioning status.",
+        );
       }
-      setProvIdx((i) => Math.min(PROVISIONING_MILESTONES.length - 1, i + 1));
-    }, 700);
-    return () => window.clearTimeout(t);
-  }, [provIdx, regToken, locale]);
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [provIdx, provPercent, provStatus, regToken, locale, isAr]);
 
   function advanceStep() {
     setErrorMsg(null);
@@ -138,8 +173,18 @@ export default function SchoolSelfRegistrationWizard() {
 
   async function handleSubmitRegistration(idempotencyKey: string) {
     setErrorMsg(null);
-    if (!adminEmail.includes("@") || adminPassword.length < 8) {
-      setErrorMsg(isAr ? "أدخل بريداً صحيحاً وكلمة مرور من 8 أحرف على الأقل." : "Valid email and 8+ character password required.");
+    const hasStrongPassword =
+      adminPassword.length >= 8 &&
+      /[A-Z]/.test(adminPassword) &&
+      /[a-z]/.test(adminPassword) &&
+      /[0-9]/.test(adminPassword) &&
+      /[^A-Za-z0-9\s]/.test(adminPassword);
+    if (!adminEmail.includes("@") || !hasStrongPassword) {
+      setErrorMsg(
+        isAr
+          ? "أدخل بريداً صحيحاً وكلمة مرور قوية (8 أحرف على الأقل تشمل حرفاً كبيراً وصغيراً ورقماً ورمزاً خاصاً مثل !@#)."
+          : "Enter a valid email and strong password (8+ chars with uppercase, lowercase, number, and special symbol).",
+      );
       return;
     }
     await runWithOverlay(
@@ -182,8 +227,14 @@ export default function SchoolSelfRegistrationWizard() {
           );
           setRegToken(res.registration_token);
           if (res.dev_otp_code) setDevOtp(res.dev_otp_code);
-        } catch {
-          setRegToken(`reg_${localSlug.slug}_${Date.now().toString(36)}`);
+        } catch (err) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : isAr
+                ? "فشل إرسال طلب التسجيل. يرجى التحقق من البيانات والمحاولة مجدداً."
+                : "School registration failed. Please verify your details and try again.",
+          );
         }
       },
       {
@@ -200,15 +251,29 @@ export default function SchoolSelfRegistrationWizard() {
       return;
     }
     try {
-      await verifySchoolRegistrationOtpApi(regToken, otpInput.trim(), idempotencyKey, locale);
-    } catch {
-      // allow preview progression
+      const verifyRes = await verifySchoolRegistrationOtpApi(
+        regToken,
+        otpInput.trim(),
+        idempotencyKey,
+        locale,
+      );
+      setProvStatus(verifyRes.status || "QUEUED");
+      setProvPercent(Number(verifyRes.progress_percent ?? 25));
+      setProvStepLabel(verifyRes.current_step || null);
+      setProvIdx(verifyRes.status === "COMPLETED" ? PROVISIONING_MILESTONES.length - 1 : 0);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? "رمز التحقق غير صحيح أو منتهي الصلاحية."
+            : "Verification failed. Check your OTP code and try again.",
+      );
     }
-    setProvIdx(0);
   }
 
   const liveUrl = `https://${localSlug.slug || "your-school"}.${NEXT_PLATFORM_BASE_DOMAIN}`;
-  const isComplete = provIdx === PROVISIONING_MILESTONES.length - 1;
+  const isComplete = provStatus === "COMPLETED";
 
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -480,7 +545,7 @@ export default function SchoolSelfRegistrationWizard() {
                     <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="principal@school.edu.ye" className="rounded-xl border px-3.5 py-2.5 text-sm dark:bg-slate-950" />
                     <input type="tel" value={adminPhone} onChange={(e) => setAdminPhone(e.target.value)} placeholder="+967 771 234 567" className="rounded-xl border px-3.5 py-2.5 text-sm dark:bg-slate-950" />
                   </div>
-                  <input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder={isAr ? "كلمة المرور (8 أحرف فأكثر)" : "Password (8+ chars)"} className="w-full rounded-xl border px-3.5 py-2.5 text-sm dark:bg-slate-950" />
+                  <input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder={isAr ? "كلمة المرور (8+ أحرف مع حرف كبير وصغير ورقم ورمز مثل !@#)" : "Strong Password (8+ chars, Upper, lower, digit, symbol)"} className="w-full rounded-xl border px-3.5 py-2.5 text-sm dark:bg-slate-950" />
                   <NextActionButton pill onAction={handleSubmitRegistration}>
                     {isAr ? "إرسال رمز التحقق OTP" : "Register & Send OTP"}
                   </NextActionButton>
@@ -488,10 +553,16 @@ export default function SchoolSelfRegistrationWizard() {
               ) : provIdx < 0 ? (
                 <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 dark:border-indigo-500/30 dark:bg-indigo-500/10">
                   <div className="text-xs font-semibold">
-                    {isAr ? `أدخل رمز OTP (معاينة: ${devOtp}):` : `Enter 6-digit OTP (sandbox: ${devOtp}):`}
+                    {devOtp
+                      ? isAr
+                        ? `أدخل رمز OTP المكون من 6 أرقام (رمز التحقق: ${devOtp}):`
+                        : `Enter 6-digit OTP (code: ${devOtp}):`
+                      : isAr
+                        ? "أدخل رمز التحقق OTP المكون من 6 أرقام المرسل إلى بريدك الإلكتروني:"
+                        : "Enter the 6-digit OTP sent to your admin email:"}
                   </div>
                   <div className="flex gap-3">
-                    <input value={otpInput} onChange={(e) => setOtpInput(e.target.value)} placeholder="482916" className="w-40 rounded-xl border px-3 py-2 font-mono text-sm dark:bg-slate-950" />
+                    <input value={otpInput} onChange={(e) => setOtpInput(e.target.value)} placeholder="123456" className="w-40 rounded-xl border px-3 py-2 font-mono text-sm dark:bg-slate-950" />
                     <NextActionButton pill onAction={handleVerifyOtp}>
                       {isAr ? "تأكيد والتجهيز" : "Verify & Provision"}
                     </NextActionButton>
@@ -500,11 +571,17 @@ export default function SchoolSelfRegistrationWizard() {
               ) : (
                 <div className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-5 dark:border-emerald-500/30 dark:bg-emerald-500/10">
                   <div className="flex items-center justify-between text-sm font-bold">
-                    <span>{isAr ? PROVISIONING_MILESTONES[provIdx].ar : PROVISIONING_MILESTONES[provIdx].en}</span>
-                    <span>{PROVISIONING_MILESTONES[provIdx].pct}%</span>
+                    <span>
+                      {isAr ? PROVISIONING_MILESTONES[provIdx].ar : PROVISIONING_MILESTONES[provIdx].en}
+                      {provStepLabel && !isComplete ? ` (${provStepLabel})` : ""}
+                    </span>
+                    <span>{provPercent || PROVISIONING_MILESTONES[provIdx].pct}%</span>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                    <div className="h-full bg-emerald-500 transition-all" style={{ width: `${PROVISIONING_MILESTONES[provIdx].pct}%` }} />
+                    <div
+                      className="h-full bg-emerald-500 transition-all"
+                      style={{ width: `${provPercent || PROVISIONING_MILESTONES[provIdx].pct}%` }}
+                    />
                   </div>
                   {isComplete && (
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-2">

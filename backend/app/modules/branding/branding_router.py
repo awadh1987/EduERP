@@ -329,13 +329,16 @@ async def get_public_branding(
     if not row:
         return {
             "slug": tenant.slug,
-            "brand_name_en": tenant.slug.replace("-", " ").title(),
-            "brand_name_ar": tenant.slug,
-            "logo_light_url": f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-school-logo.svg",
-            "favicon_url": f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-favicon.ico",
-            "primary_color": "#1E3A8A",
-            "secondary_color": "#0D9488",
-            "accent_color": "#D97706",
+            "brand_name_en": tenant.branding_config.get("brand_name_en")
+            or tenant.slug.replace("-", " ").title(),
+            "brand_name_ar": tenant.branding_config.get("brand_name_ar") or tenant.slug,
+            "logo_light_url": tenant.branding_config.get("logo_light_url")
+            or f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-school-logo.svg",
+            "favicon_url": tenant.branding_config.get("favicon_url")
+            or f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-favicon.svg",
+            "primary_color": tenant.branding_config.get("primary_color") or "#1E3A8A",
+            "secondary_color": tenant.branding_config.get("secondary_color") or "#0D9488",
+            "accent_color": tenant.branding_config.get("accent_color") or "#D97706",
             "hide_platform_branding": tenant.hide_platform_branding,
         }
 
@@ -511,6 +514,20 @@ async def upload_brand_asset(
 # ------------------------------------------------------------------
 # 3. Host-Aware `/manifest.webmanifest` (Root & `/api/v1/branding/`)
 # ------------------------------------------------------------------
+@platform_branding_router.get("/api/v1/platform/manifest.webmanifest")
+async def platform_pwa_manifest(request: Request) -> JSONResponse:
+    """Serves isolated School Education Cloud platform PWA manifest."""
+    locale = getattr(request.state, "locale", "ar")
+    platform_branding = await _load_platform_branding()
+    manifest = build_dynamic_manifest(
+        scope="platform",
+        platform_branding=platform_branding,
+        tenant_branding=None,
+        locale=locale,
+    )
+    return JSONResponse(content=manifest, media_type="application/manifest+json")
+
+
 @platform_branding_router.get("/manifest.webmanifest")
 async def root_host_aware_manifest(
     request: Request,
