@@ -32,12 +32,26 @@ export interface SchoolLandingData {
   };
 }
 
+export const PLATFORM_DEFAULT_BRANDING: SchoolBranding = {
+  slug: "platform",
+  brand_name_en: "School Education Cloud",
+  brand_name_ar: "سحابة التعليم المدرسي",
+  logo_light_url: "/media/platform/branding/logo-light.svg",
+  favicon_url: "/media/platform/branding/favicon.svg",
+  apple_touch_icon_url: "/media/platform/branding/apple-touch-icon.png",
+  primary_color: "#1E3A8A",
+  secondary_color: "#0F766E",
+  accent_color: "#D97706",
+  hide_platform_branding: false,
+};
+
 export const DEFAULT_BRANDING: SchoolBranding = {
-  slug: "alnoor-academy",
-  brand_name_en: "Al-Noor International Academy",
-  brand_name_ar: "أكاديمية النور الدولية",
+  slug: "",
+  brand_name_en: "School Education Cloud",
+  brand_name_ar: "سحابة التعليم المدرسي",
   logo_light_url: "/assets/default-school-logo.svg",
   favicon_url: "/assets/default-school-logo.svg",
+  apple_touch_icon_url: "/assets/apple-touch-icon.png",
   primary_color: "#1E3A8A",
   secondary_color: "#0D9488",
   accent_color: "#D97706",
@@ -52,9 +66,9 @@ export const DEFAULT_LANDING_PAGE: SchoolLandingData = {
   hero_subtitle_ar:
     "برامج تعليمية معتمدة ثنائية اللغة مع متابعة فورية لأولياء الأمور وشفافية كاملة في الرسوم والحضور المدرسي.",
   about_en:
-    "Al-Noor International Academy operates three campuses delivering modern K-12 curricula, computer science labs, and accredited Arabic and English tracks.",
+    "Delivering modern K-12 and university curricula, computer science labs, and accredited Arabic and English tracks on a unified digital campus.",
   about_ar:
-    "تضم أكاديمية النور الدولية ثلاثة فروع تعليمية مجهزة بمختبرات العلوم والحاسوب وتقدم مسارات معتمدة باللغتين العربية والإنجليزية.",
+    "بيئة تعليمية متطورة مجهزة بمختبرات العلوم والحاسوب وتقدم مسارات معتمدة باللغتين العربية والإنجليزية عبر بوابة رقمية موحدة.",
   admissions_open: true,
   sections_json: [
     {

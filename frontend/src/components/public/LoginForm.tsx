@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { clientApiFetch } from "@/lib/api";
+import { clientApiFetch, sanitizePublicAssetUrl } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
   NextActionButton,
@@ -17,10 +17,15 @@ function isRootPlatformHostname(): boolean {
   return host === base || host === `www.${base}`;
 }
 
-export default function LoginForm() {
+export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean } = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { locale, dir, isAr, brand, toggleLocale } = useLocale();
+  const isPlatform = isPlatformHost ?? (brand.slug === "platform" || isRootPlatformHostname());
+  const safeLogoUrl = sanitizePublicAssetUrl(
+    isPlatform ? brand.logo_light_url || "/media/platform/branding/logo-light.svg" : brand.logo_light_url,
+  );
+  const displayName = isAr ? brand.brand_name_ar : brand.brand_name_en;
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -31,7 +36,7 @@ export default function LoginForm() {
   // Handle cross-subdomain session handoff (?handoff=<token>&next=/dashboard)
   useEffect(() => {
     const handoffToken = searchParams.get("handoff");
-    if (!handoffToken || isRootPlatformHostname()) return;
+    if (!handoffToken || isPlatform) return;
     let cancelled = false;
     setHandoffPending(true);
     setErrorMsg(null);
@@ -70,7 +75,7 @@ export default function LoginForm() {
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      if (isRootPlatformHostname()) {
+      if (isPlatform) {
         const discovery = await clientApiFetch<{
           scope: "platform" | "tenant";
           redirect_url?: string;
@@ -146,9 +151,17 @@ export default function LoginForm() {
           <Link
             href="/"
             style={{ color: "var(--brand-primary)" }}
-            className="text-base font-bold"
+            className="flex items-center gap-2.5 text-base font-bold"
           >
-            {isAr ? brand.brand_name_ar : brand.brand_name_en}
+            {safeLogoUrl && (
+              <img
+                src={safeLogoUrl}
+                alt={displayName}
+                referrerPolicy="no-referrer"
+                className="h-8 w-auto object-contain"
+              />
+            )}
+            <span>{displayName}</span>
           </Link>
           <div className="flex items-center gap-2">
             <NextThemeSwitcher compact />
@@ -169,12 +182,22 @@ export default function LoginForm() {
             style={{ color: "var(--brand-primary)" }}
             className="text-xl font-bold"
           >
-            {isAr ? "تسجيل الدخول إلى البوابة" : "Sign In to Institutional Portal"}
+            {isPlatform
+              ? isAr
+                ? `تسجيل الدخول إلى ${brand.brand_name_ar}`
+                : `Sign In to ${brand.brand_name_en}`
+              : isAr
+                ? "تسجيل الدخول إلى البوابة"
+                : "Sign In to Institutional Portal"}
           </h1>
           <p className="mt-1 text-xs text-slate-500">
-            {isAr
-              ? "حسابات الإدارة، المعلمين، أولياء الأمور، والطلاب"
-              : "Unified access for Administrators, Teachers, Parents, and Students"}
+            {isPlatform
+              ? isAr
+                ? "أدخل بريدك الإلكتروني المدرسي أو حساب إدارة المنصة ليتم توجيهك تلقائياً إلى نطاق مدرستك"
+                : "Enter your school email or platform admin account to route automatically to your school subdomain"
+              : isAr
+                ? "حسابات الإدارة، المعلمين، أولياء الأمور، والطلاب"
+                : "Unified access for Administrators, Teachers, Parents, and Students"}
           </p>
 
           {errorMsg && (
@@ -247,9 +270,15 @@ export default function LoginForm() {
               >
                 {isAr ? "نسيت كلمة المرور؟" : "Forgot password?"}
               </button>
-              <Link href="/apply" className="font-medium text-slate-600 hover:underline">
-                {isAr ? "تقديم طالب جديد" : "New Student Application"}
-              </Link>
+              {isPlatform ? (
+                <Link href="/register-school" className="font-semibold text-indigo-600 hover:underline">
+                  {isAr ? "تسجيل مدرسة جديدة" : "Register New School"}
+                </Link>
+              ) : (
+                <Link href="/apply" className="font-medium text-slate-600 hover:underline">
+                  {isAr ? "تقديم طالب جديد" : "New Student Application"}
+                </Link>
+              )}
             </div>
           </form>
         </div>

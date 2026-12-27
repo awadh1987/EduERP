@@ -200,17 +200,31 @@ export function NextThemeAndOverlayProvider({ children }: { children: ReactNode 
   // Dynamic <title>, <link rel="icon">, <link rel="apple-touch-icon">, manifest per isolated scope
   useEffect(() => {
     const isDashboard = pathname === "/dashboard" || pathname.startsWith("/dashboard/");
+    const isSuperAdmin = pathname.startsWith("/super-admin");
+    const isLogin = pathname === "/login";
     const title = isPlatformScope
-      ? isAr
-        ? `${platformBranding.platform_name_ar} — لوحة إدارة المنصة`
-        : `${platformBranding.platform_name_en} — Platform Console`
+      ? isSuperAdmin
+        ? isAr
+          ? `${platformBranding.platform_name_ar} — لوحة إدارة المنصة`
+          : `${platformBranding.platform_name_en} — Platform Console`
+        : isLogin
+          ? isAr
+            ? `تسجيل الدخول | ${platformBranding.platform_name_ar}`
+            : `Sign In | ${platformBranding.platform_name_en}`
+          : isAr
+            ? `${platformBranding.platform_name_ar} | ${platformBranding.platform_name_en}`
+            : `${platformBranding.platform_name_en} | ${platformBranding.platform_name_ar}`
       : isDashboard
         ? isAr
           ? `${brand.brand_name_ar} — لوحة الإدارة المدرسية`
           : `${brand.brand_name_en} — School Admin Dashboard`
-        : isAr
-          ? `${brand.brand_name_ar} — البوابة التعليمية`
-          : `${brand.brand_name_en} — School ERP`;
+        : isLogin
+          ? isAr
+            ? `تسجيل الدخول | ${brand.brand_name_ar}`
+            : `Sign In | ${brand.brand_name_en}`
+          : isAr
+            ? `${brand.brand_name_ar} — البوابة التعليمية`
+            : `${brand.brand_name_en} — School ERP`;
     document.title = title;
 
     const iconHref = isPlatformScope

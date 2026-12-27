@@ -2,7 +2,7 @@ import React from "react";
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import "./globals.css";
-import { DEFAULT_BRANDING } from "@/lib/api";
+import { DEFAULT_BRANDING, PLATFORM_DEFAULT_BRANDING } from "@/lib/api";
 import {
   LocaleProvider,
   type Locale,
@@ -58,6 +58,46 @@ function resolveTenantSlugFromHost(host: string, explicitSlug: string | null): s
   return null;
 }
 
+export async function fetchPlatformBranding(): Promise<SchoolBranding> {
+  const apiInternalUrl = resolveInternalApiUrl();
+  try {
+    const res = await fetch(`${apiInternalUrl}/api/v1/platform/bootstrap`, {
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const payload = await res.json();
+      const b = payload?.branding || {};
+      return {
+        ...PLATFORM_DEFAULT_BRANDING,
+        slug: "platform",
+        brand_name_en: b.platform_name_en || PLATFORM_DEFAULT_BRANDING.brand_name_en,
+        brand_name_ar: b.platform_name_ar || PLATFORM_DEFAULT_BRANDING.brand_name_ar,
+        logo_light_url: b.logo_light_url || PLATFORM_DEFAULT_BRANDING.logo_light_url,
+        logo_dark_url: b.logo_dark_url || null,
+        favicon_url: b.favicon_url || PLATFORM_DEFAULT_BRANDING.favicon_url,
+        apple_touch_icon_url:
+          b.apple_touch_icon_url || PLATFORM_DEFAULT_BRANDING.apple_touch_icon_url,
+        primary_color: sanitizeServerHexColor(
+          b.primary_color,
+          PLATFORM_DEFAULT_BRANDING.primary_color,
+        ),
+        secondary_color: sanitizeServerHexColor(
+          b.secondary_color,
+          PLATFORM_DEFAULT_BRANDING.secondary_color,
+        ),
+        accent_color: sanitizeServerHexColor(
+          b.accent_color,
+          PLATFORM_DEFAULT_BRANDING.accent_color,
+        ),
+        hide_platform_branding: false,
+      };
+    }
+  } catch {
+    // Fallback to platform defaults
+  }
+  return PLATFORM_DEFAULT_BRANDING;
+}
+
 export async function fetchTenantBranding(): Promise<SchoolBranding> {
   const hdrs = await headers();
   const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
@@ -65,7 +105,7 @@ export async function fetchTenantBranding(): Promise<SchoolBranding> {
   const apiInternalUrl = resolveInternalApiUrl();
 
   if (!tenantSlug && isRootPlatformHost(host)) {
-    return DEFAULT_BRANDING;
+    return fetchPlatformBranding();
   }
 
   try {
@@ -192,7 +232,8 @@ export async function generateMetadata(): Promise<Metadata> {
   const explicitTenant = hdrs.get("x-tenant-slug");
 
   if (isRootPlatformHost(host) && !explicitTenant) {
-    const title = "سحابة التعليم المدرسي | School Education Cloud";
+    const platBrand = await fetchPlatformBranding();
+    const title = `${platBrand.brand_name_ar} | ${platBrand.brand_name_en}`;
     const description =
       "منصة سحابية متعددة المدارس بقواعد بيانات PostgreSQL معزولة، تعليم إلكتروني متكامل، وفصول مباشرة — Multi-tenant School & University ERP Cloud with isolated databases, LMS, and AI Copilot.";
     const ogImageUrl = toAbsoluteUrl("/media/platform/branding/og-image.jpg", origin);
