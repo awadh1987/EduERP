@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   BulkActionBar,
   CrudEmptyState,
@@ -253,7 +254,8 @@ function DocumentPreviewModal({
 // Reusable Tenant Template Packs Browser (One-Click Apply)
 // ------------------------------------------------------------------
 export function TenantTemplatePacksCard() {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [packs, setPacks] = useState<TemplatePackRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [applyingId, setApplyingId] = useState<string | null>(null);
@@ -383,7 +385,8 @@ export function ContextualMiniVault({
   ownerName: string;
   campusId?: string;
 }) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [docs, setDocs] = useState<VaultDocumentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -623,7 +626,8 @@ export default function DocumentVaultPanel({
   activeCampusId?: string;
   activeYearId?: string;
 }) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
 
   const [mainTab, setMainTab] = useState<"vault" | "zip_match" | "matrix" | "cms_media" | "template_packs">("vault");
   const [scope, setScope] = useState<ScopeKey>("ALL");
@@ -985,9 +989,9 @@ export default function DocumentVaultPanel({
 
   const scopeTreeItems: Array<{ key: ScopeKey; labelAr: string; labelEn: string; badge?: number }> = [
     { key: "ALL", labelAr: "كل الوثائق", labelEn: "All Documents" },
-    { key: "GENERAL", labelAr: "المدرسة عامة", labelEn: "General School" },
+    { key: "GENERAL", labelAr: `${terms.entityDefiniteAr} عامة`, labelEn: `General ${terms.entityName}` },
     { key: "BY_CAMPUS", labelAr: "حسب الفرع", labelEn: "By Campus" },
-    { key: "BY_GRADE_SECTION", labelAr: "حسب المرحلة والصف والشعبة", labelEn: "By Grade & Section" },
+    { key: "BY_GRADE_SECTION", labelAr: `حسب ${terms.programSingular} و${terms.sectionSingular}`, labelEn: `By ${terms.programSingular} & ${terms.sectionSingular}` },
     { key: "STUDENT", labelAr: "ملفات الطلاب", labelEn: "Students Vault" },
     { key: "STAFF", labelAr: "ملفات الموظفين", labelEn: "Staff Vault" },
     { key: "FINANCE_VOUCHER", labelAr: "مستندات المالية", labelEn: "Finance Vouchers" },
@@ -1004,7 +1008,7 @@ export default function DocumentVaultPanel({
           </h2>
           <p className="text-[11px] text-slate-500">
             {isAr
-              ? "عزل تام حسب المدرسة والفرع والصف والطالب والموظف · فحص Magic Bytes · تتبع الإصدارات وتواريخ الانتهاء"
+              ? `عزل تام حسب ${terms.entityDefiniteAr} والفرع و${terms.programSingular} والطالب والموظف · فحص Magic Bytes · تتبع الإصدارات وتواريخ الانتهاء`
               : "Per-tenant/campus/section/student/staff isolation · Magic-byte verified · Versioned & expiry-tracked"}
           </p>
         </div>
@@ -1131,7 +1135,7 @@ export default function DocumentVaultPanel({
                   }}
                   className="w-full rounded-lg border px-2.5 py-2 dark:border-white/10 dark:bg-slate-950"
                 >
-                  <option value="">{isAr ? "كل الصفوف / المراحل" : "All Grades / Stages"}</option>
+                  <option value="">{terms.allPrograms}</option>
                   {grades.map((g) => (
                     <option key={g.id} value={g.id}>
                       {isAr ? g.name_ar : g.name_en}
@@ -1143,7 +1147,7 @@ export default function DocumentVaultPanel({
                   onChange={(e) => setSelectedSectionId(e.target.value)}
                   className="w-full rounded-lg border px-2.5 py-2 dark:border-white/10 dark:bg-slate-950"
                 >
-                  <option value="">{isAr ? "كل الشعب" : "All Sections"}</option>
+                  <option value="">{terms.allSections}</option>
                   {visibleSections.map((s) => (
                     <option key={s.id} value={s.id}>
                       {isAr ? s.name_ar : s.name_en}
@@ -1209,9 +1213,9 @@ export default function DocumentVaultPanel({
                   onChange={(e) => setUploadMeta({ ...uploadMeta, owner_type: e.target.value })}
                   className="rounded-lg border px-2.5 py-1.5 dark:border-white/10 dark:bg-slate-950"
                 >
-                  <option value="GENERAL">{isAr ? "عام للمدرسة" : "GENERAL"}</option>
+                  <option value="GENERAL">{isAr ? `عام ${terms.entityForAr}` : "GENERAL"}</option>
                   <option value="CAMPUS">{isAr ? "فرع" : "CAMPUS"}</option>
-                  <option value="SECTION">{isAr ? "شعبة" : "SECTION"}</option>
+                  <option value="SECTION">{terms.sectionSingular}</option>
                   <option value="STUDENT">{isAr ? "طالب" : "STUDENT"}</option>
                   <option value="STAFF">{isAr ? "موظف" : "STAFF"}</option>
                   <option value="GUARDIAN">{isAr ? "ولي أمر" : "GUARDIAN"}</option>
@@ -1764,7 +1768,7 @@ export default function DocumentVaultPanel({
             <div className="font-bold">
               {cmsUploading
                 ? isAr ? "جاري رفع الوسائط..." : "Uploading CMS media..."
-                : isAr ? "اضغط لرفع صورة أو ملف وسائط لموقع المدرسة (PNG/JPG/WebP/SVG/PDF)" : "Click to upload website media (PNG/JPG/WebP/SVG/PDF)"}
+                : isAr ? `اضغط لرفع صورة أو ملف وسائط لـ${terms.publicSiteLabel} (PNG/JPG/WebP/SVG/PDF)` : "Click to upload website media (PNG/JPG/WebP/SVG/PDF)"}
             </div>
             <input type="file" onChange={(e) => void handleCmsUpload(e.target.files?.[0] || null)} className="hidden" />
           </label>

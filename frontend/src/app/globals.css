@@ -178,6 +178,16 @@ aside,
   -webkit-backdrop-filter: blur(16px) saturate(160%);
 }
 
+header.erp-sticky-topbar {
+  background-color: color-mix(in srgb, var(--theme-canvas) 92%, var(--glass-bg-elevated) 8%) !important;
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  isolation: isolate;
+}
+
 [role="dialog"] > div,
 [role="menu"] {
   background-color: var(--glass-bg-elevated);

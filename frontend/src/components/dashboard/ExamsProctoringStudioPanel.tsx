@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -205,7 +206,8 @@ export default function ExamsProctoringStudioPanel({
 }: {
   campusId?: string | null;
 }) {
-  const { locale } = useLocale();
+  const { locale, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const isAr = locale === "ar";
 
   const [activeTab, setActiveTab] = useState<"bank" | "builder" | "monitor" | "grading">("bank");
@@ -1019,7 +1021,7 @@ export default function ExamsProctoringStudioPanel({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-sky-200">
-              {isAr ? "المرحلة الثالثة للتعليم · الذكاء الاصطناعي والمراقبة المباشرة" : "Education Phase 3 · AI Exam Generator & Live Proctoring"}
+              {isAr ? "الذكاء الاصطناعي والمراقبة المباشرة" : "AI Exam Generator & Live Proctoring"}
             </div>
             <h2 className="mt-2 text-xl font-extrabold">
               {isAr ? "استوديو الاختبارات الإلكترونية والمراقبة المباشرة" : "Online Exams, AI Generator & Proctoring Studio"}
@@ -1084,7 +1086,7 @@ export default function ExamsProctoringStudioPanel({
                 onChange={(e) => setQbSubject(e.target.value)}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
               >
-                <option value="">{isAr ? "كل المواد" : "All Subjects"}</option>
+                <option value="">{terms.allSubjects}</option>
                 {subjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {isAr ? s.name_ar : s.name_en} ({s.code})
@@ -1096,7 +1098,7 @@ export default function ExamsProctoringStudioPanel({
                 onChange={(e) => setQbGrade(e.target.value)}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
               >
-                <option value="">{isAr ? "كل الصفوف" : "All Grades"}</option>
+                <option value="">{terms.allPrograms}</option>
                 {grades.map((g) => (
                   <option key={g.id} value={g.id}>
                     {isAr ? g.name_ar : g.name_en}
@@ -1303,7 +1305,7 @@ export default function ExamsProctoringStudioPanel({
                     }}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                   >
-                    <option value="">{isAr ? "اختر المادة" : "Select Subject"}</option>
+                    <option value="">{isAr ? `اختر ${terms.subjectSingular}` : `Select ${terms.subjectSingular}`}</option>
                     {subjects.map((s) => (
                       <option key={s.id} value={s.id}>{isAr ? s.name_ar : s.name_en}</option>
                     ))}
@@ -1316,7 +1318,7 @@ export default function ExamsProctoringStudioPanel({
                     onChange={(e) => setManualForm({ ...manualForm, grade_id: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                   >
-                    <option value="">{isAr ? "الكل" : "Any Grade"}</option>
+                    <option value="">{terms.allPrograms}</option>
                     {grades.map((g) => (
                       <option key={g.id} value={g.id}>{isAr ? g.name_ar : g.name_en}</option>
                     ))}
@@ -1456,7 +1458,7 @@ export default function ExamsProctoringStudioPanel({
                     onChange={(e) => setAiForm({ ...aiForm, subject_id: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                   >
-                    <option value="">{isAr ? "اختر المادة" : "Select Subject"}</option>
+                    <option value="">{isAr ? `اختر ${terms.subjectSingular}` : `Select ${terms.subjectSingular}`}</option>
                     {subjects.map((s) => (
                       <option key={s.id} value={s.id}>{isAr ? s.name_ar : s.name_en}</option>
                     ))}
@@ -2630,7 +2632,7 @@ export default function ExamsProctoringStudioPanel({
               onChange={(e) => setSchedForm({ ...schedForm, section_id: e.target.value })}
               className="mt-1 w-full rounded-xl border px-3 py-2 text-xs"
             >
-              <option value="">{isAr ? "كل شعب الصف" : "All Sections"}</option>
+              <option value="">{terms.allSections}</option>
               {filteredSections.map((s) => (
                 <option key={s.id} value={s.id}>{isAr ? s.name_ar : s.name_en}</option>
               ))}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 import json
 import os
 import re
@@ -11,10 +12,16 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.grade_matrix import CANONICAL_23_GRADES, SEPARATED_35_GRADE_MATRIX
+from app.core.grade_matrix import (
+    get_institution_starter_framework,
+    get_institution_starter_programs,
+    get_institution_starter_sections,
+    get_institution_starter_terms,
+)
 from app.core.sector_rules import (
     get_sector_coa_accounts,
     get_sector_institution_policy,
+    normalize_institution_type,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -481,6 +488,240 @@ DEFAULT_DOCUMENT_CHECKLISTS: list[tuple[str, str, str, str, bool]] = [
 ]
 
 
+def _institution_seed_copy(institution_type: str) -> dict[str, Any]:
+    inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+    if inst == "COLLEGE_UNIVERSITY":
+        return {
+            "principal_title_en": "University President / Dean",
+            "principal_title_ar": "رئيس الجامعة / العميد",
+            "library_name_en": "University Central & Digital Library",
+            "library_name_ar": "المكتبة الجامعية المركزية والرقمية",
+            "library_desc_en": "Academic references, research journals, and digital university eBooks.",
+            "library_desc_ar": "المجموعة الرئيسية للمكتبة الجامعية والمراجع الأكاديمية والكتب الرقمية.",
+            "transport_cc_en": "University Transport Fleet",
+            "transport_cc_ar": "أسطول النقل الجامعي",
+            "admission_transcript_en": "High School Certificate / Academic Transcript",
+            "admission_transcript_ar": "شهادة الثانوية العامة / كشف الدرجات الأكاديمي",
+            "hero_subtitle_en": "Accredited higher education with credit-hour advising, digital research library, and unified student self-service.",
+            "hero_subtitle_ar": "تعليم جامعي معتمد بنظام الساعات المعتمدة مع بوابة خدمة ذاتية للطالب ومكتبة بحثية رقمية متكاملة.",
+            "about_en_tpl": "{name_en} offers accredited undergraduate and foundation programs, modern laboratories, and an integrated digital university portal.",
+            "about_ar_tpl": "تقدم {name_ar} برامج بكالوريوس وبرامج تحضيرية معتمدة ومختبرات علمية حديثة عبر بوابة جامعية رقمية متكاملة.",
+            "landing_sections": [
+                {
+                    "type": "PROGRAMS",
+                    "title_en": "Faculties & Academic Programs",
+                    "title_ar": "الكليات والبرامج والتخصصات الأكاديمية",
+                    "items": [
+                        {
+                            "title_en": "B.Sc. Computer Science & Engineering",
+                            "title_ar": "بكالوريوس علوم الحاسوب والهندسة",
+                            "description_en": "Credit-hour engineering, software systems, AI labs, and capstone research.",
+                            "description_ar": "برامج معتمدة بالساعات المعتمدة في هندسة البرمجيات والذكاء الاصطناعي والمختبرات التطبيقية.",
+                            "badge": "B.Sc.",
+                        },
+                        {
+                            "title_en": "B.B.A. Business Administration",
+                            "title_ar": "بكالوريوس إدارة الأعمال والمالية",
+                            "description_en": "Modern management, accounting, entrepreneurship, and applied case studies.",
+                            "description_ar": "مسارات متقدمة في الإدارة والمحاسبة وريادة الأعمال والتدريب الميداني.",
+                            "badge": "B.B.A.",
+                        },
+                        {
+                            "title_en": "Foundation Year & Academic Advising",
+                            "title_ar": "السنة التحضيرية والإرشاد الأكاديمي",
+                            "description_en": "Academic English, quantitative reasoning, and guided major selection.",
+                            "description_ar": "تأهيل أكاديمي متكامل في اللغة الإنجليزية والمهارات الكمية والتوجيه التخصصي.",
+                            "badge": "PREP",
+                        },
+                    ],
+                },
+                {
+                    "type": "STATS",
+                    "title_en": "University at a Glance",
+                    "title_ar": "الجامعة بالأرقام",
+                    "items": [
+                        {
+                            "title_en": "Credit-Hour System",
+                            "title_ar": "نظام الساعات المعتمدة",
+                            "description_en": "Flexible semester registration, academic transcripts, and GPA tracking.",
+                            "description_ar": "تسجيل فصلي مرن وسجلات أكاديمية معتمدة وحساب تلقائي للمعدل التراكمي.",
+                        },
+                        {
+                            "title_en": "Accredited Faculty & Labs",
+                            "title_ar": "هيئة تدريس ومختبرات متطورة",
+                            "description_en": "Modern lecture halls, digital library, and online learning studio.",
+                            "description_ar": "قاعات محاضرات ذكية ومكتبة رقمية واستوديو تعليم إلكتروني متكامل.",
+                        },
+                        {
+                            "title_en": "Student Self-Service Portal",
+                            "title_ar": "بوابة الخدمة الذاتية للطالب الجامعي",
+                            "description_en": "Online course registration, transcripts, tuition ledger, and exams.",
+                            "description_ar": "تسجيل المقررات وكشوف الدرجات والرسوم الجامعية والاختبارات الإلكترونية.",
+                        },
+                    ],
+                },
+            ],
+        }
+    if inst == "TRAINING_INSTITUTE":
+        return {
+            "principal_title_en": "Institute Director",
+            "principal_title_ar": "مدير المعهد",
+            "library_name_en": "Training Resources & Digital Library",
+            "library_name_ar": "مكتبة الحقائب التدريبية والرقمية",
+            "library_desc_en": "Training manuals, vocational references, and certification prep materials.",
+            "library_desc_ar": "الحقائب التدريبية والمراجع المهنية ومواد التحضير للشهادات الاحترافية.",
+            "transport_cc_en": "Institute Logistics & Transport",
+            "transport_cc_ar": "النقل واللوجستيات التدريبية",
+            "admission_transcript_en": "Previous Qualification / Training Certificate",
+            "admission_transcript_ar": "المؤهل السابق / شهادة التدريب",
+            "hero_subtitle_en": "Applied vocational diplomas, coding bootcamps, and language programs with certified trainers.",
+            "hero_subtitle_ar": "دبلومات مهنية وتقنية ومعسكرات تدريبية وبرامج لغات بإشراف نخبة من المدربين المعتمدين.",
+            "about_en_tpl": "{name_en} delivers hands-on training cohorts, lab workshops, and recognized professional certifications.",
+            "about_ar_tpl": "يقدم {name_ar} برامج تدريبية تطبيقية وورش عمل عملية وشهادات مهنية معتمدة.",
+            "landing_sections": [
+                {
+                    "type": "PROGRAMS",
+                    "title_en": "Training Programs & Diplomas",
+                    "title_ar": "البرامج والدورات التدريبية",
+                    "items": [
+                        {
+                            "title_en": "Professional English Diploma",
+                            "title_ar": "دبلوم اللغة الإنجليزية الاحترافي",
+                            "description_en": "Interactive speaking labs, business communication, and placement tracks.",
+                            "description_ar": "مختبرات محادثة تفاعلية ومهارات التواصل المهني بمستويات معتمدة.",
+                            "badge": "DIPLOMA",
+                        },
+                        {
+                            "title_en": "Coding & IT Bootcamp",
+                            "title_ar": "معسكر البرمجة وتقنية المعلومات",
+                            "description_en": "Project-based software engineering, networking, and cybersecurity tracks.",
+                            "description_ar": "تدريب عملي قائم على المشاريع في البرمجة والشبكات وأمن المعلومات.",
+                            "badge": "BOOTCAMP",
+                        },
+                        {
+                            "title_en": "Professional Management Certificate",
+                            "title_ar": "شهادة الإدارة الاحترافية",
+                            "description_en": "Applied project management, finance literacy, and workplace leadership.",
+                            "description_ar": "إدارة المشاريع والمهارات القيادية والتخطيط التشغيلي لسوق العمل.",
+                            "badge": "CERT",
+                        },
+                    ],
+                },
+            ],
+        }
+    if inst == "KINDERGARTEN_NURSERY":
+        return {
+            "principal_title_en": "Kindergarten Director",
+            "principal_title_ar": "مديرة الروضة",
+            "library_name_en": "Early Childhood Stories & Activity Library",
+            "library_name_ar": "مكتبة القصص والأنشطة المبكرة",
+            "library_desc_en": "Illustrated storybooks, sensory learning kits, and early reading resources.",
+            "library_desc_ar": "قصص مصورة وأنشطة حسية ووسائل تعليمية للطفولة المبكرة.",
+            "transport_cc_en": "Kindergarten Safe Transport",
+            "transport_cc_ar": "النقل الآمن للروضة",
+            "admission_transcript_en": "Vaccination & Health Clearance Card",
+            "admission_transcript_ar": "بطاقة التطعيمات والخلو الصحي",
+            "hero_subtitle_en": "Nurturing early childhood care with daily parent care logs, safe rooms, and playful discovery.",
+            "hero_subtitle_ar": "رعاية تربوية آمنة للطفولة المبكرة مع سجل رعاية يومي لولي الأمر وأنشطة تعليمية تفاعلية.",
+            "about_en_tpl": "{name_en} provides a warm, joyful early years environment for infants, toddlers, and kindergarten learners.",
+            "about_ar_tpl": "توفر {name_ar} بيئة تربوية آمنة ومحفزة للحضانة والتمهيدي ورياض الأطفال مع متابعة يومية للأسر.",
+            "landing_sections": [
+                {
+                    "type": "PROGRAMS",
+                    "title_en": "Early Childhood Rooms",
+                    "title_ar": "فئات الروضة والحضانة",
+                    "items": [
+                        {
+                            "title_en": "Infant & Toddler Care",
+                            "title_ar": "الحضانة والتمهيدي المبكر",
+                            "description_en": "Daily meals, nap tracking, and verified authorized pickup.",
+                            "description_ar": "متابعة يومية للوجبات والقيلولة والتحقق الآمن من الاستلام.",
+                            "badge": "CARE",
+                        },
+                        {
+                            "title_en": "Kindergarten 1 & 2 (KG1–KG2)",
+                            "title_ar": "روضة أولى وثانية (KG1–KG2)",
+                            "description_en": "Bilingual phonics, creative play, and primary school readiness.",
+                            "description_ar": "تأسيس ممتع للغة العربية والإنجليزية والأرقام والأنشطة الإبداعية.",
+                            "badge": "KG",
+                        },
+                    ],
+                },
+            ],
+        }
+    return {
+        "principal_title_en": "Group Executive Director" if inst == "MULTI_CAMPUS_GROUP" else "School Principal",
+        "principal_title_ar": "المدير العام للمجموعة" if inst == "MULTI_CAMPUS_GROUP" else "مدير المدرسة",
+        "library_name_en": "Central & Digital Library",
+        "library_name_ar": "المكتبة المركزية والمكتبة الرقمية",
+        "library_desc_en": "Primary school library & digital eBook collection.",
+        "library_desc_ar": "المجموعة الرئيسية للمكتبة المدرسية والكتب الرقمية.",
+        "transport_cc_en": "School Transport Fleet",
+        "transport_cc_ar": "أسطول النقل المدرسي",
+        "admission_transcript_en": "Previous School Transcript / Transfer",
+        "admission_transcript_ar": "الشهادة المدرسية السابقة / وثيقة الانتقال",
+        "hero_subtitle_en": "Accredited bilingual education with integrated parent communication, transparent tuition tracking, and digital campus safety.",
+        "hero_subtitle_ar": "تعليم معتمد ثنائي اللغة مع تواصل مباشر لأولياء الأمور وشفافية كاملة في الحضور والدرجات والرسوم.",
+        "about_en_tpl": "{name_en} delivers structured modern curricula, science and computer labs, and a unified digital portal for students, parents, and educators.",
+        "about_ar_tpl": "تقدم {name_ar} مناهج تعليمية متطورة ومختبرات علمية وحاسوبية حديثة مع بوابة رقمية موحدة للطلاب وأولياء الأمور والكادر التعليمي.",
+        "landing_sections": [
+            {
+                "type": "PROGRAMS",
+                "title_en": "Academic Stages & Programs",
+                "title_ar": "المراحل والبرامج الدراسية",
+                "items": [
+                    {
+                        "title_en": "Primary & Elementary (Grades 1–6)",
+                        "title_ar": "المرحلة الابتدائية (الصفوف 1–6)",
+                        "description_en": "Foundational Arabic literacy, English immersion, and interactive numeracy.",
+                        "description_ar": "تأسيس متكامل في اللغة العربية والإنجليزية والرياضيات التفاعلية.",
+                        "badge": "K-12",
+                    },
+                    {
+                        "title_en": "Preparatory & Middle School (Grades 7–9)",
+                        "title_ar": "المرحلة الإعدادية (الصفوف 7–9)",
+                        "description_en": "Inquiry-driven STEM labs, robotics, and bilingual academic coaching.",
+                        "description_ar": "مختبرات علوم وروبوتات وتوجيه أكاديمي متقدم.",
+                        "badge": "STEM",
+                    },
+                    {
+                        "title_en": "High School & Honors Track (Grades 10–12)",
+                        "title_ar": "المرحلة الثانوية ومسار التفوق (الصفوف 10–12)",
+                        "description_en": "University readiness, exam preparation, and career counseling.",
+                        "description_ar": "تأهيل جامعي واختبارات دولية وإرشاد مهني متكامل.",
+                        "badge": "HONORS",
+                    },
+                ],
+            },
+            {
+                "type": "STATS",
+                "title_en": "Institution at a Glance",
+                "title_ar": "المؤسسة بالأرقام",
+                "items": [
+                    {
+                        "title_en": "Modern Bilingual Campus",
+                        "title_ar": "حرم تعليمي حديث ثنائي اللغة",
+                        "description_en": "Dedicated classrooms, science laboratories, and digital library.",
+                        "description_ar": "فصول دراسية حديثة ومختبرات علمية ومكتبة رقمية متكاملة.",
+                    },
+                    {
+                        "title_en": "Accredited Academic Tracks",
+                        "title_ar": "مسارات أكاديمية معتمدة",
+                        "description_en": "Structured assessments and QR-verified bilingual report cards.",
+                        "description_ar": "تقييمات منهجية وكشوف درجات ثنائية اللغة موثّقة برمز QR.",
+                    },
+                    {
+                        "title_en": "100% Digital Parent Portal",
+                        "title_ar": "بوابة إلكترونية متكاملة لأولياء الأمور",
+                        "description_en": "Real-time attendance updates, tuition tracking, and online admissions.",
+                        "description_ar": "متابعة فورية للحضور والرسوم الدراسية والقبول الإلكتروني.",
+                    },
+                ],
+            },
+        ],
+    }
+
+
 async def seed_tenant_database(
     tenant_db_url: str,
     institution_sector: str,
@@ -491,6 +732,8 @@ async def seed_tenant_database(
     tenant_slug: str | None = None,
     seed_lms: bool = False,
 ) -> None:
+    canonical_inst_type = normalize_institution_type(institution_type or "K12_SCHOOL")
+    inst_copy = _institution_seed_copy(canonical_inst_type)
     seeded_media: dict[str, Any] | None = None
     if tenant_slug:
         seeded_media = seed_tenant_media_assets(
@@ -607,8 +850,8 @@ async def seed_tenant_database(
                         )
                         VALUES (
                             NULL,
-                            'School Principal',
-                            'مدير المدرسة',
+                            :principal_en,
+                            :principal_ar,
                             'Chief Accountant',
                             'المحاسب المالي',
                             :footer_en,
@@ -619,6 +862,8 @@ async def seed_tenant_database(
                         """
                     ),
                     {
+                        "principal_en": inst_copy["principal_title_en"],
+                        "principal_ar": inst_copy["principal_title_ar"],
                         "footer_en": f"Official institutional document issued by {name_en}. Verify authenticity by scanning the QR code.",
                         "footer_ar": f"وثيقة رسمية صادرة عن {name_ar}. يمكن التحقق من صحتها بمسح رمز الاستجابة السريعة (QR).",
                     },
@@ -728,12 +973,16 @@ async def seed_tenant_database(
                 VALUES
                     ('CC-ACAD', 'Academic & Teaching Programs', 'البرامج الأكاديمية والتعليمية', CAST(:cid AS uuid), 'PROGRAM'),
                     ('CC-ADMIN', 'General Administration', 'الإدارة العامة والمالية', CAST(:cid AS uuid), 'ADMIN'),
-                    ('CC-TRANS', 'School Transport Fleet', 'أسطول النقل المدرسي', CAST(:cid AS uuid), 'TRANSPORT'),
+                    ('CC-TRANS', :trans_en, :trans_ar, CAST(:cid AS uuid), 'TRANSPORT'),
                     ('CC-FAC', 'Campus Facilities & Labs', 'المرافق والمختبرات والصيانة', CAST(:cid AS uuid), 'FACILITIES')
                 ON CONFLICT (code) DO NOTHING
                 """
             ),
-            {"cid": str(campus_id)},
+            {
+                "cid": str(campus_id),
+                "trans_en": inst_copy["transport_cc_en"],
+                "trans_ar": inst_copy["transport_cc_ar"],
+            },
         )
 
         # Seed Sector × Institution Workspace Settings (Phase S1 — Migration 0027)
@@ -849,16 +1098,22 @@ async def seed_tenant_database(
                         )
                         VALUES (
                             'MAIN-LIB', 'TENANT', CAST(:cid AS uuid),
-                            'المكتبة المركزية والمكتبة الرقمية',
-                            'Central & Digital Library',
-                            'المجموعة الرئيسية للمكتبة المدرسية والكتب الرقمية.',
-                            'Primary school library & digital eBook collection.',
+                            :lib_name_ar,
+                            :lib_name_en,
+                            :lib_desc_ar,
+                            :lib_desc_en,
                             14, 1.00, 3, TRUE
                         )
                         ON CONFLICT (code) DO NOTHING
                         """
                     ),
-                    {"cid": str(campus_id)},
+                    {
+                        "cid": str(campus_id),
+                        "lib_name_ar": inst_copy["library_name_ar"],
+                        "lib_name_en": inst_copy["library_name_en"],
+                        "lib_desc_ar": inst_copy["library_desc_ar"],
+                        "lib_desc_en": inst_copy["library_desc_en"],
+                    },
                 )
 
         # Seed default multi-part installment plan templates (Annual / 3-Term / 10-Month)
@@ -904,23 +1159,29 @@ async def seed_tenant_database(
             },
         )
 
-        # Seed all 23 canonical grades/programs and 35 separated grade/section entries (Pre-0 -> PhD)
+        # Seed institution-isolated starter programs/grades and sections (zero cross-institution leakage)
+        starter_programs = get_institution_starter_programs(canonical_inst_type)
+        starter_sections = get_institution_starter_sections(canonical_inst_type)
         grade_id_by_code: dict[str, str] = {}
-        for g in CANONICAL_23_GRADES:
+        for g in starter_programs:
             gid = (
                 await conn.execute(
                     text(
                         """
                         INSERT INTO programs_or_grades (
-                            campus_id, level_type, stage_code, code, name_en, name_ar, sequence_order
+                            campus_id, level_type, stage_code, code, name_en, name_ar,
+                            required_credit_hours, sequence_order
                         )
                         VALUES (
-                            :campus_id, :level_type, :stage_code, :code, :name_en, :name_ar, :seq
+                            :campus_id, :level_type, :stage_code, :code, :name_en, :name_ar,
+                            :required_credit_hours, :seq
                         )
                         ON CONFLICT (campus_id, code) DO UPDATE
-                        SET stage_code = EXCLUDED.stage_code,
+                        SET level_type = EXCLUDED.level_type,
+                            stage_code = EXCLUDED.stage_code,
                             name_en = EXCLUDED.name_en,
                             name_ar = EXCLUDED.name_ar,
+                            required_credit_hours = COALESCE(EXCLUDED.required_credit_hours, programs_or_grades.required_credit_hours),
                             sequence_order = EXCLUDED.sequence_order
                         RETURNING id
                         """
@@ -932,13 +1193,14 @@ async def seed_tenant_database(
                         "code": g.code,
                         "name_en": g.name_en,
                         "name_ar": g.name_ar,
+                        "required_credit_hours": g.required_credit_hours,
                         "seq": g.sequence_order,
                     },
                 )
             ).scalar_one()
             grade_id_by_code[g.code] = gid
 
-        for sec in SEPARATED_35_GRADE_MATRIX:
+        for sec in starter_sections:
             pg_id = grade_id_by_code[sec.grade_code]
             existing_sec_id = (
                 await conn.execute(
@@ -1003,26 +1265,69 @@ async def seed_tenant_database(
                     },
                 )
 
-        if seed_lms and tenant_slug:
-            term_id = (
+        # Seed institution-appropriate academic terms / semesters / training cycles idempotently
+        first_term_id: str | None = None
+        for term_def in get_institution_starter_terms(canonical_inst_type):
+            existing_tid = (
                 await conn.execute(
                     text(
                         """
-                        INSERT INTO academic_terms (
-                            academic_year_id, code, name_en, name_ar, start_date, end_date
-                        )
-                        VALUES (
-                            :ay_id, 'TERM-1', 'Term 1 (2026-2027)', 'الفصل الدراسي الأول (2026-2027)',
-                            '2026-09-01', '2027-01-15'
-                        )
-                        ON CONFLICT (academic_year_id, code) DO UPDATE
-                        SET name_en = EXCLUDED.name_en
-                        RETURNING id::text
+                        SELECT id::text FROM academic_terms
+                        WHERE academic_year_id = CAST(:ay_id AS uuid)
+                          AND name_en = :name_en
+                        LIMIT 1
                         """
                     ),
-                    {"ay_id": ay_id},
+                    {"ay_id": str(ay_id), "name_en": term_def["name_en"]},
                 )
-            ).scalar_one()
+            ).scalar_one_or_none()
+            if existing_tid:
+                tid_str = existing_tid
+            else:
+                tid_str = (
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO academic_terms (
+                                academic_year_id, name_en, name_ar,
+                                start_date, end_date, weight_percent
+                            )
+                            VALUES (
+                                CAST(:ay_id AS uuid), :name_en, :name_ar,
+                                :start_date, :end_date, :weight
+                            )
+                            RETURNING id::text
+                            """
+                        ),
+                        {
+                            "ay_id": str(ay_id),
+                            "name_en": term_def["name_en"],
+                            "name_ar": term_def["name_ar"],
+                            "start_date": date.fromisoformat(str(term_def["start_date"])),
+                            "end_date": date.fromisoformat(str(term_def["end_date"])),
+                            "weight": term_def["weight_percent"],
+                        },
+                    )
+                ).scalar_one()
+            if first_term_id is None:
+                first_term_id = tid_str
+
+        if seed_lms and tenant_slug:
+            term_id = first_term_id
+            if not term_id:
+                term_id = (
+                    await conn.execute(
+                        text(
+                            """
+                            SELECT id::text FROM academic_terms
+                            WHERE academic_year_id = CAST(:ay_id AS uuid)
+                            ORDER BY start_date ASC
+                            LIMIT 1
+                            """
+                        ),
+                        {"ay_id": str(ay_id)},
+                    )
+                ).scalar_one()
 
             teacher_id = (
                 await conn.execute(
@@ -1058,6 +1363,8 @@ async def seed_tenant_database(
         ).scalar_one_or_none()
         if has_checklists_tbl:
             for target_role, cat, t_en, t_ar, is_mandatory in DEFAULT_DOCUMENT_CHECKLISTS:
+                eff_en = inst_copy["admission_transcript_en"] if (target_role == "ADMISSION" and cat == "TRANSCRIPT") else t_en
+                eff_ar = inst_copy["admission_transcript_ar"] if (target_role == "ADMISSION" and cat == "TRANSCRIPT") else t_ar
                 await conn.execute(
                     text(
                         """
@@ -1078,19 +1385,20 @@ async def seed_tenant_database(
                     {
                         "role": target_role,
                         "cat": cat,
-                        "ten": t_en,
-                        "tar": t_ar,
+                        "ten": eff_en,
+                        "tar": eff_ar,
                         "mand": is_mandatory,
                     },
                 )
 
-        # Seed default National Curriculum Framework idempotently (Education Upgrade Phase 1: Migration 0023)
+        # Seed institution-appropriate default Curriculum Framework idempotently
         has_fw_tbl = (
             await conn.execute(
                 text("SELECT to_regclass('public.curriculum_frameworks')")
             )
         ).scalar_one_or_none()
         if has_fw_tbl:
+            fw_def = get_institution_starter_framework(canonical_inst_type)
             await conn.execute(
                 text(
                     """
@@ -1098,17 +1406,28 @@ async def seed_tenant_database(
                         code, framework_type, name_en, name_ar,
                         authority_name, description_en, description_ar, is_default, is_active
                     )
-                    SELECT 'NAT-STD', 'NATIONAL',
-                           'National Accredited Curriculum', 'المنهج الوطني المعتمد',
-                           'Ministry of Education',
-                           'Canonical bilingual national education standards framework.',
-                           'الإطار المرجعي المعتمد للمناهج الوطنية ثنائية اللغة.',
+                    SELECT CAST(:code AS varchar(40)),
+                           CAST(:fw_type AS varchar(24)),
+                           CAST(:name_en AS varchar(180)),
+                           CAST(:name_ar AS varchar(180)),
+                           CAST(:authority AS varchar(180)),
+                           :desc_en,
+                           :desc_ar,
                            TRUE, TRUE
                     WHERE NOT EXISTS (
-                        SELECT 1 FROM curriculum_frameworks WHERE code = 'NAT-STD'
+                        SELECT 1 FROM curriculum_frameworks WHERE code = CAST(:code AS varchar(40))
                     )
                     """
-                )
+                ),
+                {
+                    "code": fw_def["code"],
+                    "fw_type": fw_def["framework_type"],
+                    "name_en": fw_def["name_en"],
+                    "name_ar": fw_def["name_ar"],
+                    "authority": fw_def["authority_name"],
+                    "desc_en": fw_def["description_en"],
+                    "desc_ar": fw_def["description_ar"],
+                },
             )
 
         # Seed default bilingual Panoramic Motion & PowerPoint Slide Deck (Phase E9.1)
@@ -1123,81 +1442,16 @@ async def seed_tenant_database(
                 school_name_en=name_en,
                 school_name_ar=name_ar,
             )
-            default_sections = [
-                {
-                    "type": "PROGRAMS",
-                    "title_en": "Academic Stages & Programs",
-                    "title_ar": "المراحل والبرامج الدراسية",
-                    "items": [
-                        {
-                            "title_en": "Primary & Elementary (Grades 1–6)",
-                            "title_ar": "المرحلة الابتدائية (الصفوف 1–6)",
-                            "description_en": "Foundational Arabic literacy, English immersion, and interactive numeracy.",
-                            "description_ar": "تأسيس متكامل في اللغة العربية والإنجليزية والرياضيات التفاعلية.",
-                            "badge": "K-12",
-                        },
-                        {
-                            "title_en": "Preparatory & Middle School (Grades 7–9)",
-                            "title_ar": "المرحلة الإعدادية (الصفوف 7–9)",
-                            "description_en": "Inquiry-driven STEM labs, robotics, and bilingual academic coaching.",
-                            "description_ar": "مختبرات علوم وروبوتات وتوجيه أكاديمي متقدم.",
-                            "badge": "STEM",
-                        },
-                        {
-                            "title_en": "High School & Honors Track (Grades 10–12)",
-                            "title_ar": "المرحلة الثانوية ومسار التفوق (الصفوف 10–12)",
-                            "description_en": "University readiness, exam preparation, and career counseling.",
-                            "description_ar": "تأهيل جامعي واختبارات دولية وإرشاد مهني متكامل.",
-                            "badge": "HONORS",
-                        },
-                    ],
-                },
-                {
-                    "type": "STATS",
-                    "title_en": "Institution at a Glance",
-                    "title_ar": "المؤسسة بالأرقام",
-                    "items": [
-                        {
-                            "title_en": "Modern Bilingual Campus",
-                            "title_ar": "حرم تعليمي حديث ثنائي اللغة",
-                            "description_en": "Dedicated classrooms, science laboratories, and digital library.",
-                            "description_ar": "فصول دراسية حديثة ومختبرات علمية ومكتبة رقمية متكاملة.",
-                        },
-                        {
-                            "title_en": "Accredited Academic Tracks",
-                            "title_ar": "مسارات أكاديمية معتمدة",
-                            "description_en": "Structured assessments and QR-verified bilingual report cards.",
-                            "description_ar": "تقييمات منهجية وكشوف درجات ثنائية اللغة موثّقة برمز QR.",
-                        },
-                        {
-                            "title_en": "100% Digital Parent Portal",
-                            "title_ar": "بوابة إلكترونية متكاملة لأولياء الأمور",
-                            "description_en": "Real-time attendance updates, tuition tracking, and online admissions.",
-                            "description_ar": "متابعة فورية للحضور والرسوم الدراسية والقبول الإلكتروني.",
-                        },
-                    ],
-                },
-            ]
+            default_sections = inst_copy["landing_sections"]
             default_contact = {
                 "email": f"admissions@{tenant_slug}.{os.getenv('BASE_DOMAIN', 'edu-ye.online')}",
                 "address_en": f"{name_en} — Main Campus",
                 "address_ar": f"{name_ar} — الفرع الرئيسي",
             }
-            hero_subtitle_en = (
-                "Accredited bilingual education with integrated parent communication, "
-                "transparent tuition tracking, and digital campus safety."
-            )
-            hero_subtitle_ar = (
-                "تعليم معتمد ثنائي اللغة مع تواصل مباشر لأولياء الأمور وشفافية كاملة في الحضور والدرجات والرسوم."
-            )
-            about_en = (
-                f"{name_en} delivers structured modern curricula, science and computer labs, "
-                "and a unified digital portal for students, parents, and educators."
-            )
-            about_ar = (
-                f"تقدم {name_ar} مناهج تعليمية متطورة ومختبرات علمية وحاسوبية حديثة "
-                "مع بوابة رقمية موحدة للطلاب وأولياء الأمور والكادر التعليمي."
-            )
+            hero_subtitle_en = inst_copy["hero_subtitle_en"]
+            hero_subtitle_ar = inst_copy["hero_subtitle_ar"]
+            about_en = inst_copy["about_en_tpl"].format(name_en=name_en, name_ar=name_ar)
+            about_ar = inst_copy["about_ar_tpl"].format(name_en=name_en, name_ar=name_ar)
             existing_landing = (
                 await conn.execute(
                     text("SELECT id::text FROM school_landing_pages WHERE campus_id IS NULL LIMIT 1")

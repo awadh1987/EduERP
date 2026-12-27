@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -201,7 +202,8 @@ export default function LmsCourseStudioPanel({
   campusId?: string;
   initialTab?: StudioTab;
 }) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const instTerms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [courses, setCourses] = useState<LmsCourseItem[]>([]);
   const [programs, setPrograms] = useState<Array<Record<string, unknown>>>([]);
@@ -757,7 +759,7 @@ export default function LmsCourseStudioPanel({
               isAr={isAr}
               titleAr="لا توجد مقررات بعد"
               titleEn="No LMS Courses Yet"
-              descAr="أنشئ أول مقرر واربطه بالصف والمادة والمعلم."
+              descAr={`أنشئ أول مقرر واربطه بـ${instTerms.programSingular} و${instTerms.subjectSingular} و${instTerms.instructorSingular}.`}
               descEn="Create your first structured course mapped to Grade, Subject & Teacher."
             />
           ) : (
@@ -1374,7 +1376,7 @@ export default function LmsCourseStudioPanel({
             onChange={(e) => setCourseForm({ ...courseForm, program_grade_id: e.target.value })}
             className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
           >
-            <option value="">{isAr ? "الصف..." : "Grade..."}</option>
+            <option value="">{instTerms.programSingular}...</option>
             {programs.map((p) => (
               <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>
             ))}
@@ -1384,7 +1386,7 @@ export default function LmsCourseStudioPanel({
             onChange={(e) => setCourseForm({ ...courseForm, section_id: e.target.value })}
             className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
           >
-            <option value="">{isAr ? "كل شعب الصف (اختياري)" : "All Sections (Optional)"}</option>
+            <option value="">{instTerms.allSections} ({isAr ? "اختياري" : "Optional"})</option>
             {sections.map((s) => (
               <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>
             ))}
@@ -1395,7 +1397,7 @@ export default function LmsCourseStudioPanel({
             onChange={(e) => setCourseForm({ ...courseForm, subject_id: e.target.value })}
             className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
           >
-            <option value="">{isAr ? "المادة..." : "Subject..."}</option>
+            <option value="">{instTerms.subjectSingular}...</option>
             {subjects.map((s) => (
               <option key={String(s.id)} value={String(s.id)}>{String(isAr ? s.name_ar : s.name_en)}</option>
             ))}

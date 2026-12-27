@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -48,7 +49,8 @@ async function resolveDefaultCampusId(campusId: string | undefined, locale: "ar"
 // 1. Live Transport Panel (Routes & Student Assignments CRUD)
 // ------------------------------------------------------------------
 export function LiveTransportPanel({ campusId }: OpsModuleProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const [routes, setRoutes] = useState<Array<Record<string, unknown>>>([]);
   const [assignments, setAssignments] = useState<Array<Record<string, unknown>>>([]);
   const [loading, setLoading] = useState(true);
@@ -355,7 +357,8 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
 // 2. Live Library & Inventory Panel (Collections, Books, Stock CRUD)
 // ------------------------------------------------------------------
 export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const [subTab, setSubTab] = useState<"inventory" | "collections" | "items">("inventory");
   const [collections, setCollections] = useState<Array<Record<string, unknown>>>([]);
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
@@ -586,7 +589,7 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
         <>
           <CrudToolbar
             isAr={isAr}
-            title={isAr ? "أصناف المخزون والكتب المدرسية" : "Inventory & Textbook Stock"}
+            title={terms.inventoryStudioTitle}
             totalCount={filteredInv.length}
             search={search}
             onSearchChange={setSearch}
@@ -942,7 +945,8 @@ export function LiveCampusLifeModulePanel({
   mode: "health_counseling" | "canteen_wallet" | "campus_life_hub";
   campusId?: string;
 }) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const [dataA, setDataA] = useState<Array<Record<string, unknown>>>([]);
   const [dataB, setDataB] = useState<Array<Record<string, unknown>>>([]);
   const [dataC, setDataC] = useState<Array<Record<string, unknown>>>([]);

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
   CrudModal,
@@ -89,7 +90,8 @@ export default function TimetableStudioPanel({
   campusId?: string;
   yearId?: string;
 }) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [mode, setMode] = useState<"section" | "teacher" | "room">("section");
   const [entityId, setEntityId] = useState<string>("");
   const [view, setView] = useState<TimetableViewPayload | null>(null);
@@ -485,7 +487,7 @@ export default function TimetableStudioPanel({
               onChange={(e) => setEntityId(e.target.value)}
               className="rounded-xl border border-slate-200 px-3 py-2 font-semibold dark:border-white/10 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "جميع الشعب" : "All Sections"}</option>
+              <option value="">{terms.allSections}</option>
               {sections.map((s) => (
                 <option key={String(s.id)} value={String(s.id)}>
                   {String(s.program_name_en || "")} — {String(isAr ? s.name_ar : s.name_en)}
@@ -499,7 +501,7 @@ export default function TimetableStudioPanel({
               onChange={(e) => setEntityId(e.target.value)}
               className="rounded-xl border border-slate-200 px-3 py-2 font-semibold dark:border-white/10 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "جميع المعلمين" : "All Teachers"}</option>
+              <option value="">{terms.allInstructors}</option>
               {staff.map((st) => (
                 <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>
                   {String(isAr ? st.full_name_ar : st.full_name_en)}
@@ -739,7 +741,7 @@ export default function TimetableStudioPanel({
             onChange={(e) => setSlotForm({ ...slotForm, section_id: e.target.value })}
             className="rounded-lg border px-3 py-2"
           >
-            <option value="">{isAr ? "اختر الشعبة..." : "Select Section..."}</option>
+            <option value="">{isAr ? `اختر ${terms.sectionSingular}...` : `Select ${terms.sectionSingular}...`}</option>
             {sections.map((s) => (
               <option key={String(s.id)} value={String(s.id)}>
                 {String(isAr ? s.name_ar : s.name_en)}
@@ -755,7 +757,7 @@ export default function TimetableStudioPanel({
                 onChange={(e) => setSlotForm({ ...slotForm, subject_id: e.target.value })}
                 className="rounded-lg border px-3 py-2"
               >
-                <option value="">{isAr ? "اختر المادة..." : "Select Subject..."}</option>
+                <option value="">{isAr ? `اختر ${terms.subjectSingular}...` : `Select ${terms.subjectSingular}...`}</option>
                 {subjects.map((s) => (
                   <option key={String(s.id)} value={String(s.id)}>
                     {String(s.code)} — {String(isAr ? s.name_ar : s.name_en)}
@@ -769,7 +771,7 @@ export default function TimetableStudioPanel({
                 onChange={(e) => setSlotForm({ ...slotForm, teacher_id: e.target.value })}
                 className="rounded-lg border px-3 py-2"
               >
-                <option value="">{isAr ? "اختر المعلم الأساسي..." : "Select Primary Teacher..."}</option>
+                <option value="">{isAr ? `اختر ${terms.instructorSingular} الأساسي...` : `Select Primary ${terms.instructorSingular}...`}</option>
                 {staff.map((st) => (
                   <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>
                     {String(isAr ? st.full_name_ar : st.full_name_en)}
@@ -782,7 +784,7 @@ export default function TimetableStudioPanel({
                 onChange={(e) => setSlotForm({ ...slotForm, substitute_teacher_id: e.target.value })}
                 className="rounded-lg border border-amber-300 bg-amber-50/40 px-3 py-2 sm:col-span-2"
               >
-                <option value="">{isAr ? "بدون معلم احتياط" : "No Substitute Teacher"}</option>
+                <option value="">{isAr ? `بدون ${terms.instructorSingular} احتياط` : `No Substitute ${terms.instructorSingular}`}</option>
                 {staff.map((st) => (
                   <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>
                     {isAr ? "احتياط: " : "Sub: "}
@@ -860,7 +862,7 @@ export default function TimetableStudioPanel({
       <CrudModal
         open={copyModalOpen}
         isAr={isAr}
-        title={isAr ? "نسخ الجدول الدراسي بين الشعب" : "Bulk-Copy Timetable Across Sections"}
+        title={isAr ? `نسخ الجدول الدراسي بين ${terms.sectionPlural}` : `Bulk-Copy Timetable Across ${terms.sectionPlural}`}
         onClose={() => setCopyModalOpen(false)}
         onSubmit={handleBulkCopy}
         busy={busy}

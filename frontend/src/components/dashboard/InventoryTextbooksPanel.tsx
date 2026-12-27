@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -154,7 +155,8 @@ const ITEM_TYPES: Array<{ id: ItemType; en: string; ar: string }> = [
 ];
 
 export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooksPanelProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [activeTab, setActiveTab] = useState<"items" | "ledger" | "kits">("items");
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
@@ -542,7 +544,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
         }),
       });
       setKitModalOpen(false);
-      setNotice(isAr ? "تم إنشاء حزمة الكتب المدرسية بنجاح." : "Grade textbook kit created.");
+      setNotice(isAr ? `تم إنشاء حزمة ${terms.textbooksLabel} بنجاح.` : "Kit created.");
       await loadAll();
     } catch (err: unknown) {
       setModalErr(err instanceof Error ? err.message : "Failed to save kit.");
@@ -648,7 +650,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
         body: { distribution_ids: distSel.selectedIds, locale },
         fallbackFilename: "textbook_handover_receipts.pdf",
       });
-      setNotice(isAr ? "تم تنزيل حزمة سندات التسليم المدرسية PDF." : "Batch handover receipts PDF downloaded.");
+      setNotice(isAr ? "تم تنزيل حزمة سندات التسليم الرسمية PDF." : "Batch handover receipts PDF downloaded.");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Batch receipt PDF failed.");
     } finally {
@@ -679,7 +681,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-              {isAr ? "استوديو المخزون والكتب المدرسية" : "Inventory & Textbooks Fulfillment Studio"}
+              {terms.inventoryStudioTitle}
             </div>
             <h2 className="mt-1 text-lg font-extrabold">
               {isAr ? "إدارة المخزون، دفتر الحركات الذري، وحزم توزيع الكتب للطلاب" : "Stock Control, Immutable Movement Ledger & Grade Textbook Kits"}
@@ -741,7 +743,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              ["items", "Items & Textbooks", "المخزون والكتب المدرسية", items.length],
+              ["items", `Items & ${terms.textbooksLabel}`, `المخزون و${terms.textbooksLabel}`, items.length],
               ["ledger", "Stock Movement Ledger", "حركة المخزون", movements.length],
               ["kits", "Grade Textbook Kits & Distribution", "توزيع الكتب والزي للطلاب", kits.length],
             ] as const
@@ -801,7 +803,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
                     onChange={(e) => setFilterGrade(e.target.value)}
                     className="rounded-lg border px-2.5 py-1.5 dark:border-white/10 dark:bg-slate-950"
                   >
-                    <option value="">{isAr ? "كل الصفوف" : "All Grades"}</option>
+                    <option value="">{terms.allPrograms}</option>
                     {grades.map((g) => (
                       <option key={g.id} value={g.id}>{isAr ? g.name_ar : g.name_en}</option>
                     ))}
@@ -818,7 +820,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
                   isAr={isAr}
                   titleAr="لا توجد أصناف مخزنية مطابقة"
                   titleEn="No matching inventory items"
-                  descAr="أضف الكتب المدرسية والزي والمستلزمات لمتابعة الأرصدة والتوزيع."
+                  descAr={`أضف ${terms.textbooksLabel} والمستلزمات لمتابعة الأرصدة والتوزيع.`}
                   descEn="Add textbooks, uniforms, and supplies to track live stock balances."
                   ctaLabelAr="إضافة صنف"
                   ctaLabelEn="Add Item"
@@ -830,7 +832,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
                     <thead className="bg-slate-50 text-[11px] font-bold uppercase text-slate-500 dark:bg-slate-800/60">
                       <tr>
                         <th className="p-3">{isAr ? "الصنف / SKU" : "Item / SKU"}</th>
-                        <th className="p-3">{isAr ? "النوع / الصف والمادة" : "Type / Grade & Subject"}</th>
+                        <th className="p-3">{isAr ? `النوع / ${terms.programSingular} و${terms.subjectSingular}` : `Type / ${terms.programSingular} & ${terms.subjectSingular}`}</th>
                         <th className="p-3">{isAr ? "الموقع" : "Location"}</th>
                         <th className="p-3">{isAr ? "الرصيد / حد الطلب" : "On Hand / Reorder"}</th>
                         <th className="p-3">{isAr ? "التكلفة / البيع" : "Cost / Sale"}</th>
@@ -1059,7 +1061,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
               {/* Grade Kits Grid */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-extrabold">{isAr ? "حزم الكتب والزي حسب الصف" : "Grade Textbook & Uniform Kits"}</h3>
+                  <h3 className="text-sm font-extrabold">{isAr ? `حزم ${terms.textbooksLabel} حسب ${terms.programSingular}` : `${terms.programSingular} ${terms.textbooksLabel} Kits`}</h3>
                   <button
                     type="button"
                     onClick={openCreateKit}
@@ -1072,7 +1074,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
                 {kits.length === 0 ? (
                   <CrudEmptyState
                     isAr={isAr}
-                    titleAr="لا توجد حزم كتب مدرسية بعد"
+                    titleAr={`لا توجد حزم ${terms.textbooksLabel} بعد`}
                     titleEn="No textbook kits defined yet"
                     descAr="أنشئ حزمة كتب/زي لكل صف دراسي لتوزيعها جماعياً على الشعب أو الطلاب."
                     descEn="Bundle required textbooks & uniforms per Grade to bulk-issue to Sections or students."
@@ -1244,7 +1246,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
       <CrudModal
         open={itemModalOpen}
         onClose={() => setItemModalOpen(false)}
-        title={editingItem ? (isAr ? "تعديل الصنف المخزني" : "Edit Inventory Item") : (isAr ? "إضافة صنف مخزني / كتاب مدرسي" : "Add Inventory / Textbook Item")}
+        title={editingItem ? (isAr ? "تعديل الصنف المخزني" : "Edit Inventory Item") : (isAr ? `إضافة صنف مخزني / ${terms.textbooksLabel}` : `Add Inventory / ${terms.textbooksLabel} Item`)}
         isAr={isAr}
         busy={busy}
         error={modalErr}
@@ -1276,7 +1278,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
           <div>
             <label className="mb-1 block font-semibold">{isAr ? "الصف المرتبط" : "Linked Grade"}</label>
             <select value={itemForm.grade_id} onChange={(e) => setItemForm({ ...itemForm, grade_id: e.target.value })} className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950">
-              <option value="">{isAr ? "بدون صف محدد" : "None"}</option>
+              <option value="">{isAr ? `بدون ${terms.programSingular} محدد` : "None"}</option>
               {grades.map((g) => (
                 <option key={g.id} value={g.id}>{g.code} — {isAr ? g.name_ar : g.name_en}</option>
               ))}
@@ -1403,7 +1405,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
       <CrudModal
         open={kitModalOpen}
         onClose={() => setKitModalOpen(false)}
-        title={isAr ? "إنشاء حزمة كتب / زي لصف دراسي" : "Create Grade Textbook / Uniform Kit"}
+        title={isAr ? `إنشاء حزمة ${terms.textbooksLabel} لـ${terms.programSingular}` : `Create ${terms.programSingular} Kit`}
         isAr={isAr}
         busy={busy}
         error={modalErr}
@@ -1535,7 +1537,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
             <div>
               <label className="mb-1 block font-semibold">{isAr ? "الشعبة الدراسية" : "Section"}</label>
               <select required value={issueForm.section_id} onChange={(e) => setIssueForm({ ...issueForm, section_id: e.target.value })} className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950">
-                <option value="">{isAr ? "اختر الشعبة..." : "Select section..."}</option>
+                <option value="">{isAr ? `اختر ${terms.sectionSingular}...` : `Select ${terms.sectionSingular}...`}</option>
                 {sections.map((s) => (
                   <option key={s.id} value={s.id}>{isAr ? s.name_ar : s.name_en}</option>
                 ))}

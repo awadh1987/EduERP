@@ -100,6 +100,33 @@ export interface InstitutionTerms {
   exampleNameEn: string;
   exampleNameAr: string;
   exampleSlug: string;
+  // Studio-wide academic & operational terminology
+  programSingular: string;
+  programPlural: string;
+  allPrograms: string;
+  sectionSingular: string;
+  sectionPlural: string;
+  allSections: string;
+  subjectSingular: string;
+  subjectPlural: string;
+  allSubjects: string;
+  instructorSingular: string;
+  instructorPlural: string;
+  allInstructors: string;
+  termSingular: string;
+  liveSessionTitle: string;
+  startLiveSession: string;
+  scheduleLiveSession: string;
+  curriculumStudioTitle: string;
+  curriculumEmptyHint: string;
+  academicStructureTitle: string;
+  subjectsStudioTitle: string;
+  inventoryStudioTitle: string;
+  textbooksLabel: string;
+  transportLabel: string;
+  wholeEntityLabel: string;
+  defaultLevelType: "K12_GRADE" | "UNIVERSITY_PROGRAM" | "TRAINING_PROGRAM" | "EARLY_CHILDHOOD";
+  defaultStageCode: string;
 }
 
 export const INSTITUTION_TYPE_CATALOG: InstitutionTypeCatalogItem[] = [
@@ -449,11 +476,27 @@ export function getSectorInstitutionPolicyClient(
 interface TermDictionaryEntry {
   ar: Omit<
     InstitutionTerms,
-    "type" | "entityDefiniteAr" | "entityForAr" | "adminEmailPlaceholder" | "exampleNameEn" | "exampleNameAr" | "exampleSlug"
+    | "type"
+    | "entityDefiniteAr"
+    | "entityForAr"
+    | "adminEmailPlaceholder"
+    | "exampleNameEn"
+    | "exampleNameAr"
+    | "exampleSlug"
+    | "defaultLevelType"
+    | "defaultStageCode"
   >;
   en: Omit<
     InstitutionTerms,
-    "type" | "entityDefiniteAr" | "entityForAr" | "adminEmailPlaceholder" | "exampleNameEn" | "exampleNameAr" | "exampleSlug"
+    | "type"
+    | "entityDefiniteAr"
+    | "entityForAr"
+    | "adminEmailPlaceholder"
+    | "exampleNameEn"
+    | "exampleNameAr"
+    | "exampleSlug"
+    | "defaultLevelType"
+    | "defaultStageCode"
   >;
   entityDefiniteAr: string;
   entityForAr: string;
@@ -461,6 +504,8 @@ interface TermDictionaryEntry {
   exampleNameEn: string;
   exampleNameAr: string;
   exampleSlug: string;
+  defaultLevelType: "K12_GRADE" | "UNIVERSITY_PROGRAM" | "TRAINING_PROGRAM" | "EARLY_CHILDHOOD";
+  defaultStageCode: string;
 }
 
 const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
@@ -474,6 +519,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "بوابة الأسرة والطالب",
       dashboardSubtitle: "لوحة إدارة المدرسة",
       publicSiteLabel: "موقع المدرسة",
+      programSingular: "الصف",
+      programPlural: "الصفوف",
+      allPrograms: "كل الصفوف",
+      sectionSingular: "الشعبة",
+      sectionPlural: "الشعب",
+      allSections: "كل الشعب",
+      subjectSingular: "المادة",
+      subjectPlural: "المواد الدراسية",
+      allSubjects: "كل المواد",
+      instructorSingular: "المعلم",
+      instructorPlural: "المعلمون",
+      allInstructors: "كل المعلمين",
+      termSingular: "الفصل الدراسي",
+      liveSessionTitle: "الفصول الافتراضية المباشرة",
+      startLiveSession: "بدء حصة مباشرة",
+      scheduleLiveSession: "+ جدولة حصة مباشرة",
+      curriculumStudioTitle: "استوديو المناهج والكتب المدرسية",
+      curriculumEmptyHint: "اختر منهجاً دراسياً من القائمة أو أضف منهجاً جديداً لإدارة وحداته وكتبه المدرسية.",
+      academicStructureTitle: "إدارة المراحل والصفوف",
+      subjectsStudioTitle: "استوديو المواد الدراسية",
+      inventoryStudioTitle: "استوديو المخزون والكتب المدرسية",
+      textbooksLabel: "الكتب المدرسية",
+      transportLabel: "النقل المدرسي",
+      wholeEntityLabel: "كامل المدرسة",
     },
     en: {
       entityName: "School",
@@ -484,6 +553,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "Family & Student Portal",
       dashboardSubtitle: "School Admin Dashboard",
       publicSiteLabel: "School Website",
+      programSingular: "Grade",
+      programPlural: "Grades",
+      allPrograms: "All Grades",
+      sectionSingular: "Section",
+      sectionPlural: "Sections",
+      allSections: "All Sections",
+      subjectSingular: "Subject",
+      subjectPlural: "Subjects",
+      allSubjects: "All Subjects",
+      instructorSingular: "Teacher",
+      instructorPlural: "Teachers",
+      allInstructors: "All Teachers",
+      termSingular: "Term",
+      liveSessionTitle: "Live Video Classrooms",
+      startLiveSession: "Start Live Class",
+      scheduleLiveSession: "+ Schedule Live Class",
+      curriculumStudioTitle: "Curriculum & Textbooks Studio",
+      curriculumEmptyHint: "Select a curriculum or add a new one to manage its units and textbooks.",
+      academicStructureTitle: "Stages & Grades Management",
+      subjectsStudioTitle: "Subjects Studio",
+      inventoryStudioTitle: "Inventory & Textbooks Studio",
+      textbooksLabel: "Textbooks",
+      transportLabel: "School Transport",
+      wholeEntityLabel: "Whole School",
     },
     entityDefiniteAr: "المدرسة",
     entityForAr: "للمدرسة",
@@ -491,6 +584,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
     exampleNameEn: "Al-Amal International School",
     exampleNameAr: "مدارس الأمل الدولية",
     exampleSlug: "alamal-school",
+    defaultLevelType: "K12_GRADE",
+    defaultStageCode: "PRIMARY",
   },
   COLLEGE_UNIVERSITY: {
     ar: {
@@ -502,6 +597,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "بوابة الطالب والأكاديمي",
       dashboardSubtitle: "لوحة إدارة الجامعة والكلية",
       publicSiteLabel: "موقع الجامعة",
+      programSingular: "البرنامج / التخصص",
+      programPlural: "البرامج والتخصصات",
+      allPrograms: "كل التخصصات",
+      sectionSingular: "المجموعة / القاعة",
+      sectionPlural: "المجموعات والقاعات",
+      allSections: "كل المجموعات",
+      subjectSingular: "المقرر",
+      subjectPlural: "المقررات الدراسية",
+      allSubjects: "كل المقررات",
+      instructorSingular: "عضو هيئة التدريس",
+      instructorPlural: "أعضاء هيئة التدريس",
+      allInstructors: "كل أعضاء هيئة التدريس",
+      termSingular: "الفصل الدراسي",
+      liveSessionTitle: "القاعات والمحاضرات المباشرة",
+      startLiveSession: "بدء محاضرة مباشرة",
+      scheduleLiveSession: "+ جدولة محاضرة مباشرة",
+      curriculumStudioTitle: "استوديو الخطط الدراسية والمراجع الجامعية",
+      curriculumEmptyHint: "اختر خطة دراسية من القائمة أو أضف خطة جديدة لإدارة مقرراتها ومراجعها الجامعية.",
+      academicStructureTitle: "إدارة الكليات والبرامج الأكاديمية",
+      subjectsStudioTitle: "استوديو المقررات الأكاديمية",
+      inventoryStudioTitle: "استوديو المختبرات والمراجع والمخزون",
+      textbooksLabel: "المراجع الجامعية",
+      transportLabel: "النقل الجامعي",
+      wholeEntityLabel: "كامل الجامعة",
     },
     en: {
       entityName: "University",
@@ -512,6 +631,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "Student & Academic Portal",
       dashboardSubtitle: "University & College Console",
       publicSiteLabel: "University Site",
+      programSingular: "Program / Major",
+      programPlural: "Programs & Majors",
+      allPrograms: "All Programs",
+      sectionSingular: "Cohort / Group",
+      sectionPlural: "Cohorts & Halls",
+      allSections: "All Cohorts",
+      subjectSingular: "Course",
+      subjectPlural: "Courses",
+      allSubjects: "All Courses",
+      instructorSingular: "Instructor",
+      instructorPlural: "Faculty Members",
+      allInstructors: "All Instructors",
+      termSingular: "Semester",
+      liveSessionTitle: "Live Lecture Halls",
+      startLiveSession: "Start Live Lecture",
+      scheduleLiveSession: "+ Schedule Live Lecture",
+      curriculumStudioTitle: "Academic Plans & University References Studio",
+      curriculumEmptyHint: "Select an academic plan or create a new one to manage course units and university references.",
+      academicStructureTitle: "Faculties & Academic Programs",
+      subjectsStudioTitle: "Courses Studio",
+      inventoryStudioTitle: "University Labs & Inventory Studio",
+      textbooksLabel: "University References",
+      transportLabel: "University Transport",
+      wholeEntityLabel: "Whole University",
     },
     entityDefiniteAr: "الجامعة",
     entityForAr: "للجامعة",
@@ -519,6 +662,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
     exampleNameEn: "Al-Mustaqbal University",
     exampleNameAr: "جامعة المستقبل الأهلية",
     exampleSlug: "mustaqbal-uni",
+    defaultLevelType: "UNIVERSITY_PROGRAM",
+    defaultStageCode: "COLLEGE",
   },
   MULTI_CAMPUS_GROUP: {
     ar: {
@@ -530,6 +675,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "بوابة الأسرة والطالب",
       dashboardSubtitle: "لوحة إدارة المجموعة التعليمية",
       publicSiteLabel: "موقع المجموعة",
+      programSingular: "الصف / البرنامج",
+      programPlural: "الصفوف والبرامج",
+      allPrograms: "كل الصفوف",
+      sectionSingular: "الشعبة",
+      sectionPlural: "الشعب",
+      allSections: "كل الشعب",
+      subjectSingular: "المادة",
+      subjectPlural: "المواد الدراسية",
+      allSubjects: "كل المواد",
+      instructorSingular: "المعلم",
+      instructorPlural: "المعلمون",
+      allInstructors: "كل المعلمين",
+      termSingular: "الفصل الدراسي",
+      liveSessionTitle: "الفصول الافتراضية المباشرة",
+      startLiveSession: "بدء حصة مباشرة",
+      scheduleLiveSession: "+ جدولة حصة مباشرة",
+      curriculumStudioTitle: "استوديو المناهج والكتب الدراسية",
+      curriculumEmptyHint: "اختر منهجاً دراسياً من القائمة أو أضف منهجاً جديداً لإدارة وحداته ومصادره.",
+      academicStructureTitle: "إدارة المراحل والصفوف والفروع",
+      subjectsStudioTitle: "استوديو المواد الدراسية",
+      inventoryStudioTitle: "استوديو المخزون والكتب الدراسية",
+      textbooksLabel: "الكتب الدراسية",
+      transportLabel: "النقل المدرسي",
+      wholeEntityLabel: "كامل المجموعة",
     },
     en: {
       entityName: "Educational Group",
@@ -540,6 +709,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "Family & Student Portal",
       dashboardSubtitle: "Multi-Campus Group Console",
       publicSiteLabel: "Group Website",
+      programSingular: "Grade / Program",
+      programPlural: "Grades & Programs",
+      allPrograms: "All Grades",
+      sectionSingular: "Section",
+      sectionPlural: "Sections",
+      allSections: "All Sections",
+      subjectSingular: "Subject",
+      subjectPlural: "Subjects",
+      allSubjects: "All Subjects",
+      instructorSingular: "Teacher",
+      instructorPlural: "Teachers",
+      allInstructors: "All Teachers",
+      termSingular: "Term",
+      liveSessionTitle: "Live Video Classrooms",
+      startLiveSession: "Start Live Class",
+      scheduleLiveSession: "+ Schedule Live Class",
+      curriculumStudioTitle: "Curriculum & Study Resources Studio",
+      curriculumEmptyHint: "Select a curriculum or add a new one to manage units and study resources.",
+      academicStructureTitle: "Stages, Grades & Campuses",
+      subjectsStudioTitle: "Subjects Studio",
+      inventoryStudioTitle: "Inventory & Textbooks Studio",
+      textbooksLabel: "Textbooks",
+      transportLabel: "Campus Transport",
+      wholeEntityLabel: "Whole Group",
     },
     entityDefiniteAr: "المجموعة",
     entityForAr: "للمجموعة",
@@ -547,6 +740,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
     exampleNameEn: "Al-Ruwad Educational Group",
     exampleNameAr: "مجموعة الرواد التعليمية",
     exampleSlug: "alruwad-group",
+    defaultLevelType: "K12_GRADE",
+    defaultStageCode: "PRIMARY",
   },
   TRAINING_INSTITUTE: {
     ar: {
@@ -558,6 +753,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "بوابة المتدرب والمدرب",
       dashboardSubtitle: "لوحة إدارة المعهد التدريبي",
       publicSiteLabel: "موقع المعهد",
+      programSingular: "الدورة",
+      programPlural: "الدورات",
+      allPrograms: "كل الدورات",
+      sectionSingular: "المجموعة / القاعة",
+      sectionPlural: "المجموعات والقاعات",
+      allSections: "كل المجموعات",
+      subjectSingular: "المقرر التدريبي",
+      subjectPlural: "المقررات والوحدات",
+      allSubjects: "كل المقررات",
+      instructorSingular: "المدرب",
+      instructorPlural: "المدربون",
+      allInstructors: "كل المدربين",
+      termSingular: "الفترة التدريبية",
+      liveSessionTitle: "قاعات التدريب المباشر",
+      startLiveSession: "بدء جلسة مباشرة",
+      scheduleLiveSession: "+ جدولة جلسة مباشرة",
+      curriculumStudioTitle: "استوديو الحقائب التدريبية",
+      curriculumEmptyHint: "اختر حقيبة تدريبية من القائمة أو أضف حقيبة جديدة لإدارة وحداتها وموادها التدريبية.",
+      academicStructureTitle: "إدارة البرامج التدريبية",
+      subjectsStudioTitle: "استوديو الوحدات والمقررات التدريبية",
+      inventoryStudioTitle: "استوديو المستودع والحقائب التدريبية",
+      textbooksLabel: "الحقائب التدريبية",
+      transportLabel: "النقل واللوجستيات",
+      wholeEntityLabel: "كامل المعهد",
     },
     en: {
       entityName: "Training Institute",
@@ -568,6 +787,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "Trainee & Instructor Portal",
       dashboardSubtitle: "Training Institute Console",
       publicSiteLabel: "Institute Website",
+      programSingular: "Program / Course",
+      programPlural: "Programs & Courses",
+      allPrograms: "All Courses",
+      sectionSingular: "Cohort / Room",
+      sectionPlural: "Cohorts & Rooms",
+      allSections: "All Cohorts",
+      subjectSingular: "Module",
+      subjectPlural: "Modules",
+      allSubjects: "All Modules",
+      instructorSingular: "Trainer",
+      instructorPlural: "Trainers",
+      allInstructors: "All Trainers",
+      termSingular: "Training Cycle",
+      liveSessionTitle: "Live Training Sessions",
+      startLiveSession: "Start Live Session",
+      scheduleLiveSession: "+ Schedule Live Session",
+      curriculumStudioTitle: "Training Packages Studio",
+      curriculumEmptyHint: "Select a training package or add a new one to manage modules and guides.",
+      academicStructureTitle: "Training Programs Management",
+      subjectsStudioTitle: "Training Modules Studio",
+      inventoryStudioTitle: "Inventory & Training Kits Studio",
+      textbooksLabel: "Training Manuals",
+      transportLabel: "Institute Transport",
+      wholeEntityLabel: "Whole Institute",
     },
     entityDefiniteAr: "المعهد",
     entityForAr: "للمعهد",
@@ -575,6 +818,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
     exampleNameEn: "Ibdaa Technical Training Institute",
     exampleNameAr: "معهد الإبداع للتدريب التقني",
     exampleSlug: "ibdaa-institute",
+    defaultLevelType: "TRAINING_PROGRAM",
+    defaultStageCode: "TRAINING",
   },
   KINDERGARTEN_NURSERY: {
     ar: {
@@ -586,6 +831,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "بوابة الأسرة والرعاية",
       dashboardSubtitle: "لوحة إدارة الروضة",
       publicSiteLabel: "موقع الروضة",
+      programSingular: "الفئة العمرية",
+      programPlural: "فئات الروضة",
+      allPrograms: "كل الفئات",
+      sectionSingular: "القاعة / المجموعة",
+      sectionPlural: "القاعات والمجموعات",
+      allSections: "كل القاعات",
+      subjectSingular: "النشاط",
+      subjectPlural: "الأنشطة التعليمية",
+      allSubjects: "كل الأنشطة",
+      instructorSingular: "المعلمة / المربية",
+      instructorPlural: "المعلمات والمربيات",
+      allInstructors: "كل المعلمات",
+      termSingular: "الفصل الدراسي",
+      liveSessionTitle: "اللقاءات المباشرة",
+      startLiveSession: "بدء لقاء مباشر",
+      scheduleLiveSession: "+ جدولة لقاء مباشر",
+      curriculumStudioTitle: "استوديو الأنشطة وبرامج الطفولة المبكرة",
+      curriculumEmptyHint: "اختر برنامجاً من القائمة أو أضف خطة أنشطة جديدة للروضة والتمهيدي.",
+      academicStructureTitle: "إدارة فئات الروضة والقاعات",
+      subjectsStudioTitle: "استوديو الأنشطة التعليمية",
+      inventoryStudioTitle: "استوديو مستلزمات وقصص الروضة",
+      textbooksLabel: "القصص والوسائل التعليمية",
+      transportLabel: "نقل الروضة",
+      wholeEntityLabel: "كامل الروضة",
     },
     en: {
       entityName: "Kindergarten",
@@ -596,6 +865,30 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
       portalTitle: "Family & Child Portal",
       dashboardSubtitle: "Kindergarten Admin Console",
       publicSiteLabel: "Kindergarten Site",
+      programSingular: "Age Group",
+      programPlural: "Age Groups",
+      allPrograms: "All Age Groups",
+      sectionSingular: "Classroom / Group",
+      sectionPlural: "Classrooms & Groups",
+      allSections: "All Classrooms",
+      subjectSingular: "Activity",
+      subjectPlural: "Activities",
+      allSubjects: "All Activities",
+      instructorSingular: "Educator",
+      instructorPlural: "Educators",
+      allInstructors: "All Educators",
+      termSingular: "Term",
+      liveSessionTitle: "Live Parent & Activity Sessions",
+      startLiveSession: "Start Live Session",
+      scheduleLiveSession: "+ Schedule Session",
+      curriculumStudioTitle: "Early Childhood Activities Studio",
+      curriculumEmptyHint: "Select an early years program or add a new activity plan.",
+      academicStructureTitle: "Early Childhood Rooms Management",
+      subjectsStudioTitle: "Activities Studio",
+      inventoryStudioTitle: "Kindergarten Supplies & Kits Studio",
+      textbooksLabel: "Storybooks & Kits",
+      transportLabel: "Kindergarten Transport",
+      wholeEntityLabel: "Whole Kindergarten",
     },
     entityDefiniteAr: "الروضة",
     entityForAr: "للروضة",
@@ -603,6 +896,8 @@ const TERMS_BY_TYPE: Record<CanonicalInstitutionType, TermDictionaryEntry> = {
     exampleNameEn: "Future Buds Kindergarten",
     exampleNameAr: "روضة براعم المستقبل",
     exampleSlug: "future-buds-kg",
+    defaultLevelType: "EARLY_CHILDHOOD",
+    defaultStageCode: "PRE_K",
   },
 };
 
@@ -622,5 +917,7 @@ export function getInstitutionTerms(
     exampleNameEn: entry.exampleNameEn,
     exampleNameAr: entry.exampleNameAr,
     exampleSlug: entry.exampleSlug,
+    defaultLevelType: entry.defaultLevelType,
+    defaultStageCode: entry.defaultStageCode,
   };
 }

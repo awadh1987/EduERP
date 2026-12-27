@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.grade_matrix import (
     SEPARATED_35_GRADE_MATRIX,
+    describe_program_level_metadata,
+    get_allowed_level_types_for_institution,
     validate_stage_code,
 )
 from app.core.security import (
@@ -226,7 +228,13 @@ class AcademicTermCreate(BaseModel):
 
 class ProgramGradeCreate(BaseModel):
     campus_id: UUID
-    level_type: Literal["K12_GRADE", "COLLEGE_PROGRAM"]
+    level_type: Literal[
+        "K12_GRADE",
+        "COLLEGE_PROGRAM",
+        "UNIVERSITY_PROGRAM",
+        "TRAINING_PROGRAM",
+        "EARLY_CHILDHOOD",
+    ]
     stage_code: str | None = Field(default=None, max_length=30)
     code: str = Field(..., min_length=1, max_length=30)
     name_en: str = Field(..., min_length=2, max_length=150)
@@ -604,36 +612,48 @@ async def create_academic_term(
 @academics_router.get("/programs")
 async def list_programs_or_grades(
     campus_id: UUID | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("academics.structure.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> list[dict[str, Any]]:
-    where = ["1=1"]
+    where = ["pg.campus_id IN (SELECT id FROM campuses WHERE is_active = TRUE)"]
     params: dict[str, Any] = {}
     if campus_id:
         assert_campus_access(current_user, str(campus_id))
-        where.append("campus_id = CAST(:cid AS uuid)")
+        where.append("pg.campus_id = CAST(:cid AS uuid)")
         params["cid"] = str(campus_id)
     elif not current_user.has_all_campus_access:
         if not current_user.campus_ids:
             return []
-        where.append("campus_id = ANY(CAST(:allowed AS uuid[]))")
+        where.append("pg.campus_id = ANY(CAST(:allowed AS uuid[]))")
         params["allowed"] = current_user.campus_ids
+
+    inst_type = getattr(tenant, "institution_type", None)
+    allowed_levels = get_allowed_level_types_for_institution(inst_type) if inst_type else None
+    if allowed_levels is not None:
+        where.append("pg.level_type = ANY(CAST(:allowed_levels AS text[]))")
+        params["allowed_levels"] = list(allowed_levels)
 
     rows = (
         await db.execute(
             text(
                 f"""
-                SELECT id::text AS id, campus_id::text AS campus_id, level_type, stage_code,
-                       code, name_en, name_ar, required_credit_hours, sequence_order
-                FROM programs_or_grades
+                SELECT pg.id::text AS id, pg.campus_id::text AS campus_id, pg.level_type, pg.stage_code,
+                       pg.code, pg.name_en, pg.name_ar, pg.required_credit_hours, pg.sequence_order
+                FROM programs_or_grades pg
                 WHERE {" AND ".join(where)}
-                ORDER BY sequence_order ASC, code ASC
+                ORDER BY pg.sequence_order ASC, pg.code ASC
                 """
             ),
             params,
         )
     ).mappings().all()
-    return [dict(r) for r in rows]
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item.update(describe_program_level_metadata(inst_type, item.get("level_type")))
+        out.append(item)
+    return out
 
 
 @academics_router.get("/grades-matrix")
@@ -2578,17 +2598,22 @@ async def export_bilingual_report_card_pdf(
         ),
     }
 
+    from app.core.sector_rules import normalize_institution_type
+
+    inst_type = normalize_institution_type(tenant.institution_type or "K12_SCHOOL")
+    is_uni = inst_type == "COLLEGE_UNIVERSITY"
+    is_training = inst_type == "TRAINING_INSTITUTE"
     labels = (
         {
-            "document_title": "كشف الدرجات الفصلي",
+            "document_title": "كشف الدرجات الجامعي" if is_uni else ("كشف تقييم الدورات" if is_training else "كشف الدرجات الفصلي"),
             "issued_on": "تاريخ الإصدار",
-            "student_name": "اسم الطالب/ة",
-            "admission_no": "الرقم الأكاديمي",
-            "program_grade": "الصف / البرنامج",
-            "section_roll": "الشعبة / الرقم",
-            "subject_code": "الرمز",
-            "subject_name": "المادة الدراسية",
-            "credit_hours": "الساعات",
+            "student_name": "اسم المتدرب/ة" if is_training else "اسم الطالب/ة",
+            "admission_no": "الرقم الجامعي" if is_uni else "الرقم الأكاديمي",
+            "program_grade": "التخصص / البرنامج" if is_uni else ("البرنامج التدريبي" if is_training else "الصف / المرحلة"),
+            "section_roll": "المجموعة / القاعة" if is_uni else ("الدفعة / الرقم" if is_training else "الشعبة / الرقم"),
+            "subject_code": "رمز المقرر" if is_uni else "الرمز",
+            "subject_name": "المقرر الدراسي" if is_uni else ("الوحدة التدريبية" if is_training else "المادة الدراسية"),
+            "credit_hours": "الساعات المعتمدة" if is_uni else "الساعات",
             "marks_obtained": "الدرجة",
             "max_marks": "العظمى",
             "percentage": "النسبة",
@@ -2596,38 +2621,38 @@ async def export_bilingual_report_card_pdf(
             "gpa": "المعدل",
             "overall_percentage": "النسبة الإجمالية",
             "term_gpa": "المعدل الفصلي",
-            "total_credits": "إجمالي الساعات",
+            "total_credits": "إجمالي الساعات المعتمدة" if is_uni else "إجمالي الساعات",
             "overall_grade": "التقدير العام",
-            "registrar_signature": "توقيع شؤون الطلاب",
-            "official_stamp": "الختم الرسمي للمؤسسة",
-            "principal_signature": "توقيع المدير / العميد",
-            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر سحابة التعليم المدرسي (School Education Cloud).",
+            "registrar_signature": "توقيع عمادة القبول والتسجيل" if is_uni else "توقيع شؤون الطلاب",
+            "official_stamp": "الختم الرسمي للجامعة" if is_uni else ("الختم الرسمي للمعهد" if is_training else "الختم الرسمي للمؤسسة"),
+            "principal_signature": "توقيع رئيس الجامعة / العميد" if is_uni else ("توقيع مدير المعهد" if is_training else "توقيع المدير"),
+            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر سحابة التعليم المؤسسي (EduCloud ERP).",
             "page": "صفحة",
         }
         if is_ar
         else {
-            "document_title": "Academic Report Card",
+            "document_title": "Academic Transcript" if is_uni else ("Training Assessment Report" if is_training else "Academic Report Card"),
             "issued_on": "Issued Date",
-            "student_name": "Student Name",
-            "admission_no": "Admission No",
-            "program_grade": "Grade / Program",
-            "section_roll": "Section / Roll",
-            "subject_code": "Code",
-            "subject_name": "Subject / Course",
-            "credit_hours": "Credits",
+            "student_name": "Trainee Name" if is_training else "Student Name",
+            "admission_no": "University ID" if is_uni else "Admission No",
+            "program_grade": "Program / Major" if is_uni else ("Training Program" if is_training else "Grade / Stage"),
+            "section_roll": "Cohort / Hall" if is_uni else ("Cohort / Roll" if is_training else "Section / Roll"),
+            "subject_code": "Course Code" if is_uni else "Code",
+            "subject_name": "Course" if is_uni else ("Module" if is_training else "Subject"),
+            "credit_hours": "Credit Hours" if is_uni else "Credits",
             "marks_obtained": "Obtained",
             "max_marks": "Max",
             "percentage": "Percent",
             "grade": "Grade",
             "gpa": "GPA",
             "overall_percentage": "Overall Percentage",
-            "term_gpa": "Term GPA",
-            "total_credits": "Total Credits",
+            "term_gpa": "Semester GPA" if is_uni else "Term GPA",
+            "total_credits": "Total Credit Hours" if is_uni else "Total Credits",
             "overall_grade": "Overall Grade",
-            "registrar_signature": "Registrar Signature",
-            "official_stamp": "Official School Stamp",
-            "principal_signature": "Principal / Dean Signature",
-            "generated_electronically": "Electronically generated academic transcript · Powered by School Education Cloud.",
+            "registrar_signature": "University Registrar" if is_uni else "Registrar Signature",
+            "official_stamp": "Official University Stamp" if is_uni else ("Official Institute Stamp" if is_training else "Official School Stamp"),
+            "principal_signature": "University President / Dean" if is_uni else ("Institute Director" if is_training else "Principal Signature"),
+            "generated_electronically": "Electronically generated official academic record · Powered by EduCloud ERP.",
             "page": "Page",
         }
     )

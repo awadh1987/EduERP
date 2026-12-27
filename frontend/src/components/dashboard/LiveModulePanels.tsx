@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -700,7 +701,8 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
 // 2. Live Academic Structure Panel (Campuses, Years, Grades, Sections, Subjects CRUD)
 // ------------------------------------------------------------------
 export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [subTab, setSubTab] = useState<"programs" | "sections" | "subjects" | "campuses" | "years">("programs");
   const [campuses, setCampuses] = useState<Array<Record<string, unknown>>>([]);
   const [years, setYears] = useState<Array<Record<string, unknown>>>([]);
@@ -718,7 +720,7 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
   const [deleting, setDeleting] = useState<{ url: string; label: string } | null>(null);
 
   // Unified entity forms
-  const [progForm, setProgForm] = useState({ code: "", name_en: "", name_ar: "", level_type: "K12_GRADE", stage_code: "PRIMARY", sequence_order: 1 });
+  const [progForm, setProgForm] = useState({ code: "", name_en: "", name_ar: "", level_type: terms.defaultLevelType as string, stage_code: terms.defaultStageCode, sequence_order: 1 });
   const [secForm, setSecForm] = useState({ program_grade_id: "", name_en: "", name_ar: "", capacity: 30 });
   const [subForm, setSubForm] = useState({ code: "", name_en: "", name_ar: "", program_grade_id: "", credit_hours: 1 });
   const [campForm, setCampForm] = useState({ code: "", name_en: "", name_ar: "", phone: "", address_en: "" });
@@ -751,7 +753,7 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
   function openAdd() {
     setEditing(null);
     setModalErr(null);
-    if (subTab === "programs") setProgForm({ code: "", name_en: "", name_ar: "", level_type: "K12_GRADE", stage_code: "PRIMARY", sequence_order: programs.length + 1 });
+    if (subTab === "programs") setProgForm({ code: "", name_en: "", name_ar: "", level_type: terms.defaultLevelType, stage_code: terms.defaultStageCode, sequence_order: programs.length + 1 });
     if (subTab === "sections") setSecForm({ program_grade_id: String(programs[0]?.id || ""), name_en: "", name_ar: "", capacity: 30 });
     if (subTab === "subjects") setSubForm({ code: "", name_en: "", name_ar: "", program_grade_id: "", credit_hours: 1 });
     if (subTab === "campuses") setCampForm({ code: "", name_en: "", name_ar: "", phone: "", address_en: "" });
@@ -938,18 +940,27 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      <div className="flex flex-wrap gap-2">
+      <div className="relative z-10 mt-1 flex flex-wrap items-center gap-2.5">
         {(
           [
-            ["programs", `Grades (${programs.length})`, `الصفوف والمراحل (${programs.length})`],
-            ["sections", `Sections (${sections.length})`, `الشعب (${sections.length})`],
-            ["subjects", `Subjects (${subjects.length})`, `المواد (${subjects.length})`],
-            ["campuses", `Campuses (${campuses.length})`, `الفروع (${campuses.length})`],
-            ["years", `Academic Years (${years.length})`, `الأعوام الدراسية (${years.length})`],
+            ["programs", `${terms.academicUnits} (${programs.length})`],
+            ["sections", `${terms.sectionPlural} (${sections.length})`],
+            ["subjects", `${terms.subjectPlural} (${subjects.length})`],
+            ["campuses", `${isAr ? "الفروع" : "Campuses"} (${campuses.length})`],
+            ["years", `${isAr ? "الأعوام الدراسية" : "Academic Years"} (${years.length})`],
           ] as const
-        ).map(([id, en, ar]) => (
-          <button key={id} type="button" onClick={() => setSubTab(id)} className={`rounded-lg px-3 py-2 text-xs font-bold ${subTab === id ? "bg-indigo-600 text-white" : "border bg-white text-slate-700"}`}>
-            {isAr ? ar : en}
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+              subTab === id
+                ? "bg-indigo-600 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            }`}
+          >
+            {label}
           </button>
         ))}
       </div>
@@ -960,7 +971,7 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
       <>
       <CrudToolbar
         isAr={isAr}
-        title={isAr ? "إدارة الهيكل الأكاديمي" : "Academic Structure Management"}
+        title={terms.academicStructureTitle}
         totalCount={activeRows.length}
         search={search}
         onSearchChange={setSearch}
@@ -1048,13 +1059,16 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
       <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل السجل" : "Edit Record") : isAr ? "إضافة سجل جديد" : "Add New Record"} onClose={() => setModalOpen(false)} onSubmit={handleSave} busy={busy} error={modalErr}>
         {subTab === "programs" && (
           <div className="grid gap-3 text-xs sm:grid-cols-2">
-            <input required disabled={Boolean(editing)} value={progForm.code} onChange={(e) => setProgForm({ ...progForm, code: e.target.value.toUpperCase() })} placeholder="G1 / KG1" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+            <input required disabled={Boolean(editing)} value={progForm.code} onChange={(e) => setProgForm({ ...progForm, code: e.target.value.toUpperCase() })} placeholder={terms.type === "COLLEGE_UNIVERSITY" ? "CS-BSC / BUS-BBA" : terms.type === "TRAINING_INSTITUTE" ? "IT-BOOT / ENG-PRO" : "G1 / KG1"} className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
             <select disabled={Boolean(editing)} value={progForm.level_type} onChange={(e) => setProgForm({ ...progForm, level_type: e.target.value })} className="rounded-lg border px-3 py-2 disabled:bg-slate-100">
               <option value="K12_GRADE">K12_GRADE</option>
+              <option value="UNIVERSITY_PROGRAM">UNIVERSITY_PROGRAM</option>
               <option value="COLLEGE_PROGRAM">COLLEGE_PROGRAM</option>
+              <option value="TRAINING_PROGRAM">TRAINING_PROGRAM</option>
+              <option value="EARLY_CHILDHOOD">EARLY_CHILDHOOD</option>
             </select>
-            <input required value={progForm.name_en} onChange={(e) => setProgForm({ ...progForm, name_en: e.target.value })} placeholder="Grade Name (EN)" className="rounded-lg border px-3 py-2" />
-            <input required dir="rtl" value={progForm.name_ar} onChange={(e) => setProgForm({ ...progForm, name_ar: e.target.value })} placeholder="اسم الصف (عربي)" className="rounded-lg border px-3 py-2" />
+            <input required value={progForm.name_en} onChange={(e) => setProgForm({ ...progForm, name_en: e.target.value })} placeholder={`${terms.programSingular} (EN)`} className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={progForm.name_ar} onChange={(e) => setProgForm({ ...progForm, name_ar: e.target.value })} placeholder={`اسم ${terms.programSingular} (عربي)`} className="rounded-lg border px-3 py-2" />
             <select value={progForm.stage_code} onChange={(e) => setProgForm({ ...progForm, stage_code: e.target.value })} className="rounded-lg border px-3 py-2 font-mono">
               <option value="PRE_K">PRE_K</option>
               <option value="PRIMARY">PRIMARY</option>
@@ -1062,6 +1076,7 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
               <option value="SECONDARY">SECONDARY</option>
               <option value="COLLEGE">COLLEGE</option>
               <option value="POSTGRAD">POSTGRAD</option>
+              <option value="TRAINING">TRAINING</option>
             </select>
             <input type="number" min={1} value={progForm.sequence_order} onChange={(e) => setProgForm({ ...progForm, sequence_order: Number(e.target.value) })} placeholder="Order" className="rounded-lg border px-3 py-2" />
           </div>
@@ -1070,21 +1085,21 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
           <div className="grid gap-3 text-xs sm:grid-cols-2">
             {!editing && (
               <select required value={secForm.program_grade_id} onChange={(e) => setSecForm({ ...secForm, program_grade_id: e.target.value })} className="rounded-lg border px-3 py-2 sm:col-span-2">
-                <option value="">{isAr ? "اختر الصف..." : "Select Grade..."}</option>
+                <option value="">{isAr ? `اختر ${terms.programSingular}...` : `Select ${terms.programSingular}...`}</option>
                 {programs.map((p) => <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>)}
               </select>
             )}
-            <input required value={secForm.name_en} onChange={(e) => setSecForm({ ...secForm, name_en: e.target.value })} placeholder="Section A" className="rounded-lg border px-3 py-2" />
-            <input required dir="rtl" value={secForm.name_ar} onChange={(e) => setSecForm({ ...secForm, name_ar: e.target.value })} placeholder="شعبة أ" className="rounded-lg border px-3 py-2" />
+            <input required value={secForm.name_en} onChange={(e) => setSecForm({ ...secForm, name_en: e.target.value })} placeholder={terms.type === "COLLEGE_UNIVERSITY" ? "Cohort 1 / Hall A" : "Section A"} className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={secForm.name_ar} onChange={(e) => setSecForm({ ...secForm, name_ar: e.target.value })} placeholder={terms.type === "COLLEGE_UNIVERSITY" ? "المجموعة 1 / القاعة أ" : "شعبة أ"} className="rounded-lg border px-3 py-2" />
             <input type="number" min={1} max={500} value={secForm.capacity} onChange={(e) => setSecForm({ ...secForm, capacity: Number(e.target.value) })} placeholder="Capacity" className="rounded-lg border px-3 py-2" />
           </div>
         )}
         {subTab === "subjects" && (
           <div className="grid gap-3 text-xs sm:grid-cols-2">
-            <input required disabled={Boolean(editing)} value={subForm.code} onChange={(e) => setSubForm({ ...subForm, code: e.target.value.toUpperCase() })} placeholder="MATH101" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+            <input required disabled={Boolean(editing)} value={subForm.code} onChange={(e) => setSubForm({ ...subForm, code: e.target.value.toUpperCase() })} placeholder={terms.type === "COLLEGE_UNIVERSITY" ? "CS101" : "MATH101"} className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
             <input type="number" min={0.5} step="0.5" value={subForm.credit_hours} onChange={(e) => setSubForm({ ...subForm, credit_hours: Number(e.target.value) })} placeholder="Credit Hours" className="rounded-lg border px-3 py-2" />
-            <input required value={subForm.name_en} onChange={(e) => setSubForm({ ...subForm, name_en: e.target.value })} placeholder="Subject Name (EN)" className="rounded-lg border px-3 py-2" />
-            <input required dir="rtl" value={subForm.name_ar} onChange={(e) => setSubForm({ ...subForm, name_ar: e.target.value })} placeholder="اسم المادة (عربي)" className="rounded-lg border px-3 py-2" />
+            <input required value={subForm.name_en} onChange={(e) => setSubForm({ ...subForm, name_en: e.target.value })} placeholder={`${terms.subjectSingular} (EN)`} className="rounded-lg border px-3 py-2" />
+            <input required dir="rtl" value={subForm.name_ar} onChange={(e) => setSubForm({ ...subForm, name_ar: e.target.value })} placeholder={`اسم ${terms.subjectSingular} (عربي)`} className="rounded-lg border px-3 py-2" />
           </div>
         )}
         {subTab === "campuses" && (

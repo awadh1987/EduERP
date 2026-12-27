@@ -189,8 +189,8 @@ def build_smart_xlsx_template(
     spec: ModuleAdapterSpec,
     lookups: dict[str, Any],
     *,
-    school_name_en: str = "School ERP",
-    school_name_ar: str = "نظام إدارة المدرسة",
+    school_name_en: str = "Educational Institution ERP",
+    school_name_ar: str = "النظام التعليمي المؤسسي",
 ) -> bytes:
     """Builds a formatted openpyxl .xlsx template with bilingual headers, live DB dropdowns & 2 examples."""
     wb = Workbook()
@@ -278,7 +278,7 @@ def build_smart_xlsx_template(
     ws_info.cell(row=5, column=1, value="2. Columns shaded in dark blue with '*' are REQUIRED. Use the dropdown lists for live tenant values.")
     ws_info.cell(row=6, column=1, value="3. Upload this .xlsx directly into Bulk Import -> Preview to validate every row before committing.")
     ws_info.cell(row=7, column=1, value="1. قم بتعبئة البيانات في ورقة 'Data' بدءاً من الصف 2 (مع استبدال صفي المثال).")
-    ws_info.cell(row=8, column=1, value="2. الأعمدة المظللة بالأزرق الداكن وعلامة '*' إلزامية. استخدم القوائم المنسدلة للقيم الحية من قاعدة المدرسة.")
+    ws_info.cell(row=8, column=1, value="2. الأعمدة المظللة بالأزرق الداكن وعلامة '*' إلزامية. استخدم القوائم المنسدلة للقيم الحية من قاعدة بيانات المؤسسة.")
     ws_info.column_dimensions["A"].width = 96
 
     buf = io.BytesIO()
@@ -760,9 +760,12 @@ class ScopedExportRequest(BaseModel):
 # ------------------------------------------------------------------
 @bulk_documents_router.get("/modules")
 async def list_bulk_modules(
+    tenant: TenantContext = Depends(resolve_tenant),
     _user: AuthenticatedUser = Depends(require_permission("admin.import_export.read")),
 ) -> list[dict[str, Any]]:
-    """Lists all 13 Phase A supported bulk import/export module adapters and their schemas."""
+    """Lists all 13 Phase A supported bulk import/export module adapters and their institution-adapted schemas."""
+    inst_type = getattr(tenant, "institution_type", None)
+    adapted_specs = [get_module_spec(mk, institution_type=inst_type) for mk in MODULE_SPECS]
     return [
         {
             "module_key": spec.module_key,
@@ -783,7 +786,7 @@ async def list_bulk_modules(
                 for c in spec.columns
             ],
         }
-        for spec in MODULE_SPECS.values()
+        for spec in adapted_specs
     ]
 
 
@@ -798,7 +801,7 @@ async def download_smart_template(
 ) -> Response:
     """Generates a live-DB-backed smart .xlsx (with Excel DataValidation dropdowns) or UTF-8 BOM .csv template."""
     try:
-        spec = get_module_spec(module_key)
+        spec = get_module_spec(module_key, institution_type=tenant.institution_type)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -841,7 +844,7 @@ async def preview_bulk_import(
 ) -> dict[str, Any]:
     """Dry-run multi-format upload preview validating every row against real PostgreSQL constraints."""
     try:
-        spec = get_module_spec(module_key)
+        spec = get_module_spec(module_key, institution_type=tenant.institution_type)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1170,7 +1173,7 @@ async def scoped_bulk_export(
 ) -> Response:
     """Exports scoped live DB records to styled XLSX, UTF-8 BOM CSV, or Tenant-Branded QR-Verified PDF."""
     try:
-        spec = get_module_spec(module_key)
+        spec = get_module_spec(module_key, institution_type=tenant.institution_type)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

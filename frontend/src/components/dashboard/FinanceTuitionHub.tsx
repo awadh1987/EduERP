@@ -280,7 +280,8 @@ export default function FinanceTuitionHub({
   activeYearId,
   policy: policyProp,
 }: FinanceTuitionHubProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [tab, setTab] = useState<FinanceTab>("grade_pricing");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -1455,7 +1456,7 @@ export default function FinanceTuitionHub({
                         <input type="checkbox" checked={feeSel.isSelected(f.id)} onChange={() => feeSel.toggleOne(f.id)} />
                       </td>
                       <td className="px-3 py-2.5 font-semibold">
-                        {isAr ? f.grade_name_ar || "عام لكل الصفوف" : f.grade_name_en || "All Grades"}
+                        {isAr ? f.grade_name_ar || `عام لـ${terms.allPrograms}` : f.grade_name_en || terms.allPrograms}
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="font-bold">{isAr ? f.name_ar : f.name_en}</div>

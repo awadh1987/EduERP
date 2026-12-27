@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -74,7 +75,8 @@ const WEIGHT_COLORS: Record<string, string> = {
 };
 
 export default function SubjectsStudioPanel() {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [subjects, setSubjects] = useState<SubjectRow[]>([]);
   const [programs, setPrograms] = useState<Array<Record<string, unknown>>>([]);
   const [sections, setSections] = useState<Array<Record<string, unknown>>>([]);
@@ -369,7 +371,7 @@ export default function SubjectsStudioPanel() {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-slate-900">
         <div>
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-            {isAr ? "استوديو المواد الدراسية وأوزان التقييم" : "Subjects Studio & Grading Weights"}
+            {terms.subjectsStudioTitle}
           </h2>
           <p className="text-xs text-slate-500">
             {isAr
@@ -390,7 +392,7 @@ export default function SubjectsStudioPanel() {
             onChange={(e) => setGradeFilter(e.target.value)}
             className="rounded-xl border border-slate-200 px-2.5 py-2 dark:border-white/10 dark:bg-slate-950"
           >
-            <option value="">{isAr ? "جميع الصفوف" : "All Grades"}</option>
+            <option value="">{terms.allPrograms}</option>
             {programs.map((p) => (
               <option key={String(p.id)} value={String(p.id)}>
                 {String(isAr ? p.name_ar : p.name_en)}
@@ -662,7 +664,7 @@ export default function SubjectsStudioPanel() {
             onChange={(e) => setForm({ ...form, program_grade_id: e.target.value })}
             className="rounded-lg border px-3 py-2"
           >
-            <option value="">{isAr ? "عام لجميع الصفوف" : "All Grades / General"}</option>
+            <option value="">{isAr ? `عام لـ${terms.allPrograms}` : `${terms.allPrograms} / General`}</option>
             {programs.map((p) => (
               <option key={String(p.id)} value={String(p.id)}>
                 {String(isAr ? p.name_ar : p.name_en)}
@@ -804,7 +806,7 @@ export default function SubjectsStudioPanel() {
             onChange={(e) => setAssignForm({ ...assignForm, section_id: e.target.value })}
             className="rounded-lg border px-3 py-2"
           >
-            <option value="">{isAr ? "جميع الشعب" : "All Sections"}</option>
+            <option value="">{terms.allSections}</option>
             {sections.map((s) => (
               <option key={String(s.id)} value={String(s.id)}>
                 {String(isAr ? s.name_ar : s.name_en)}

@@ -1952,8 +1952,13 @@ async def delete_question_bank_item(
 
 @remote_exams_router.get("/question-bank/import-template")
 async def download_question_bank_xlsx_template(
+    tenant: TenantContext = Depends(resolve_tenant),
     _user: AuthenticatedUser = Depends(_require_exam_staff_read),
 ) -> Response:
+    from app.core.sector_rules import normalize_institution_type
+
+    inst = normalize_institution_type(getattr(tenant, "institution_type", None) or "K12_SCHOOL")
+    tenant_slug = getattr(tenant, "slug", None) or "tenant"
     wb = Workbook()
     ws = wb.active
     ws.title = "QuestionBank"
@@ -1975,50 +1980,140 @@ async def download_question_bank_xlsx_template(
         "default_marks",
     ]
     ws.append(headers)
-    ws.append(
-        [
-            "MCQ",
-            "What is the derivative of x^2?",
-            "ما هي مشتقة س²؟",
-            "2x",
-            "2س",
-            "x",
-            "س",
-            "x^2",
-            "س²",
-            "2",
-            "2",
-            "A",
-            "EASY",
-            "APPLY",
-            2,
-        ]
-    )
-    ws.append(
-        [
-            "TRUE_FALSE",
-            "Water boils at 100°C at standard atmospheric pressure.",
-            "يغلي الماء عند 100 درجة مئوية تحت الضغط الجوي القياسي.",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "true",
-            "EASY",
-            "REMEMBER",
-            1,
-        ]
-    )
+    if inst == "COLLEGE_UNIVERSITY":
+        ws.append(
+            [
+                "MCQ",
+                "What is the average time complexity of binary search on a sorted array?",
+                "ما هو التعقيد الزمني المتوسط للبحث الثنائي في مصفوفة مرتبة؟",
+                "O(log n)",
+                "O(log n)",
+                "O(n)",
+                "O(n)",
+                "O(n log n)",
+                "O(n log n)",
+                "O(1)",
+                "O(1)",
+                "A",
+                "MEDIUM",
+                "ANALYZE",
+                2,
+            ]
+        )
+        ws.append(
+            [
+                "TRUE_FALSE",
+                "In relational databases, a primary key guarantees entity integrity and uniqueness.",
+                "في قواعد البيانات العلائقية، يضمن المفتاح الأساسي سلامة الكيان وعدم التكرار.",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "true",
+                "EASY",
+                "UNDERSTAND",
+                1,
+            ]
+        )
+    elif inst == "TRAINING_INSTITUTE":
+        ws.append(
+            [
+                "MCQ",
+                "Which HTTP status code indicates that a new resource was successfully created?",
+                "أي رمز حالة HTTP يشير إلى إنشاء مورد جديد بنجاح؟",
+                "201 Created",
+                "201 Created",
+                "204 No Content",
+                "204 No Content",
+                "400 Bad Request",
+                "400 Bad Request",
+                "404 Not Found",
+                "404 Not Found",
+                "A",
+                "EASY",
+                "APPLY",
+                2,
+            ]
+        )
+        ws.append(
+            [
+                "TRUE_FALSE",
+                "Agile sprint retrospectives are held to continuously improve team delivery processes.",
+                "تُعقد جلسات المراجعة في منهجية أجايل لتحسين جودة وكفاءة العمل بشكل مستمر.",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "true",
+                "EASY",
+                "UNDERSTAND",
+                1,
+            ]
+        )
+    else:
+        ws.append(
+            [
+                "MCQ",
+                "What is the derivative of x^2?",
+                "ما هي مشتقة س²؟",
+                "2x",
+                "2س",
+                "x",
+                "س",
+                "x^2",
+                "س²",
+                "2",
+                "2",
+                "A",
+                "EASY",
+                "APPLY",
+                2,
+            ]
+        )
+        ws.append(
+            [
+                "TRUE_FALSE",
+                "Water boils at 100°C at standard atmospheric pressure.",
+                "يغلي الماء عند 100 درجة مئوية تحت الضغط الجوي القياسي.",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "true",
+                "EASY",
+                "REMEMBER",
+                1,
+            ]
+        )
+    ws_info = wb.create_sheet(title="Instructions")
+    if inst == "COLLEGE_UNIVERSITY":
+        ws_info.append(["University Course Question Bank Import Template | قالب استيراد بنك أسئلة المقرر الجامعي"])
+        ws_info.append(["Link imported questions to the target Program/Major, Course Code, and Semester in the import modal."])
+        ws_info.append(["اختر التخصص / البرنامج والمقرر والفصل الدراسي عند رفع هذا الملف في نافذة الاستيراد."])
+    elif inst == "TRAINING_INSTITUTE":
+        ws_info.append(["Training Institute Assessment Bank Import Template | قالب استيراد بنك تقييمات المعهد"])
+        ws_info.append(["Link imported questions to the target Training Program and Module in the import modal."])
+    else:
+        ws_info.append(["Question Bank Import Template | قالب استيراد بنك الأسئلة"])
+        ws_info.append(["Link imported questions to the target Grade and Subject in the import modal."])
     buf = io.BytesIO()
     wb.save(buf)
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="question_bank_import_template.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="{tenant_slug}_question_bank_import_template.xlsx"'},
     )
 
 

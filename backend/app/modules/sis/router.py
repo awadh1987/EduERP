@@ -179,17 +179,46 @@ async def get_public_admissions_catalog(
             )
         )
     ).mappings().all()
-    programs = (
-        await db.execute(
-            text(
-                """
-                SELECT id::text AS id, campus_id::text AS campus_id, code, name_en, name_ar
-                FROM programs_or_grades
-                ORDER BY code
-                """
+    from app.core.grade_matrix import (
+        describe_program_level_metadata,
+        get_allowed_level_types_for_institution,
+    )
+
+    allowed_levels = get_allowed_level_types_for_institution(tenant.institution_type)
+    if allowed_levels is not None:
+        programs_raw = (
+            await db.execute(
+                text(
+                    """
+                    SELECT pg.id::text AS id, pg.campus_id::text AS campus_id,
+                           pg.level_type, pg.code, pg.name_en, pg.name_ar
+                    FROM programs_or_grades pg
+                    JOIN campuses c ON c.id = pg.campus_id AND c.is_active = TRUE
+                    WHERE pg.level_type = ANY(CAST(:allowed_levels AS text[]))
+                    ORDER BY pg.sequence_order ASC, pg.code ASC
+                    """
+                ),
+                {"allowed_levels": list(allowed_levels)},
             )
-        )
-    ).mappings().all()
+        ).mappings().all()
+    else:
+        programs_raw = (
+            await db.execute(
+                text(
+                    """
+                    SELECT pg.id::text AS id, pg.campus_id::text AS campus_id,
+                           pg.level_type, pg.code, pg.name_en, pg.name_ar
+                    FROM programs_or_grades pg
+                    JOIN campuses c ON c.id = pg.campus_id AND c.is_active = TRUE
+                    ORDER BY pg.sequence_order ASC, pg.code ASC
+                    """
+                )
+            )
+        ).mappings().all()
+    programs = [
+        {**dict(p), **describe_program_level_metadata(tenant.institution_type, p.get("level_type"))}
+        for p in programs_raw
+    ]
     years = (
         await db.execute(
             text(

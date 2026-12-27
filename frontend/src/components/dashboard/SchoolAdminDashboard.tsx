@@ -166,7 +166,7 @@ export default function SchoolAdminDashboard({
 }: SchoolAdminDashboardProps) {
   const effectiveLanding = initialLandingPage || initialLanding || undefined;
   const effectiveSlug = tenantSlug || initialTenantSlug;
-  const { locale, dir, isAr, brand } = useLocale();
+  const { locale, dir, isAr, brand, updateBrandMeta } = useLocale();
   const [activeModule, setActiveModule] = useState<ModuleId>("admissions");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -337,6 +337,7 @@ export default function SchoolAdminDashboard({
       const sec = (res?.sector_type || res?.institution_sector || "PRIVATE") as CanonicalSectorType;
       setInstitutionType(inst);
       setSectorType(sec);
+      updateBrandMeta({ institution_type: inst });
       if (res?.currency_code) setTenantCurrency(res.currency_code);
       const fallbackPolicy = getSectorInstitutionPolicyClient(inst, sec);
       setTenantPolicy(res?.policy ? { ...fallbackPolicy, ...res.policy } : fallbackPolicy);
@@ -348,7 +349,7 @@ export default function SchoolAdminDashboard({
     } catch {
       // keep defaults
     }
-  }, [locale, brand.institution_type]);
+  }, [locale, brand.institution_type, updateBrandMeta]);
 
   useEffect(() => {
     refreshApprovalsCount();
@@ -399,8 +400,8 @@ export default function SchoolAdminDashboard({
           setDocBrandForm({
             official_stamp_url: String(d.official_stamp_url || ""),
             principal_signature_url: String(d.principal_signature_url || ""),
-            principal_title_en: String(d.principal_title_en || "School Principal"),
-            principal_title_ar: String(d.principal_title_ar || "مدير المدرسة"),
+            principal_title_en: String(d.principal_title_en || termsEn.leaderTitle),
+            principal_title_ar: String(d.principal_title_ar || termsAr.leaderTitle),
             accountant_signature_url: String(d.accountant_signature_url || ""),
             accountant_title_en: String(d.accountant_title_en || "Chief Accountant"),
             accountant_title_ar: String(d.accountant_title_ar || "المحاسب المالي"),
@@ -758,8 +759,8 @@ export default function SchoolAdminDashboard({
         method: "PUT",
         locale,
         body: JSON.stringify({
-          principal_title_en: docBrandForm.principal_title_en.trim() || "School Principal",
-          principal_title_ar: docBrandForm.principal_title_ar.trim() || "مدير المدرسة",
+          principal_title_en: docBrandForm.principal_title_en.trim() || termsEn.leaderTitle,
+          principal_title_ar: docBrandForm.principal_title_ar.trim() || termsAr.leaderTitle,
           accountant_title_en: docBrandForm.accountant_title_en.trim() || "Chief Accountant",
           accountant_title_ar: docBrandForm.accountant_title_ar.trim() || "المحاسب المالي",
           footer_note_en: docBrandForm.footer_note_en.trim() || null,
@@ -834,7 +835,7 @@ export default function SchoolAdminDashboard({
           is_published: true,
         }),
       });
-      setNotice(isAr ? "تم نشر تحديثات موقع المدرسة بنجاح." : "School website CMS saved & published.");
+      setNotice(isAr ? `تم نشر تحديثات ${terms.publicSiteLabel} بنجاح.` : `${terms.publicSiteLabel} CMS saved & published.`);
       await loadActiveModuleData();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save CMS landing page.");
@@ -873,7 +874,7 @@ export default function SchoolAdminDashboard({
     setErrorMsg(null);
     try {
       const res = await clientApiFetch<{ message?: string }>("/api/v1/system/backups/trigger", { method: "POST", locale });
-      setNotice(res.message || (isAr ? "تم جدولة نسخة احتياطية مشفرة للمدرسة." : "Encrypted tenant backup scheduled."));
+      setNotice(res.message || (isAr ? `تم جدولة نسخة احتياطية مشفرة ${terms.entityForAr}.` : "Encrypted tenant backup scheduled."));
       window.setTimeout(() => void loadActiveModuleData(), 2500);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Backup trigger failed.");
@@ -922,8 +923,27 @@ export default function SchoolAdminDashboard({
 
   const navLabelFor = useCallback(
     (m: (typeof MODULE_NAV)[number], lang: "ar" | "en") => {
+      const tLang = lang === "ar" ? termsAr : termsEn;
       if (m.id === "academic_grades") {
-        return lang === "ar" ? termsAr.academicUnits : termsEn.academicUnits;
+        return tLang.academicUnits;
+      }
+      if (m.id === "subjects_studio") {
+        return tLang.subjectsStudioTitle;
+      }
+      if (m.id === "curricula") {
+        return tLang.curriculumStudioTitle;
+      }
+      if (m.id === "live_classrooms") {
+        return tLang.liveSessionTitle;
+      }
+      if (m.id === "inventory_textbooks") {
+        return tLang.inventoryStudioTitle;
+      }
+      if (m.id === "transport") {
+        return tLang.transportLabel;
+      }
+      if (m.id === "backups") {
+        return lang === "ar" ? "النسخ الاحتياطي" : "Tenant Backups";
       }
       if (m.id === "shareholders_equity") {
         if (tenantPolicy.equity_module_mode === "GOVERNMENT_APPROPRIATIONS") {
@@ -953,8 +973,8 @@ export default function SchoolAdminDashboard({
       return lang === "ar" ? m.label_ar : m.label_en;
     },
     [
-      termsAr.academicUnits,
-      termsEn.academicUnits,
+      termsAr,
+      termsEn,
       tenantPolicy.equity_module_mode,
       tenantPolicy.tuition_billing_mode,
       enabledModules.credit_hour_registration,
@@ -1083,15 +1103,15 @@ export default function SchoolAdminDashboard({
           }
         />
 
-        <main className="relative z-0 flex-1 space-y-5 p-4 pt-5 sm:p-6 sm:pt-6">
+        <main className="relative z-0 flex-1 space-y-5 px-4 pb-8 pt-6 sm:px-6 sm:pt-7">
           <NextTenantBillingStatusBanner
             status={billingStatus}
             onOpenBilling={() => setActiveModule("billing_infra")}
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 dark:border-white/10">
-            <h1 className="text-lg font-extrabold">{navLabelFor(currentNav, locale)}</h1>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 shadow-2xs dark:border-white/10 dark:bg-slate-900 dark:text-slate-200">
+          <div className="relative z-10 mt-1 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3.5 dark:border-white/10">
+            <h1 className="text-lg font-extrabold tracking-tight">{navLabelFor(currentNav, locale)}</h1>
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-bold text-slate-700 shadow-2xs dark:border-white/10 dark:bg-slate-900 dark:text-slate-200">
               <span className="h-2 w-2 rounded-full bg-indigo-500" />
               <span>{terms.entityTypeLabel}</span>
               <span className="text-slate-400">•</span>
@@ -1521,8 +1541,8 @@ export default function SchoolAdminDashboard({
               <form onSubmit={handleSaveBranding} className="space-y-4 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
                 <div className="text-sm font-extrabold">{isAr ? "الهوية البصرية والألوان والشعارات" : "Visual Identity, Colors & Logos"}</div>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <input value={brandForm.brand_name_en} onChange={(e) => setBrandForm({ ...brandForm, brand_name_en: e.target.value })} placeholder="School Name (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-                  <input dir="rtl" value={brandForm.brand_name_ar} onChange={(e) => setBrandForm({ ...brandForm, brand_name_ar: e.target.value })} placeholder="اسم المدرسة (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <input value={brandForm.brand_name_en} onChange={(e) => setBrandForm({ ...brandForm, brand_name_en: e.target.value })} placeholder={`${termsEn.entityName} Name (EN)`} className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <input dir="rtl" value={brandForm.brand_name_ar} onChange={(e) => setBrandForm({ ...brandForm, brand_name_ar: e.target.value })} placeholder={`اسم ${termsAr.entityDefiniteAr} (عربي)`} className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
                 </div>
                 <div className="grid gap-3 sm:grid-cols-3">
                   <label className="flex items-center justify-between rounded-lg border px-3 py-2">
@@ -1583,14 +1603,14 @@ export default function SchoolAdminDashboard({
                   {[
                     {
                       slot: "stamp" as const,
-                      labelAr: "رفع الختم الرسمي للمدرسة",
-                      labelEn: "Upload Official School Stamp",
+                      labelAr: `رفع الختم الرسمي ${termsAr.entityForAr}`,
+                      labelEn: `Upload Official ${termsEn.entityName} Stamp`,
                       url: docBrandForm.official_stamp_url,
                     },
                     {
                       slot: "signature" as const,
-                      labelAr: "رفع توقيع المدير",
-                      labelEn: "Upload Principal Signature",
+                      labelAr: `رفع توقيع ${termsAr.leaderTitle}`,
+                      labelEn: `Upload ${termsEn.leaderTitle} Signature`,
                       url: docBrandForm.principal_signature_url,
                     },
                     {
@@ -1742,12 +1762,12 @@ export default function SchoolAdminDashboard({
           {activeModule === "cms" && (
             <div className="space-y-6">
               <form onSubmit={handleSaveCms} className="space-y-3 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
-                <div className="text-sm font-bold">{isAr ? "إعدادات الصفحة الرئيسية للمدرسة" : "School Landing Page Content"}</div>
+                <div className="text-sm font-bold">{isAr ? `إعدادات الصفحة الرئيسية ${termsAr.entityForAr}` : `${termsEn.entityName} Landing Page Content`}</div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <input value={cmsForm.hero_title_en} onChange={(e) => setCmsForm({ ...cmsForm, hero_title_en: e.target.value })} placeholder="Hero Title (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
                   <input dir="rtl" value={cmsForm.hero_title_ar} onChange={(e) => setCmsForm({ ...cmsForm, hero_title_ar: e.target.value })} placeholder="العنوان الرئيسي (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
                   <textarea value={cmsForm.about_en} onChange={(e) => setCmsForm({ ...cmsForm, about_en: e.target.value })} placeholder="About (EN)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
-                  <textarea dir="rtl" value={cmsForm.about_ar} onChange={(e) => setCmsForm({ ...cmsForm, about_ar: e.target.value })} placeholder="عن المدرسة (عربي)" className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <textarea dir="rtl" value={cmsForm.about_ar} onChange={(e) => setCmsForm({ ...cmsForm, about_ar: e.target.value })} placeholder={`عن ${termsAr.entityDefiniteAr} (عربي)`} className="rounded-lg border px-3 py-2 dark:bg-slate-950" />
                   <input value={cmsForm.contact_phone} onChange={(e) => setCmsForm({ ...cmsForm, contact_phone: e.target.value })} placeholder="Contact Phone" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
                   <input value={cmsForm.contact_email} onChange={(e) => setCmsForm({ ...cmsForm, contact_email: e.target.value })} placeholder="Contact Email" className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
                 </div>
@@ -1850,7 +1870,7 @@ export default function SchoolAdminDashboard({
             <div className="space-y-4 text-xs">
               <CrudToolbar
                 isAr={isAr}
-                title={isAr ? "النسخ الاحتياطي المشفّر لقاعدة المدرسة" : "Encrypted Tenant Backups"}
+                title={isAr ? `النسخ الاحتياطي المشفّر لقاعدة ${termsAr.entityDefiniteAr}` : "Encrypted Tenant Backups"}
                 totalCount={backups.length}
                 addLabelAr="إنشاء نسخة احتياطية الآن"
                 addLabelEn="Trigger Encrypted Backup"

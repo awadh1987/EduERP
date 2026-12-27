@@ -37,7 +37,71 @@ import qrcode
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.sector_rules import normalize_institution_type
 from app.core.tenancy import ControlSessionLocal, TenantContext, settings
+
+
+def _pdf_institution_labels(institution_type: str | None) -> dict[str, str]:
+    """Returns institution-authentic PDF labels (zero K-12 leakage into Universities/Institutes/KG)."""
+    try:
+        inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+    except Exception:
+        inst = "K12_SCHOOL"
+    if inst == "COLLEGE_UNIVERSITY":
+        return {
+            "institution_type": inst,
+            "principal_title_en": "University President / Dean",
+            "principal_title_ar": "رئيس الجامعة / العميد",
+            "campus_label_en": "Faculty / Campus",
+            "campus_label_ar": "الكلية / الفرع",
+            "year_label_en": "Academic Year",
+            "year_label_ar": "العام الجامعي",
+            "section_label_en": "Program / Cohort",
+            "section_label_ar": "التخصص / المجموعة",
+            "stamp_label_en": "Official University Stamp",
+            "stamp_label_ar": "الختم الرسمي للجامعة",
+        }
+    if inst == "TRAINING_INSTITUTE":
+        return {
+            "institution_type": inst,
+            "principal_title_en": "Institute Director",
+            "principal_title_ar": "مدير المعهد",
+            "campus_label_en": "Training Center",
+            "campus_label_ar": "فرع المعهد",
+            "year_label_en": "Training Year",
+            "year_label_ar": "العام التدريبي",
+            "section_label_en": "Program / Cohort",
+            "section_label_ar": "البرنامج / الدفعة",
+            "stamp_label_en": "Official Institute Stamp",
+            "stamp_label_ar": "الختم الرسمي للمعهد",
+        }
+    if inst == "KINDERGARTEN_NURSERY":
+        return {
+            "institution_type": inst,
+            "principal_title_en": "Kindergarten Director",
+            "principal_title_ar": "مديرة الروضة",
+            "campus_label_en": "Branch",
+            "campus_label_ar": "الفرع",
+            "year_label_en": "Academic Year",
+            "year_label_ar": "العام الدراسي",
+            "section_label_en": "Age Group / Room",
+            "section_label_ar": "الفئة / القاعة",
+            "stamp_label_en": "Official Kindergarten Stamp",
+            "stamp_label_ar": "الختم الرسمي للروضة",
+        }
+    return {
+        "institution_type": inst,
+        "principal_title_en": "Group Executive Director" if inst == "MULTI_CAMPUS_GROUP" else "School Principal",
+        "principal_title_ar": "المدير العام للمجموعة" if inst == "MULTI_CAMPUS_GROUP" else "مدير المدرسة",
+        "campus_label_en": "Campus",
+        "campus_label_ar": "الفرع",
+        "year_label_en": "Academic Year",
+        "year_label_ar": "العام الدراسي",
+        "section_label_en": "Grade / Section",
+        "section_label_ar": "الصف / الشعبة",
+        "stamp_label_en": "Official Institutional Stamp",
+        "stamp_label_ar": "الختم الرسمي للمؤسسة",
+    }
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
 MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
@@ -423,8 +487,19 @@ async def load_tenant_pdf_branding(
         (doc_brand_row["paper_size"] if doc_brand_row and doc_brand_row.get("paper_size") in {"A4", "LETTER"} else "A4")
     )
 
+    inst_labels = _pdf_institution_labels(tenant.institution_type)
+    raw_p_en = doc_brand_row["principal_title_en"] if doc_brand_row else None
+    raw_p_ar = doc_brand_row["principal_title_ar"] if doc_brand_row else None
+    if inst_labels["institution_type"] not in {"K12_SCHOOL", "MULTI_CAMPUS_GROUP"}:
+        if raw_p_en and raw_p_en.strip().lower() == "school principal":
+            raw_p_en = None
+        if raw_p_ar and raw_p_ar.strip() == "مدير المدرسة":
+            raw_p_ar = None
+
     return {
         "branding_scope": "tenant",
+        "institution_type": inst_labels["institution_type"],
+        "pdf_labels": inst_labels,
         "slug": tenant.slug,
         "custom_domain": tenant.custom_domain,
         "brand_name_en": brand_name_en,
@@ -437,8 +512,8 @@ async def load_tenant_pdf_branding(
         "principal_sig_file_uri": resolve_confined_media_file_uri(
             principal_sig_url, scope_slug=tenant.slug, media_root=media_root
         ),
-        "principal_title_en": (doc_brand_row["principal_title_en"] if doc_brand_row else None) or "School Principal",
-        "principal_title_ar": (doc_brand_row["principal_title_ar"] if doc_brand_row else None) or "مدير المدرسة",
+        "principal_title_en": raw_p_en or inst_labels["principal_title_en"],
+        "principal_title_ar": raw_p_ar or inst_labels["principal_title_ar"],
         "accountant_signature_url": accountant_sig_url,
         "accountant_sig_file_uri": resolve_confined_media_file_uri(
             accountant_sig_url, scope_slug=tenant.slug, media_root=media_root
@@ -578,13 +653,20 @@ def _render_single_document_body_fragment(
         else f'<div class="brand-monogram">{esc(str(branding["brand_name_en"])[:2].upper())}</div>'
     )
 
+    pdf_labels = branding.get("pdf_labels") or _pdf_institution_labels(branding.get("institution_type"))
     meta_pills: list[str] = []
     if campus_name:
-        meta_pills.append(f"<span><strong>{'الفرع' if is_ar else 'Campus'}:</strong> {campus_name}</span>")
+        meta_pills.append(
+            f"<span><strong>{pdf_labels['campus_label_ar'] if is_ar else pdf_labels['campus_label_en']}:</strong> {campus_name}</span>"
+        )
     if ay_label:
-        meta_pills.append(f"<span><strong>{'العام الدراسي' if is_ar else 'Academic Year'}:</strong> {ay_label}</span>")
+        meta_pills.append(
+            f"<span><strong>{pdf_labels['year_label_ar'] if is_ar else pdf_labels['year_label_en']}:</strong> {ay_label}</span>"
+        )
     if sec_label:
-        meta_pills.append(f"<span><strong>{'الصف / الشعبة' if is_ar else 'Grade / Section'}:</strong> {sec_label}</span>")
+        meta_pills.append(
+            f"<span><strong>{pdf_labels['section_label_ar'] if is_ar else pdf_labels['section_label_en']}:</strong> {sec_label}</span>"
+        )
     if license_no:
         meta_pills.append(f"<span><strong>{'رقم الترخيص' if is_ar else 'License No'}:</strong> {license_no}</span>")
     if issued_to:
@@ -647,7 +729,7 @@ def _render_single_document_body_fragment(
         a_sig_uri = branding.get("accountant_sig_file_uri")
         p_title = esc(str(branding["principal_title_ar"] if is_ar else branding["principal_title_en"]))
         a_title = esc(str(branding["accountant_title_ar"] if is_ar else branding["accountant_title_en"]))
-        stamp_label = "الختم الرسمي للمؤسسة" if is_ar else "Official Institutional Stamp"
+        stamp_label = pdf_labels["stamp_label_ar"] if is_ar else pdf_labels["stamp_label_en"]
 
         p_img = f'<img class="sig-img" src="{esc(p_sig_uri)}" alt="{p_title}" />' if p_sig_uri else '<div class="sig-spacer"></div>'
         s_img = f'<img class="stamp-img" src="{esc(stamp_uri)}" alt="{stamp_label}" />' if stamp_uri else '<div class="stamp-placeholder"></div>'

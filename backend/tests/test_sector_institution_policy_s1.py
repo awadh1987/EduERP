@@ -382,6 +382,7 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                     {
                         "0027_sector_institution_workspace_settings",
                         "0028_phase_s2_nursery_care_and_group_ops",
+                        "0029_institution_program_level_types",
                     },
                 )
                 trig_cnt = int(

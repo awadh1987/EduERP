@@ -32,6 +32,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.sector_rules import normalize_institution_type
 from app.core.security import AuthenticatedUser, hash_password
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -152,7 +153,7 @@ MODULE_SPECS: dict[str, ModuleAdapterSpec] = {
             ColumnSpec("code", "Item Code", "الرمز", True, aliases=("section_code", "subject_code"), example_1="G1-C", example_2="MATH-101"),
             ColumnSpec("name_en", "Name (EN)", "الاسم (إنجليزي)", True, example_1="Grade 1 Section C", example_2="Mathematics 101"),
             ColumnSpec("name_ar", "Name (AR)", "الاسم (عربي)", True, example_1="الصف الأول - شعبة ج", example_2="الرياضيات 101"),
-            ColumnSpec("level_type", "Level Type", "نوع المرحلة", False, enum_values=("K12_GRADE", "COLLEGE_PROGRAM"), example_1="K12_GRADE", example_2="K12_GRADE"),
+            ColumnSpec("level_type", "Level Type", "نوع المرحلة", False, enum_values=("K12_GRADE", "COLLEGE_PROGRAM", "UNIVERSITY_PROGRAM", "TRAINING_PROGRAM", "EARLY_CHILDHOOD"), example_1="K12_GRADE", example_2="K12_GRADE"),
             ColumnSpec("gender_scope", "Gender Scope", "نطاق الجنس", False, enum_values=("MALE", "FEMALE", "MIXED"), example_1="MIXED", example_2="MIXED"),
             ColumnSpec("capacity_or_credits", "Capacity / Credits", "السعة / الساعات", False, aliases=("capacity", "credit_hours"), example_1="30", example_2="3.0"),
         ),
@@ -321,11 +322,243 @@ MODULE_SPECS: dict[str, ModuleAdapterSpec] = {
 }
 
 
-def get_module_spec(module_key: str) -> ModuleAdapterSpec:
+def get_module_spec(
+    module_key: str,
+    institution_type: str | None = None,
+) -> ModuleAdapterSpec:
     key = (module_key or "").strip().lower()
     if key not in MODULE_SPECS:
         raise ValueError(f"Unsupported module_key '{module_key}'. Allowed: {sorted(MODULE_SPECS.keys())}")
-    return MODULE_SPECS[key]
+    base_spec = MODULE_SPECS[key]
+    if not institution_type:
+        return base_spec
+    return adapt_module_spec_for_institution(base_spec, institution_type)
+
+
+def adapt_module_spec_for_institution(
+    spec: ModuleAdapterSpec,
+    institution_type: str | None,
+) -> ModuleAdapterSpec:
+    """Adapts bulk import/export titles, column headers, aliases & sample rows to `institution_type`."""
+    try:
+        inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+    except Exception:
+        inst = "K12_SCHOOL"
+    if inst in {"K12_SCHOOL", "MULTI_CAMPUS_GROUP"}:
+        return spec
+
+    if inst == "COLLEGE_UNIVERSITY":
+        title_overrides: dict[str, tuple[str, str]] = {
+            "students_and_guardians": ("University Students & Emergency Contacts", "الطلاب الجامعيون وجهات الاتصال"),
+            "academics_structure": ("Academic Structure (Programs / Cohorts / Courses)", "الهيكل الجامعي (التخصصات / المجموعات / المقررات)"),
+            "attendance": ("Lecture & Course Attendance", "حضور المحاضرات والمقررات"),
+            "gradebook_marks": ("Academic Gradebook & Semester Marks", "سجل الدرجات والمقررات الفصلية"),
+            "hr_staff": ("Faculty & University Staff Directory", "أعضاء هيئة التدريس والكادر الجامعي"),
+            "fee_structures": ("University Tuition & Credit-Hour Fees", "هياكل الرسوم الجامعية والساعات المعتمدة"),
+            "student_tuition_assignments": ("Student Tuition & Credit-Hour Billing", "تخصيص الرسوم الجامعية للطلاب"),
+            "library_books": ("University Library & Academic References", "المكتبة الجامعية والمراجع العلمية"),
+            "inventory_items": ("University Labs & Inventory Items", "مختبرات ومستودعات الجامعة"),
+        }
+        col_overrides: dict[str, dict[str, Any]] = {
+            "grade_code": {
+                "label_en": "Program / Major",
+                "label_ar": "البرنامج / التخصص",
+                "example_1": "CS-BSC",
+                "example_2": "BUS-BBA",
+                "extra_aliases": ("program", "major", "program_code", "major_code", "التخصص", "البرنامج"),
+            },
+            "section_code": {
+                "label_en": "Cohort / Group",
+                "label_ar": "المجموعة / القاعة",
+                "example_1": "CS-BSC-G1",
+                "example_2": "BUS-BBA-G1",
+                "extra_aliases": ("cohort", "group", "hall", "المجموعة", "القاعة"),
+            },
+            "subject_code": {
+                "label_en": "Course Code",
+                "label_ar": "رمز المقرر",
+                "example_1": "CS-101",
+                "example_2": "BUS-201",
+                "extra_aliases": ("course_code", "course", "المقرر", "رمز المقرر"),
+            },
+            "academic_year_code": {
+                "label_en": "Academic Year / Semester",
+                "label_ar": "العام الجامعي / الفصل",
+                "extra_aliases": ("semester", "الفصل الدراسي"),
+            },
+            "capacity_or_credits": {
+                "label_en": "Credit Hours / Capacity",
+                "label_ar": "الساعات المعتمدة / السعة",
+                "example_1": "50",
+                "example_2": "3.0",
+                "extra_aliases": ("credits", "credit_hours", "الساعات المعتمدة"),
+            },
+            "level_type": {
+                "label_en": "Program Level",
+                "label_ar": "مستوى البرنامج",
+                "example_1": "UNIVERSITY_PROGRAM",
+                "example_2": "UNIVERSITY_PROGRAM",
+            },
+            "designation_en": {
+                "label_en": "Instructor / Academic Title (EN)",
+                "label_ar": "الدرجة العلمية / المسمى (إنجليزي)",
+                "example_1": "Assistant Professor - CS",
+                "example_2": "Lecturer - Business",
+                "extra_aliases": ("instructor", "faculty_title"),
+            },
+            "designation_ar": {
+                "label_en": "Instructor / Academic Title (AR)",
+                "label_ar": "عضو هيئة التدريس / المسمى (عربي)",
+                "example_1": "أستاذ مساعد علوم حاسوب",
+                "example_2": "محاضر إدارة أعمال",
+            },
+            "email": {
+                "example_1": "dr.ahmed@university.edu",
+                "example_2": "dr.nadia@university.edu",
+            },
+            "name_en": {},
+            "name_ar": {},
+        }
+        module_col_overrides: dict[tuple[str, str], dict[str, Any]] = {
+            ("academics_structure", "code"): {"label_en": "Course / Cohort Code", "label_ar": "رمز المقرر / المجموعة", "example_1": "CS-BSC-G2", "example_2": "CS-101"},
+            ("academics_structure", "name_en"): {"example_1": "B.Sc. CS - Cohort 2", "example_2": "Introduction to Computer Science"},
+            ("academics_structure", "name_ar"): {"example_1": "علوم الحاسوب - المجموعة 2", "example_2": "مقدمة في علوم الحاسوب"},
+            ("fee_structures", "name_en"): {"example_1": "B.Sc. CS Semester Tuition", "example_2": "Computer Lab & References Fee"},
+            ("fee_structures", "name_ar"): {"example_1": "الرسوم الفصلية لعلوم الحاسوب", "example_2": "رسوم المختبر والمراجع الجامعية"},
+            ("inventory_items", "name_en"): {"example_1": "University Lab Coat (M)", "example_2": "Microcontroller Lab Kit"},
+            ("inventory_items", "name_ar"): {"example_1": "معطف مختبر جامعي (متوسط)", "example_2": "حقيبة مختبر المتحكمات الدقيقة"},
+        }
+    elif inst == "TRAINING_INSTITUTE":
+        title_overrides = {
+            "students_and_guardians": ("Trainees Directory", "دليل المتدربين"),
+            "academics_structure": ("Training Structure (Programs / Cohorts / Modules)", "الهيكل التدريبي (البرامج / الدفعات / الوحدات)"),
+            "attendance": ("Trainee Attendance", "حضور وغياب المتدربين"),
+            "gradebook_marks": ("Assessments & Certification Scores", "تقييمات ونتائج الدورات"),
+            "hr_staff": ("Trainers & Institute Staff", "المدربون وكادر المعهد"),
+            "fee_structures": ("Training Course Fees", "رسوم الدورات والبرامج التدريبية"),
+        }
+        col_overrides = {
+            "grade_code": {
+                "label_en": "Training Program",
+                "label_ar": "البرنامج التدريبي",
+                "example_1": "IT-BOOT",
+                "example_2": "ENG-PRO",
+                "extra_aliases": ("training_program", "course", "الدورة", "البرنامج"),
+            },
+            "section_code": {
+                "label_en": "Cohort / Room",
+                "label_ar": "الدفعة / القاعة",
+                "example_1": "IT-BOOT-C1",
+                "example_2": "ENG-PRO-C1",
+                "extra_aliases": ("cohort", "batch", "الدفعة", "القاعة"),
+            },
+            "subject_code": {
+                "label_en": "Module / Course Code",
+                "label_ar": "رمز الوحدة التدريبية",
+                "example_1": "PY-101",
+                "example_2": "ENG-201",
+                "extra_aliases": ("module_code", "course_code", "الدورة"),
+            },
+            "level_type": {
+                "label_en": "Program Type",
+                "label_ar": "نوع البرنامج",
+                "example_1": "TRAINING_PROGRAM",
+                "example_2": "TRAINING_PROGRAM",
+            },
+            "designation_en": {
+                "label_en": "Trainer / Role (EN)",
+                "label_ar": "المدرب / المسمى (إنجليزي)",
+                "example_1": "Senior IT Trainer",
+                "example_2": "English Language Trainer",
+            },
+            "designation_ar": {
+                "label_en": "Trainer / Role (AR)",
+                "label_ar": "المدرب / المسمى (عربي)",
+                "example_1": "مدرب برمجة وتقنية معلومات",
+                "example_2": "مدرب لغة إنجليزية",
+            },
+        }
+        module_col_overrides = {}
+    else:  # KINDERGARTEN_NURSERY
+        title_overrides = {
+            "students_and_guardians": ("Children & Parents Directory", "الأطفال وأولياء الأمور"),
+            "academics_structure": ("Early Childhood Rooms & Activities", "فئات الروضة والقاعات والأنشطة"),
+            "attendance": ("Daily Child Attendance", "الحضور اليومي للأطفال"),
+            "hr_staff": ("Educators & Care Staff", "المعلمات وكادر الرعاية"),
+            "fee_structures": ("Monthly Care & Kindergarten Fees", "رسوم الرعاية والاشتراك الشهري"),
+        }
+        col_overrides = {
+            "grade_code": {
+                "label_en": "Age Group / Level",
+                "label_ar": "الفئة العمرية",
+                "example_1": "KG1",
+                "example_2": "TODDLER",
+                "extra_aliases": ("age_group", "room_level", "الفئة العمرية"),
+            },
+            "section_code": {
+                "label_en": "Classroom / Group",
+                "label_ar": "القاعة / المجموعة",
+                "example_1": "KG1-A",
+                "example_2": "TODDLER-A",
+                "extra_aliases": ("classroom", "room", "القاعة"),
+            },
+            "subject_code": {
+                "label_en": "Activity Code",
+                "label_ar": "رمز النشاط",
+                "example_1": "ACT-PLAY",
+                "example_2": "ACT-READ",
+            },
+            "level_type": {
+                "label_en": "Stage Type",
+                "label_ar": "نوع الفئة",
+                "example_1": "EARLY_CHILDHOOD",
+                "example_2": "EARLY_CHILDHOOD",
+            },
+        }
+        module_col_overrides = {}
+
+    new_title_en, new_title_ar = title_overrides.get(spec.module_key, (spec.title_en, spec.title_ar))
+    adapted_cols: list[ColumnSpec] = []
+    for col in spec.columns:
+        ov = {**col_overrides.get(col.key, {}), **module_col_overrides.get((spec.module_key, col.key), {})}
+        if not ov:
+            adapted_cols.append(col)
+            continue
+        merged_aliases = tuple(
+            dict.fromkeys(
+                [
+                    *col.aliases,
+                    col.label_en,
+                    col.label_ar,
+                    *(ov.get("extra_aliases") or ()),
+                ]
+            )
+        )
+        adapted_cols.append(
+            ColumnSpec(
+                key=col.key,
+                label_en=ov.get("label_en", col.label_en),
+                label_ar=ov.get("label_ar", col.label_ar),
+                required=col.required,
+                lookup_key=col.lookup_key,
+                enum_values=col.enum_values,
+                aliases=merged_aliases,
+                example_1=ov.get("example_1", col.example_1),
+                example_2=ov.get("example_2", col.example_2),
+            )
+        )
+
+    return ModuleAdapterSpec(
+        module_key=spec.module_key,
+        title_en=new_title_en,
+        title_ar=new_title_ar,
+        category_en=spec.category_en,
+        category_ar=spec.category_ar,
+        supports_zip_media=spec.supports_zip_media,
+        columns=tuple(adapted_cols),
+        read_permission=spec.read_permission,
+        write_permission=spec.write_permission,
+    )
 
 
 # ------------------------------------------------------------------

@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -96,7 +97,8 @@ const CONTROL_ITEMS: Array<{
 ];
 
 export default function LiveClassroomStudioPanel({ campusId }: { campusId?: string }) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [sessions, setSessions] = useState<LiveSessionRow[]>([]);
   const [grades, setGrades] = useState<Array<Record<string, unknown>>>([]);
   const [sections, setSections] = useState<Array<Record<string, unknown>>>([]);
@@ -485,7 +487,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
         <div>
           <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900 dark:text-white">
             <span>🎥</span>
-            <span>{isAr ? "مركز تحكم الفصول الافتراضية المباشرة" : "Live Video Classroom Control Center"}</span>
+            <span>{terms.liveSessionTitle}</span>
             {liveNowCount > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
@@ -505,14 +507,14 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
             onClick={() => openCreateModal(true)}
             className="rounded-xl bg-rose-600 px-4 py-2 font-bold text-white shadow-xs hover:bg-rose-500"
           >
-            {isAr ? "🔴 بدء حصة مباشرة الآن" : "🔴 Start Instant Class"}
+            🔴 {terms.startLiveSession}
           </button>
           <button
             type="button"
             onClick={() => openCreateModal(false)}
             className="rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white shadow-xs hover:bg-indigo-500"
           >
-            {isAr ? "+ جدولة حصة مباشرة" : "+ Schedule Live Class"}
+            {terms.scheduleLiveSession}
           </button>
           <button
             type="button"
@@ -719,7 +721,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
           onChange={(e) => setGradeFilter(e.target.value)}
           className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10 dark:bg-slate-950"
         >
-          <option value="">{isAr ? "كل الصفوف" : "All Grades"}</option>
+          <option value="">{terms.allPrograms}</option>
           {grades.map((g) => (
             <option key={String(g.id)} value={String(g.id)}>
               {String(isAr ? g.name_ar : g.name_en)}
@@ -731,7 +733,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
           onChange={(e) => setSectionFilter(e.target.value)}
           className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10 dark:bg-slate-950"
         >
-          <option value="">{isAr ? "كل الشعب" : "All Sections"}</option>
+          <option value="">{terms.allSections}</option>
           {sections.map((s) => (
             <option key={String(s.id)} value={String(s.id)}>
               {String(isAr ? s.name_ar : s.name_en)}
@@ -743,7 +745,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
           onChange={(e) => setSubjectFilter(e.target.value)}
           className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10 dark:bg-slate-950"
         >
-          <option value="">{isAr ? "كل المواد" : "All Subjects"}</option>
+          <option value="">{terms.allSubjects}</option>
           {subjects.map((s) => (
             <option key={String(s.id)} value={String(s.id)}>
               {String(isAr ? s.name_ar : s.name_en)}
@@ -755,7 +757,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
           onChange={(e) => setTeacherFilter(e.target.value)}
           className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10 dark:bg-slate-950"
         >
-          <option value="">{isAr ? "كل المعلمين" : "All Teachers"}</option>
+          <option value="">{terms.allInstructors}</option>
           {staff.map((st) => (
             <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>
               {String(isAr ? st.full_name_ar || st.full_name_en : st.full_name_en)}
@@ -1002,7 +1004,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
               onChange={(e) => setForm({ ...form, grade_id: e.target.value })}
               className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "الصف (اختياري)" : "Grade (Optional)"}</option>
+              <option value="">{terms.programSingular} ({isAr ? "اختياري" : "Optional"})</option>
               {grades.map((g) => (
                 <option key={String(g.id)} value={String(g.id)}>
                   {String(isAr ? g.name_ar : g.name_en)}
@@ -1014,7 +1016,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
               onChange={(e) => setForm({ ...form, section_id: e.target.value })}
               className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "الشعبة (للمزامنة التلقائية للحضور)" : "Section (for Auto-Attendance)"}</option>
+              <option value="">{terms.sectionSingular} ({isAr ? "للمزامنة التلقائية للحضور" : "for Auto-Attendance"})</option>
               {sections.map((s) => (
                 <option key={String(s.id)} value={String(s.id)}>
                   {String(isAr ? s.name_ar : s.name_en)}
@@ -1026,7 +1028,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
               onChange={(e) => setForm({ ...form, subject_id: e.target.value })}
               className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "المادة (اختياري)" : "Subject (Optional)"}</option>
+              <option value="">{terms.subjectSingular} ({isAr ? "اختياري" : "Optional"})</option>
               {subjects.map((s) => (
                 <option key={String(s.id)} value={String(s.id)}>
                   {String(isAr ? s.name_ar : s.name_en)}
@@ -1038,7 +1040,7 @@ export default function LiveClassroomStudioPanel({ campusId }: { campusId?: stri
               onChange={(e) => setForm({ ...form, teacher_id: e.target.value })}
               className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "المعلم (أنا افتراضياً)" : "Teacher (Default: Me)"}</option>
+              <option value="">{terms.instructorSingular} ({isAr ? "أنا افتراضياً" : "Default: Me"})</option>
               {staff.map((st) => (
                 <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>
                   {String(isAr ? st.full_name_ar || st.full_name_en : st.full_name_en)}

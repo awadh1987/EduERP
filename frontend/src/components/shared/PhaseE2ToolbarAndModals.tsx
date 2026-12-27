@@ -223,9 +223,9 @@ export function NextPersistentTopbar({
     <>
       <header
         dir={dir}
-        className="sticky top-0 z-40 shrink-0 border-b border-slate-200 bg-white shadow-xs dark:border-white/10 dark:bg-slate-900"
+        className="erp-sticky-topbar sticky top-0 z-40 isolate shrink-0 border-b border-slate-200 bg-white/95 shadow-xs backdrop-blur-md dark:border-white/10 dark:bg-slate-900/95"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             {onToggleMobileMenu && (
               <button

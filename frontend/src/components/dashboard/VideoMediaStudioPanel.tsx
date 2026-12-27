@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -97,7 +98,8 @@ export default function VideoMediaStudioPanel({
   campusId,
   onSelectVideoForCourse,
 }: VideoMediaStudioPanelProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [videos, setVideos] = useState<MediaStudioVideo[]>([]);
   const [subjects, setSubjects] = useState<Array<Record<string, unknown>>>([]);
   const [grades, setGrades] = useState<Array<Record<string, unknown>>>([]);
@@ -455,7 +457,7 @@ export default function VideoMediaStudioPanel({
           onChange={(e) => setSubjectFilter(e.target.value)}
           className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10 dark:bg-slate-950"
         >
-          <option value="">{isAr ? "كل المواد الدراسية" : "All Subjects"}</option>
+          <option value="">{terms.allSubjects}</option>
           {subjects.map((s) => (
             <option key={String(s.id)} value={String(s.id)}>
               {String(isAr ? s.name_ar : s.name_en)}
@@ -467,7 +469,7 @@ export default function VideoMediaStudioPanel({
           onChange={(e) => setGradeFilter(e.target.value)}
           className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10 dark:bg-slate-950"
         >
-          <option value="">{isAr ? "كل الصفوف" : "All Grades"}</option>
+          <option value="">{terms.allPrograms}</option>
           {grades.map((g) => (
             <option key={String(g.id)} value={String(g.id)}>
               {String(isAr ? g.name_ar : g.name_en)}
@@ -479,7 +481,7 @@ export default function VideoMediaStudioPanel({
           onChange={(e) => setTeacherFilter(e.target.value)}
           className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10 dark:bg-slate-950"
         >
-          <option value="">{isAr ? "كل المعلمين" : "All Teachers"}</option>
+          <option value="">{terms.allInstructors}</option>
           {staff.map((st) => (
             <option key={String(st.user_id || st.id)} value={String(st.user_id || st.id)}>
               {String(isAr ? st.full_name_ar || st.full_name_en : st.full_name_en)}
@@ -721,7 +723,7 @@ export default function VideoMediaStudioPanel({
               onChange={(e) => setForm({ ...form, grade_id: e.target.value })}
               className="rounded-xl border px-3 py-2 dark:border-white/10 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "الصف (اختياري)" : "Grade (Optional)"}</option>
+              <option value="">{terms.programSingular} ({isAr ? "اختياري" : "Optional"})</option>
               {grades.map((g) => (
                 <option key={String(g.id)} value={String(g.id)}>
                   {String(isAr ? g.name_ar : g.name_en)}

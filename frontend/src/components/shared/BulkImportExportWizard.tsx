@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 
 interface BulkColumnMeta {
   key: string;
@@ -110,7 +111,8 @@ export function BulkImportExportWizard({
   initialMode,
   onCommitted,
 }: BulkImportExportWizardProps) {
-  const { isAr, dir, locale } = useLocale();
+  const { isAr, dir, locale, brand } = useLocale();
+  const terms = getInstitutionTerms(brand.institution_type, locale);
   const [modeTab, setModeTab] = useState<"import" | "export">(initialMode || "import");
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
@@ -945,13 +947,13 @@ export function BulkImportExportWizard({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-bold">{isAr ? "الصف / المرحلة (اختياري)" : "Grade / Program (Optional)"}</label>
+                  <label className="mb-1 block font-bold">{terms.programSingular} ({isAr ? "اختياري" : "Optional"})</label>
                   <select
                     value={gradeId}
                     onChange={(e) => setGradeId(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
                   >
-                    <option value="">{isAr ? "جميع الصفوف" : "All Grades"}</option>
+                    <option value="">{terms.allPrograms}</option>
                     {grades.map((g) => (
                       <option key={g.id} value={g.id}>
                         {g.code} — {isAr ? g.name_ar : g.name_en}
@@ -960,13 +962,13 @@ export function BulkImportExportWizard({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-bold">{isAr ? "الشعبة (اختياري)" : "Section (Optional)"}</label>
+                  <label className="mb-1 block font-bold">{terms.sectionSingular} ({isAr ? "اختياري" : "Optional"})</label>
                   <select
                     value={sectionId}
                     onChange={(e) => setSectionId(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
                   >
-                    <option value="">{isAr ? "جميع الشعب" : "All Sections"}</option>
+                    <option value="">{terms.allSections}</option>
                     {sections.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.section_code || s.name_en} — {isAr ? s.name_ar : s.name_en}

@@ -771,18 +771,26 @@ def process_all_tenants_notification_outbox(batch_size: int = 50) -> dict[str, A
 # ------------------------------------------------------------------
 # Batch Bilingual WeasyPrint PDF Report Card Generator
 # ------------------------------------------------------------------
-def _report_card_labels(is_ar: bool) -> dict[str, str]:
+def _report_card_labels(is_ar: bool, institution_type: str | None = None) -> dict[str, str]:
+    from app.core.sector_rules import normalize_institution_type
+
+    try:
+        inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+    except Exception:
+        inst = "K12_SCHOOL"
+    is_uni = inst == "COLLEGE_UNIVERSITY"
+    is_training = inst == "TRAINING_INSTITUTE"
     if is_ar:
         return {
-            "document_title": "كشف الدرجات الفصلي",
+            "document_title": "كشف الدرجات الجامعي" if is_uni else ("كشف تقييم الدورات" if is_training else "كشف الدرجات الفصلي"),
             "issued_on": "تاريخ الإصدار",
-            "student_name": "اسم الطالب/ة",
-            "admission_no": "الرقم الأكاديمي",
-            "program_grade": "الصف / البرنامج",
-            "section_roll": "الشعبة / الرقم",
-            "subject_code": "الرمز",
-            "subject_name": "المادة الدراسية",
-            "credit_hours": "الساعات",
+            "student_name": "اسم المتدرب/ة" if is_training else "اسم الطالب/ة",
+            "admission_no": "الرقم الجامعي" if is_uni else "الرقم الأكاديمي",
+            "program_grade": "التخصص / البرنامج" if is_uni else ("البرنامج التدريبي" if is_training else "الصف / المرحلة"),
+            "section_roll": "المجموعة / القاعة" if is_uni else ("الدفعة / الرقم" if is_training else "الشعبة / الرقم"),
+            "subject_code": "رمز المقرر" if is_uni else "الرمز",
+            "subject_name": "المقرر الدراسي" if is_uni else ("الوحدة التدريبية" if is_training else "المادة الدراسية"),
+            "credit_hours": "الساعات المعتمدة" if is_uni else "الساعات",
             "marks_obtained": "الدرجة",
             "max_marks": "العظمى",
             "percentage": "النسبة",
@@ -790,37 +798,37 @@ def _report_card_labels(is_ar: bool) -> dict[str, str]:
             "gpa": "المعدل",
             "overall_percentage": "النسبة الإجمالية",
             "term_gpa": "المعدل الفصلي",
-            "total_credits": "إجمالي الساعات",
+            "total_credits": "إجمالي الساعات المعتمدة" if is_uni else "إجمالي الساعات",
             "overall_grade": "التقدير العام",
-            "registrar_signature": "توقيع شؤون الطلاب",
-            "official_stamp": "الختم الرسمي للمؤسسة",
-            "principal_signature": "توقيع المدير / العميد",
-            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر سحابة التعليم المدرسي (School Education Cloud).",
+            "registrar_signature": "توقيع عمادة القبول والتسجيل" if is_uni else "توقيع شؤون الطلاب",
+            "official_stamp": "الختم الرسمي للجامعة" if is_uni else ("الختم الرسمي للمعهد" if is_training else "الختم الرسمي للمؤسسة"),
+            "principal_signature": "توقيع رئيس الجامعة / العميد" if is_uni else ("توقيع مدير المعهد" if is_training else "توقيع المدير"),
+            "generated_electronically": "تم إصدار هذا الكشف إلكترونياً عبر سحابة التعليم المؤسسي (EduCloud ERP).",
             "page": "صفحة",
         }
     return {
-        "document_title": "Academic Report Card",
+        "document_title": "Academic Transcript" if is_uni else ("Training Assessment Report" if is_training else "Academic Report Card"),
         "issued_on": "Issued Date",
-        "student_name": "Student Name",
-        "admission_no": "Admission No",
-        "program_grade": "Grade / Program",
-        "section_roll": "Section / Roll",
-        "subject_code": "Code",
-        "subject_name": "Subject / Course",
-        "credit_hours": "Credits",
+        "student_name": "Trainee Name" if is_training else "Student Name",
+        "admission_no": "University ID" if is_uni else "Admission No",
+        "program_grade": "Program / Major" if is_uni else ("Training Program" if is_training else "Grade / Stage"),
+        "section_roll": "Cohort / Hall" if is_uni else ("Cohort / Roll" if is_training else "Section / Roll"),
+        "subject_code": "Course Code" if is_uni else "Code",
+        "subject_name": "Course" if is_uni else ("Module" if is_training else "Subject"),
+        "credit_hours": "Credit Hours" if is_uni else "Credits",
         "marks_obtained": "Obtained",
         "max_marks": "Max",
         "percentage": "Percent",
         "grade": "Grade",
         "gpa": "GPA",
         "overall_percentage": "Overall Percentage",
-        "term_gpa": "Term GPA",
-        "total_credits": "Total Credits",
+        "term_gpa": "Semester GPA" if is_uni else "Term GPA",
+        "total_credits": "Total Credit Hours" if is_uni else "Total Credits",
         "overall_grade": "Overall Grade",
-        "registrar_signature": "Registrar Signature",
-        "official_stamp": "Official School Stamp",
-        "principal_signature": "Principal / Dean Signature",
-        "generated_electronically": "Electronically generated academic transcript · Powered by School Education Cloud.",
+        "registrar_signature": "University Registrar" if is_uni else "Registrar Signature",
+        "official_stamp": "Official University Stamp" if is_uni else ("Official Institute Stamp" if is_training else "Official School Stamp"),
+        "principal_signature": "University President / Dean" if is_uni else ("Institute Director" if is_training else "Principal Signature"),
+        "generated_electronically": "Electronically generated official academic record · Powered by EduCloud ERP.",
         "page": "Page",
     }
 
@@ -879,7 +887,7 @@ async def _generate_batch_report_cards_async(
         ).mappings().all()
 
         template = _jinja_env.get_template("report_card_template.html")
-        labels = _report_card_labels(is_ar)
+        labels = _report_card_labels(is_ar, institution_type=tenant.institution_type)
 
         for st in student_rows:
             try:

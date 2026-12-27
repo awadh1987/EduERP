@@ -2541,11 +2541,26 @@ async def export_curriculum_map_pdf(
         if is_ar
         else ["#", "Unit / Chapter", "Weeks", "Learning Objectives", "Standards Codes", "Status"]
     )
+    from app.core.sector_rules import normalize_institution_type
+
+    inst_type = normalize_institution_type(tenant.institution_type or "K12_SCHOOL")
+    is_uni = inst_type == "COLLEGE_UNIVERSITY"
+    is_training = inst_type == "TRAINING_INSTITUTE"
+    prog_lbl = (
+        ("التخصص / البرنامج" if is_ar else "Program / Major")
+        if is_uni
+        else (("البرنامج التدريبي" if is_ar else "Training Program") if is_training else ("الصف / المرحلة" if is_ar else "Grade"))
+    )
+    subj_lbl = (
+        ("المقرر الدراسي" if is_ar else "Course")
+        if is_uni
+        else (("الوحدة التدريبية" if is_ar else "Module") if is_training else ("المادة" if is_ar else "Subject"))
+    )
     kv = [
-        ("الرمز المنهجي" if is_ar else "Curriculum Code", str(detail["code"])),
-        ("الإطار المنهجي" if is_ar else "Framework", str(detail["framework_name_ar"] if is_ar else detail["framework_name_en"])),
-        ("الصف / المرحلة" if is_ar else "Grade", f"{detail['grade_code']} ({detail.get('grade_name_ar' if is_ar else 'grade_name_en') or detail['grade_code']})"),
-        ("المادة" if is_ar else "Subject", str((detail.get("subject_name_ar") if is_ar else detail.get("subject_name_en")) or "—")),
+        ("الرمز المنهجي" if is_ar else "Syllabus Code", str(detail["code"])),
+        ("الإطار الأكاديمي" if is_uni else ("الإطار المنهجي" if is_ar else "Framework"), str(detail["framework_name_ar"] if is_ar else detail["framework_name_en"])),
+        (prog_lbl, f"{detail['grade_code']} ({detail.get('grade_name_ar' if is_ar else 'grade_name_en') or detail['grade_code']})"),
+        (subj_lbl, str((detail.get("subject_name_ar") if is_ar else detail.get("subject_name_en")) or "—")),
     ]
     cards = [
         {"label": "إجمالي الوحدات" if is_ar else "Total Units", "value": str(len(units))},

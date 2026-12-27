@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
   CrudEmptyState,
@@ -137,7 +138,8 @@ function formatBytes(bytes: number): string {
 }
 
 export default function CurriculumStudioPanel() {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [frameworks, setFrameworks] = useState<FrameworkRow[]>([]);
   const [curricula, setCurricula] = useState<CurriculumRow[]>([]);
   const [programs, setPrograms] = useState<Array<Record<string, unknown>>>([]);
@@ -798,7 +800,7 @@ export default function CurriculumStudioPanel() {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-slate-900">
         <div>
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-            {isAr ? "استوديو المناهج والأطر العلمية والكتب المدرسية" : "Curriculum, Frameworks & Digital Textbooks Studio"}
+            {terms.curriculumStudioTitle}
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
             {isAr
@@ -942,7 +944,7 @@ export default function CurriculumStudioPanel() {
                 onChange={(e) => setGradeFilter(e.target.value)}
                 className="w-24 rounded-xl border border-slate-200 px-2 py-2 font-mono text-xs dark:border-white/10 dark:bg-slate-950"
               >
-                <option value="">{isAr ? "كل الصفوف" : "Grades"}</option>
+                <option value="">{terms.allPrograms}</option>
                 {CANONICAL_GRADES.map((g) => (
                   <option key={g} value={g}>
                     {g}
@@ -1021,9 +1023,7 @@ export default function CurriculumStudioPanel() {
         <div className="space-y-4 lg:col-span-8">
           {!detail ? (
             <div className="flex min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 dark:border-white/10 dark:bg-slate-900">
-              {isAr
-                ? "اختر منهجاً دراسياً من القائمة أو أضف منهجاً جديداً لإدارة وحداته وكتبه المدرسية."
-                : "Select a curriculum from the list or create one to manage its unit tree, textbooks, and pacing."}
+              {terms.curriculumEmptyHint}
             </div>
           ) : (
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-900">
@@ -1346,7 +1346,7 @@ export default function CurriculumStudioPanel() {
                       <div className="text-2xl">📚</div>
                       <div className="mt-1 text-xs font-bold text-slate-800 dark:text-slate-100">
                         {isAr
-                          ? "اسحب وأفلت الكتب المدرسية والملفات هنا (PDF, DOCX, PPTX, EPUB, JPG/PNG, MP3)"
+                          ? `اسحب وأفلت ${terms.textbooksLabel} والملفات هنا (PDF, DOCX, PPTX, EPUB, JPG/PNG, MP3)`
                           : "Drag & drop textbooks or resources here (PDF, DOCX, PPTX, EPUB, JPG/PNG, MP3)"}
                       </div>
                       <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
@@ -1686,7 +1686,7 @@ export default function CurriculumStudioPanel() {
             onChange={(e) => setCurForm({ ...curForm, program_grade_id: e.target.value })}
             className="rounded-lg border px-3 py-2"
           >
-            <option value="">{isAr ? "ربط بصف المدرسة (اختياري)" : "Link School Grade (optional)"}</option>
+            <option value="">{isAr ? `ربط بـ${terms.programSingular} (اختياري)` : `Link ${terms.programSingular} (optional)`}</option>
             {programs.map((p) => (
               <option key={String(p.id)} value={String(p.id)}>
                 {String(p.code)} — {String(isAr ? p.name_ar : p.name_en)}
@@ -1698,7 +1698,7 @@ export default function CurriculumStudioPanel() {
             onChange={(e) => setCurForm({ ...curForm, subject_id: e.target.value })}
             className="rounded-lg border px-3 py-2"
           >
-            <option value="">{isAr ? "ربط بالمادة الدراسية (اختياري)" : "Link Subject (optional)"}</option>
+            <option value="">{isAr ? `ربط بـ${terms.subjectSingular} (اختياري)` : `Link ${terms.subjectSingular} (optional)`}</option>
             {subjects.map((s) => (
               <option key={String(s.id)} value={String(s.id)}>
                 {String(s.code)} — {String(isAr ? s.name_ar : s.name_en)}
@@ -1943,7 +1943,7 @@ export default function CurriculumStudioPanel() {
             onChange={(e) => setPacingForm({ ...pacingForm, section_id: e.target.value })}
             className="rounded-lg border px-3 py-2"
           >
-            <option value="">{isAr ? "جميع الشعب" : "All Sections"}</option>
+            <option value="">{terms.allSections}</option>
             {sections.map((s) => (
               <option key={String(s.id)} value={String(s.id)}>
                 {String(isAr ? s.name_ar : s.name_en)}

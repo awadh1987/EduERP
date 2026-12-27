@@ -399,7 +399,13 @@ class TestSectorInstitutionWorkspacesPhaseS2(unittest.TestCase):
                 try:
                     async with uni_sm() as udb:
                         ver = (await udb.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                        self.assertEqual(ver, "0028_phase_s2_nursery_care_and_group_ops")
+                        self.assertIn(
+                            ver,
+                            {
+                                "0028_phase_s2_nursery_care_and_group_ops",
+                                "0029_institution_program_level_types",
+                            },
+                        )
                         uni_admin = await self._seed_admin_user(udb, "SUPER_ADMIN")
                         uni_campus = (
                             await udb.execute(text("SELECT id::text FROM campuses ORDER BY created_at ASC LIMIT 1"))

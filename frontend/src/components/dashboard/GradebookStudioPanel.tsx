@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   CrudEmptyState,
   CrudModal,
@@ -131,7 +132,8 @@ export default function GradebookStudioPanel({
   yearId?: string | null;
   showCreditHourTab?: boolean;
 }) {
-  const { locale } = useLocale();
+  const { locale, brand } = useLocale();
+  const instTerms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const isAr = locale === "ar";
   const [studioTab, setStudioTab] = useState<"gradebook" | "credit_transcript">("gradebook");
   const [transcriptStudents, setTranscriptStudents] = useState<
@@ -591,7 +593,7 @@ export default function GradebookStudioPanel({
           locale,
         },
       });
-      setBanner({ kind: "ok", text: isAr ? "تم توليد حزمة الشهادات الرسمية بهوية المدرسة." : "Generated Tenant-Branded Report Cards pack." });
+      setBanner({ kind: "ok", text: isAr ? `تم توليد حزمة الشهادات الرسمية بهوية ${instTerms.entityDefiniteAr}.` : "Generated Tenant-Branded Report Cards pack." });
     } catch (e) {
       setBanner({ kind: "err", text: e instanceof Error ? e.message : "Report card print failed" });
     } finally {
@@ -868,7 +870,7 @@ export default function GradebookStudioPanel({
             onChange={(e) => setSelectedSectionId(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
           >
-            <option value="">{isAr ? "كل الشعب" : "All Sections"}</option>
+            <option value="">{instTerms.allSections}</option>
             {sections.map((s) => (
               <option key={s.id} value={s.id}>
                 {(isAr ? s.program_name_ar : s.program_name_en) ? `${isAr ? s.program_name_ar : s.program_name_en} — ` : ""}

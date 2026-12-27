@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   BulkActionBar,
   ConfirmDeleteModal,
@@ -155,7 +156,8 @@ interface FineRow {
 }
 
 export default function LibraryStudioPanel({ campusId }: LibraryStudioPanelProps) {
-  const { locale, isAr } = useLocale();
+  const { locale, isAr, brand } = useLocale();
+  const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [activeTab, setActiveTab] = useState<"collections" | "catalog" | "circulation">("catalog");
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1288,7 +1290,7 @@ export default function LibraryStudioPanel({ campusId }: LibraryStudioPanelProps
                       className="rounded-lg border px-2 py-1 text-xs font-bold dark:bg-slate-950"
                     >
                       <option value="STUDENT">{isAr ? "طالب" : "Student"}</option>
-                      <option value="STAFF">{isAr ? "موظف / معلم" : "Staff / Teacher"}</option>
+                      <option value="STAFF">{isAr ? `موظف / ${terms.instructorSingular}` : `Staff / ${terms.instructorSingular}`}</option>
                     </select>
                   </div>
                   <div className="grid gap-2.5 text-xs sm:grid-cols-2">
@@ -1663,9 +1665,9 @@ export default function LibraryStudioPanel({ campusId }: LibraryStudioPanelProps
               onChange={(e) => setColForm({ ...colForm, scope_type: e.target.value as CollectionRow["scope_type"] })}
               className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
             >
-              <option value="TENANT">TENANT ({isAr ? "كامل المدرسة" : "Whole School"})</option>
+              <option value="TENANT">TENANT ({terms.wholeEntityLabel})</option>
               <option value="CAMPUS">CAMPUS ({isAr ? "فرع محدد" : "Campus"})</option>
-              <option value="GRADE">GRADE ({isAr ? "صف دراسي" : "Grade Level"})</option>
+              <option value="GRADE">GRADE ({terms.programSingular})</option>
               <option value="DIGITAL">DIGITAL ({isAr ? "مكتبة رقمية" : "Digital Only"})</option>
             </select>
           </div>
@@ -1708,7 +1710,7 @@ export default function LibraryStudioPanel({ campusId }: LibraryStudioPanelProps
               onChange={(e) => setColForm({ ...colForm, grade_id: e.target.value })}
               className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
             >
-              <option value="">{isAr ? "كافة الصفوف" : "All Grades"}</option>
+              <option value="">{terms.allPrograms}</option>
               {grades.map((g) => (
                 <option key={g.id} value={g.id}>{g.code} — {isAr ? g.name_ar : g.name_en}</option>
               ))}
