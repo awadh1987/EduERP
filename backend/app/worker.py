@@ -115,6 +115,11 @@ celery_app.conf.update(
             "schedule": crontab(hour=3, minute=30),
             "kwargs": {"prune_remote": True, "dry_run": False},
         },
+        "daily-saas-metering-renewal-and-dunning": {
+            "task": "app.worker.run_daily_saas_metering_and_dunning",
+            "schedule": crontab(hour=1, minute=15),
+            "kwargs": {"past_due_grace_days": 7, "read_only_grace_days": 7},
+        },
     },
 )
 
@@ -1652,6 +1657,437 @@ def monitor_and_escalate_approval_slas(warning_window_hours: int = 4) -> dict[st
                 )
             except Exception as exc:
                 logger.exception("[APPROVAL SLA WORKER] Failed tenant=%s: %s", tenant.slug, exc)
+                results.append({"tenant_slug": tenant.slug, "error": str(exc)[:300]})
+        return {"tenants_scanned": len(tenants), "results": results}
+
+    return _run_async(_run())
+
+
+# ------------------------------------------------------------------
+# Daily SaaS Usage Metering, Renewal Invoicing & Automated Dunning (Phase E10.1)
+# ------------------------------------------------------------------
+from app.modules.billing.service import evaluate_tenant_metering_and_dunning_cycle  # noqa: E402
+
+
+async def _meter_and_dun_tenant_async(
+    tenant: TenantContext,
+    *,
+    past_due_grace_days: int = 7,
+    read_only_grace_days: int = 7,
+) -> dict[str, Any]:
+    """Snapshots active student/teacher counts per tenant DB, issues renewals, and advances dunning."""
+    from app.core.billing_gate import invalidate_billing_entitlements_cache
+    from app.modules.billing.service import DEFAULT_PLATFORM_VAT_NO
+
+    now_utc = datetime.now(timezone.utc)
+
+    # 1. Load subscription, plan, coupon, and any unpaid overdue invoice from Control Plane
+    async with ControlSessionLocal() as ctrl_db:
+        sub_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT t.name_en AS tenant_name_en, t.name_ar AS tenant_name_ar,
+                           ts.id::text AS sub_id, ts.status, ts.current_period_start,
+                           ts.current_period_end, ts.grace_ends_at, ts.auto_renew,
+                           ts.coupon_id::text AS coupon_id,
+                           COALESCE(ts.custom_overrides_json, '{}'::jsonb) AS custom_overrides_json,
+                           p.id::text AS plan_id, p.code AS plan_code,
+                           p.name_en AS plan_name_en, p.name_ar AS plan_name_ar,
+                           p.billing_cycle, p.currency_code, p.base_price,
+                           p.price_per_student, p.price_per_teacher,
+                           p.included_students, p.included_teachers, p.allow_overage_billing
+                    FROM tenants t
+                    JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
+                    JOIN saas_plans p ON p.id = ts.plan_id
+                    WHERE t.id = CAST(:tid AS uuid)
+                      AND ts.status <> 'CANCELLED'
+                    ORDER BY ts.updated_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant.tenant_id},
+            )
+        ).mappings().first()
+
+        if not sub_row:
+            return {"tenant_slug": tenant.slug, "skipped": True, "reason": "no_subscription"}
+
+        coupon_row = None
+        if sub_row["coupon_id"]:
+            c_rec = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, code, discount_type, discount_value,
+                               max_redemptions, redemptions_count, valid_until, is_active
+                        FROM saas_coupons
+                        WHERE id = CAST(:cid AS uuid)
+                        LIMIT 1
+                        """
+                    ),
+                    {"cid": sub_row["coupon_id"]},
+                )
+            ).mappings().first()
+            if c_rec:
+                coupon_row = dict(c_rec)
+
+        unpaid_inv = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, invoice_number, currency_code,
+                           (total_amount - amount_paid) AS amount_due, due_date
+                    FROM saas_invoices
+                    WHERE tenant_id = CAST(:tid AS uuid)
+                      AND status IN ('ISSUED', 'PARTIALLY_PAID', 'OVERDUE')
+                    ORDER BY due_date ASC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant.tenant_id},
+            )
+        ).mappings().first()
+
+    # 2. Query isolated Tenant DB for metered counts (PgBouncer statement_cache_size=0)
+    session_maker = get_tenant_sessionmaker(tenant)
+    period_start = sub_row["current_period_start"] or now_utc.replace(day=1)
+    admin_recipients: list[str] = []
+    async with session_maker() as tdb:
+        active_students = int(
+            (await tdb.execute(text("SELECT COUNT(*) FROM students WHERE status = 'ACTIVE'"))).scalar_one()
+            or 0
+        )
+        active_teachers = int(
+            (await tdb.execute(text("SELECT COUNT(*) FROM staff_profiles WHERE is_active = TRUE"))).scalar_one()
+            or 0
+        )
+        storage_mb = float(
+            (
+                await tdb.execute(
+                    text("SELECT COALESCE(SUM(size_bytes), 0) / (1024.0 * 1024.0) FROM media_assets")
+                )
+            ).scalar_one()
+            or 0.0
+        )
+        try:
+            ai_tokens = int(
+                (
+                    await tdb.execute(
+                        text(
+                            """
+                            SELECT COALESCE(SUM(tokens_in + tokens_out), 0)
+                            FROM ai_audit_events
+                            WHERE created_at >= :pstart
+                            """
+                        ),
+                        {"pstart": period_start},
+                    )
+                ).scalar_one()
+                or 0
+            )
+        except Exception:
+            ai_tokens = 0
+
+        admin_rows = (
+            await tdb.execute(
+                text(
+                    """
+                    SELECT DISTINCT u.email
+                    FROM users u
+                    JOIN user_role_assignments ura ON ura.user_id = u.id
+                    JOIN roles r ON r.id = ura.role_id
+                    WHERE u.is_active = TRUE
+                      AND u.email IS NOT NULL
+                      AND r.code IN ('SUPER_ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+                    LIMIT 5
+                    """
+                )
+            )
+        ).scalars().all()
+        admin_recipients = [str(e).strip() for e in admin_rows if e and str(e).strip()]
+
+    if not admin_recipients and isinstance(tenant.branding_config, dict):
+        support_email = tenant.branding_config.get("support_email")
+        if support_email:
+            admin_recipients.append(str(support_email).strip())
+
+    # 3. Compute metering snapshot, renewal invoice & dunning state transition
+    cycle = evaluate_tenant_metering_and_dunning_cycle(
+        tenant_name_en=sub_row["tenant_name_en"],
+        tenant_name_ar=sub_row["tenant_name_ar"],
+        plan={
+            "code": sub_row["plan_code"],
+            "name_en": sub_row["plan_name_en"],
+            "name_ar": sub_row["plan_name_ar"],
+            "billing_cycle": sub_row["billing_cycle"],
+            "currency_code": sub_row["currency_code"],
+            "base_price": sub_row["base_price"],
+            "price_per_student": sub_row["price_per_student"],
+            "price_per_teacher": sub_row["price_per_teacher"],
+            "included_students": sub_row["included_students"],
+            "included_teachers": sub_row["included_teachers"],
+            "allow_overage_billing": sub_row["allow_overage_billing"],
+        },
+        subscription={
+            "id": sub_row["sub_id"],
+            "status": sub_row["status"],
+            "current_period_start": sub_row["current_period_start"],
+            "current_period_end": sub_row["current_period_end"],
+            "grace_ends_at": sub_row["grace_ends_at"],
+            "auto_renew": sub_row["auto_renew"],
+            "custom_overrides_json": sub_row["custom_overrides_json"],
+        },
+        usage_counts={
+            "active_students_count": active_students,
+            "active_teachers_count": active_teachers,
+            "storage_used_mb": storage_mb,
+            "ai_tokens_used": ai_tokens,
+        },
+        unpaid_overdue_invoice=dict(unpaid_inv) if unpaid_inv else None,
+        coupon=coupon_row,
+        now=now_utc,
+        past_due_grace_days=past_due_grace_days,
+        read_only_grace_days=read_only_grace_days,
+    )
+
+    snap = cycle["usage_snapshot"]
+    renewal = cycle["renewal_invoice"]
+    dunning = cycle["dunning"]
+
+    # 4. Persist snapshot, renewal invoice, and dunning state transition in Control Plane
+    async with ControlSessionLocal() as ctrl_db:
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO saas_usage_snapshots (
+                    tenant_id, subscription_id, snapshot_date,
+                    active_students_count, active_teachers_count,
+                    storage_used_mb, ai_tokens_used,
+                    billable_overage_students, billable_overage_teachers,
+                    calculated_overage_amount, currency_code
+                )
+                VALUES (
+                    CAST(:tid AS uuid), CAST(:sid AS uuid), :sdate,
+                    :stu, :tch, :storage_mb, :ai_tok,
+                    :ov_stu, :ov_tch, :ov_amt, :cur
+                )
+                ON CONFLICT (tenant_id, snapshot_date)
+                DO UPDATE SET
+                    active_students_count = EXCLUDED.active_students_count,
+                    active_teachers_count = EXCLUDED.active_teachers_count,
+                    storage_used_mb = EXCLUDED.storage_used_mb,
+                    ai_tokens_used = EXCLUDED.ai_tokens_used,
+                    billable_overage_students = EXCLUDED.billable_overage_students,
+                    billable_overage_teachers = EXCLUDED.billable_overage_teachers,
+                    calculated_overage_amount = EXCLUDED.calculated_overage_amount
+                """
+            ),
+            {
+                "tid": tenant.tenant_id,
+                "sid": sub_row["sub_id"],
+                "sdate": now_utc.date(),
+                "stu": snap["active_students_count"],
+                "tch": snap["active_teachers_count"],
+                "storage_mb": snap["storage_used_mb"],
+                "ai_tok": snap["ai_tokens_used"],
+                "ov_stu": snap["billable_overage_students"],
+                "ov_tch": snap["billable_overage_teachers"],
+                "ov_amt": snap["calculated_overage_amount"],
+                "cur": snap["currency_code"],
+            },
+        )
+
+        if renewal is not None:
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO saas_invoices (
+                        invoice_number, tenant_id, subscription_id, plan_id, coupon_id,
+                        invoice_type, status, currency_code,
+                        billing_period_start, billing_period_end, due_date,
+                        subtotal_amount, discount_amount, tax_rate_percent, vat_amount, total_amount,
+                        line_items_json, seller_vat_number, qr_verification_digest, qr_payload_base64
+                    )
+                    VALUES (
+                        :inv_no, CAST(:tid AS uuid), CAST(:sid AS uuid), CAST(:pid AS uuid), CAST(:cid AS uuid),
+                        'RENEWAL', 'ISSUED', :cur,
+                        :p_start, :p_end, :due_date,
+                        :sub, :disc, :tax_rate, :vat, :tot,
+                        CAST(:items AS jsonb), :seller_vat, :qr_digest, :qr_b64
+                    )
+                    """
+                ),
+                {
+                    "inv_no": renewal["invoice_number"],
+                    "tid": tenant.tenant_id,
+                    "sid": sub_row["sub_id"],
+                    "pid": sub_row["plan_id"],
+                    "cid": sub_row["coupon_id"],
+                    "cur": renewal["currency_code"],
+                    "p_start": renewal["billing_period_start"],
+                    "p_end": renewal["billing_period_end"],
+                    "due_date": renewal["due_date"],
+                    "sub": renewal["subtotal_amount"],
+                    "disc": renewal["discount_amount"],
+                    "tax_rate": renewal["tax_rate_percent"],
+                    "vat": renewal["vat_amount"],
+                    "tot": renewal["total_amount"],
+                    "items": json.dumps(renewal["line_items_json"]),
+                    "seller_vat": DEFAULT_PLATFORM_VAT_NO,
+                    "qr_digest": renewal["qr_verification_digest"],
+                    "qr_b64": renewal["qr_payload_base64"],
+                },
+            )
+
+        if dunning["changed"]:
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE tenant_subscriptions
+                    SET status = :new_st,
+                        billing_status = CASE
+                            WHEN :new_st IN ('PAST_DUE', 'READ_ONLY_GRACE') THEN 'PAST_DUE'
+                            WHEN :new_st = 'SUSPENDED' THEN 'EXPIRED'
+                            ELSE :new_st
+                        END,
+                        grace_ends_at = :grace_ends_at,
+                        last_dunning_stage = :stage,
+                        last_dunning_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = CAST(:sid AS uuid)
+                    """
+                ),
+                {
+                    "new_st": dunning["new_status"],
+                    "grace_ends_at": dunning["grace_ends_at"],
+                    "stage": dunning["dunning_stage"],
+                    "sid": sub_row["sub_id"],
+                },
+            )
+            if unpaid_inv:
+                await ctrl_db.execute(
+                    text(
+                        """
+                        UPDATE saas_invoices
+                        SET status = 'OVERDUE', updated_at = NOW()
+                        WHERE id = CAST(:iid AS uuid) AND status = 'ISSUED'
+                        """
+                    ),
+                    {"iid": unpaid_inv["id"]},
+                )
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO platform_audit_logs (
+                        actor_label, tenant_id, action, resource_type, resource_id, old_values, new_values
+                    )
+                    VALUES (
+                        'celery_billing_worker', CAST(:tid AS uuid), 'SUBSCRIPTION_DUNNING_TRANSITION',
+                        'tenant_subscriptions', :sid, CAST(:old_vals AS jsonb), CAST(:new_vals AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "tid": tenant.tenant_id,
+                    "sid": sub_row["sub_id"],
+                    "old_vals": json.dumps({"status": dunning["previous_status"]}),
+                    "new_vals": json.dumps(
+                        {
+                            "status": dunning["new_status"],
+                            "grace_ends_at": dunning["grace_ends_at"].isoformat()
+                            if dunning["grace_ends_at"]
+                            else None,
+                        }
+                    ),
+                },
+            )
+        await ctrl_db.commit()
+
+    if dunning["changed"]:
+        await invalidate_billing_entitlements_cache(
+            tenant.tenant_id,
+            slug=tenant.slug,
+            custom_domain=tenant.custom_domain,
+        )
+
+    # 5. Enqueue bilingual dunning reminders into the tenant's isolated `notification_outbox`
+    outbox_queued = 0
+    if cycle["outbox_notifications"] and admin_recipients:
+        async with session_maker() as tdb:
+            for notif in cycle["outbox_notifications"]:
+                for recipient in admin_recipients:
+                    await tdb.execute(
+                        text(
+                            """
+                            INSERT INTO notification_outbox (
+                                channel, recipient, subject, body, status, scheduled_at
+                            )
+                            VALUES (:channel, :recipient, :subject, :body, 'QUEUED', NOW())
+                            """
+                        ),
+                        {
+                            "channel": notif["channel"],
+                            "recipient": recipient,
+                            "subject": notif["subject"],
+                            "body": notif["body"],
+                        },
+                    )
+                    outbox_queued += 1
+            await tdb.commit()
+
+    return {
+        "tenant_slug": tenant.slug,
+        "active_students_count": snap["active_students_count"],
+        "active_teachers_count": snap["active_teachers_count"],
+        "calculated_overage_amount": float(snap["calculated_overage_amount"]),
+        "renewal_invoice_number": renewal["invoice_number"] if renewal else None,
+        "dunning_changed": dunning["changed"],
+        "new_subscription_status": dunning["new_status"],
+        "outbox_queued": outbox_queued,
+    }
+
+
+@celery_app.task(name="app.worker.run_tenant_saas_metering_and_dunning")
+def run_tenant_saas_metering_and_dunning(
+    tenant_slug: str,
+    past_due_grace_days: int = 7,
+    read_only_grace_days: int = 7,
+) -> dict[str, Any]:
+    """Runs daily SaaS usage metering, renewal invoicing, and dunning for a single tenant."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants(slug_filter=tenant_slug)
+        if not tenants:
+            return {"tenant_slug": tenant_slug, "skipped": True, "error": "Tenant not found or inactive."}
+        return await _meter_and_dun_tenant_async(
+            tenants[0],
+            past_due_grace_days=past_due_grace_days,
+            read_only_grace_days=read_only_grace_days,
+        )
+
+    return _run_async(_run())
+
+
+@celery_app.task(name="app.worker.run_daily_saas_metering_and_dunning")
+def run_daily_saas_metering_and_dunning(
+    past_due_grace_days: int = 7,
+    read_only_grace_days: int = 7,
+) -> dict[str, Any]:
+    """Periodic Celery Beat task snapshotting usage, issuing renewal invoices, and advancing dunning."""
+    async def _run() -> dict[str, Any]:
+        tenants = await _load_active_tenants()
+        results: list[dict[str, Any]] = []
+        for tenant in tenants:
+            try:
+                results.append(
+                    await _meter_and_dun_tenant_async(
+                        tenant,
+                        past_due_grace_days=past_due_grace_days,
+                        read_only_grace_days=read_only_grace_days,
+                    )
+                )
+            except Exception as exc:
+                logger.exception("[SAAS BILLING WORKER] Failed tenant=%s: %s", tenant.slug, exc)
                 results.append({"tenant_slug": tenant.slug, "error": str(exc)[:300]})
         return {"tenants_scanned": len(tenants), "results": results}
 

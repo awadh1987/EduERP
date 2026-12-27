@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.billing_gate import enforce_teacher_seat_limit
 from app.core.sector_rules import (
     get_sector_policy,
     validate_civil_service_export_allowed,
@@ -120,6 +121,7 @@ async def create_staff_profile(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     assert_campus_access(current_user, payload.campus_id)
+    await enforce_teacher_seat_limit(tenant.tenant_id, db, adding=1)
 
     if payload.contract_type == "CIVIL_SERVICE" and not payload.civil_service_grade:
         raise HTTPException(

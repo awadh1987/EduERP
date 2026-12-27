@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from app.core.billing_gate import enforce_infrastructure_feature_for_tenant
 from app.core.tenancy import (
     ControlSessionLocal,
     PGBOUNCER_ASYNC_CONNECT_ARGS,
@@ -436,6 +437,7 @@ async def configure_external_db(
     payload: ExternalDbWizardRequest,
 ) -> dict[str, Any]:
     """Switches a tenant to EXTERNAL_DEDICATED while snapshotting managed DB config for safe rollback."""
+    await enforce_infrastructure_feature_for_tenant(tenant_id, "allow_external_db")
     try:
         validated = validate_external_db_config(
             db_host=payload.db_host,
@@ -832,6 +834,7 @@ async def verify_tenant_custom_domain_on_demand(
     payload: VerifyDomainRequest | None = None,
 ) -> dict[str, Any]:
     """On-demand Custom Domain DNS CNAME + TLS certificate verification."""
+    await enforce_infrastructure_feature_for_tenant(tenant_id, "allow_custom_domain")
     async with ControlSessionLocal() as ctrl_db:
         tenant = (
             await ctrl_db.execute(
