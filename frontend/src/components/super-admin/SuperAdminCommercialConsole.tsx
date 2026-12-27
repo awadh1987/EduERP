@@ -5,10 +5,13 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 import {
   assignTenantSubscriptionApi,
@@ -473,6 +476,38 @@ export default function SuperAdminCommercialConsole() {
     }
   }
 
+  const invoiceSel = useBulkSelection(invoices, (inv) => inv.id);
+  const [invBatchBusy, setInvBatchBusy] = useState(false);
+
+  async function handlePrintSaasInvoicesPack(format: "merged_pdf" | "zip", invoiceIds?: string[]) {
+    setInvBatchBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const { filename, docCount } = await downloadBulkBinary(
+        "/api/v1/documents/batch/super-admin/print-saas-invoices",
+        {
+          locale,
+          body: {
+            invoice_ids: invoiceIds && invoiceIds.length > 0 ? invoiceIds : undefined,
+            output_format: format,
+            locale,
+          },
+          fallbackFilename: `platform_saas_invoices.${format === "zip" ? "zip" : "pdf"}`,
+        },
+      );
+      setNotice(
+        isAr
+          ? `تم توليد حزمة فواتير المنصة الرسمية (${docCount || 1} فاتورة): ${filename}`
+          : `Generated Platform-Branded SaaS Invoices Pack (${docCount || 1} invoices): ${filename}`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to generate Platform SaaS Invoices PDF pack.");
+    } finally {
+      setInvBatchBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {notice && (
@@ -853,6 +888,54 @@ export default function SuperAdminCommercialConsole() {
 
           {tab === "invoices" && (
             <div className="space-y-3">
+              <CrudToolbar
+                isAr={isAr}
+                title={isAr ? "فواتير اشتراكات SaaS (هوية المنصة الرسمية)" : "Platform SaaS Invoices (Platform-Branded)"}
+                totalCount={invoices.length}
+                onRefresh={loadAll}
+                onQuickPdfPack={() => void handlePrintSaasInvoicesPack("merged_pdf")}
+                quickPdfLabelAr="حزمة فواتير المنصة PDF"
+                quickPdfLabelEn="Platform Invoices PDF Pack"
+                extraActions={
+                  invoices.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={invoiceSel.selectAllVisible}
+                      className="rounded-xl border bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      {invoiceSel.allVisibleSelected
+                        ? isAr
+                          ? "إلغاء تحديد الكل"
+                          : "Unselect All"
+                        : isAr
+                          ? "تحديد كل الفواتير"
+                          : "Select All Invoices"}
+                    </button>
+                  ) : undefined
+                }
+              />
+              <BulkActionBar
+                isAr={isAr}
+                selectedCount={invoiceSel.selectedCount}
+                totalMatchingCount={invoices.length}
+                onSelectAllMatching={() => invoiceSel.selectAllMatching(invoices.map((i) => i.id))}
+                onClear={invoiceSel.clearSelection}
+                busy={invBatchBusy}
+                pdfPackOptions={[
+                  {
+                    id: "saas-inv-pdf",
+                    labelAr: "فواتير المنصة المحددة (PDF مدمج)",
+                    labelEn: "Selected Platform Invoices (Merged PDF)",
+                    onClick: () => void handlePrintSaasInvoicesPack("merged_pdf", invoiceSel.selectedIds),
+                  },
+                  {
+                    id: "saas-inv-zip",
+                    labelAr: "فواتير المنصة المحددة (حزمة ZIP)",
+                    labelEn: "Selected Platform Invoices (ZIP Pack)",
+                    onClick: () => void handlePrintSaasInvoicesPack("zip", invoiceSel.selectedIds),
+                  },
+                ]}
+              />
               {invoices.length === 0 ? (
                 <div className="rounded-xl border border-dashed p-6 text-center text-xs text-slate-500">
                   {isAr ? "لا توجد فواتير SaaS صادرة بعد." : "No SaaS invoices issued yet."}
@@ -861,12 +944,20 @@ export default function SuperAdminCommercialConsole() {
                 invoices.map((inv) => (
                   <div
                     key={inv.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70"
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70 ${invoiceSel.isSelected(inv.id) ? "ring-2 ring-blue-400" : ""}`}
                   >
-                    <div>
-                      <div className="font-mono text-xs font-bold">{inv.invoice_number}</div>
-                      <div className="text-xs text-slate-600">
-                        {isAr ? inv.tenant_name_ar : inv.tenant_name_en} ({inv.tenant_slug})
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={invoiceSel.isSelected(inv.id)}
+                        onChange={() => invoiceSel.toggleOne(inv.id)}
+                      />
+                      <div>
+                        <div className="font-mono text-xs font-bold">{inv.invoice_number}</div>
+                        <div className="text-xs text-slate-600">
+                          {isAr ? inv.tenant_name_ar : inv.tenant_name_en} ({inv.tenant_slug})
+                        </div>
                       </div>
                     </div>
                     <div className="text-end text-xs">

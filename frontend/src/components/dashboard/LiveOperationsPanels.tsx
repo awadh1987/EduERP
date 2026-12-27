@@ -4,10 +4,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 
 interface OpsModuleProps {
@@ -172,6 +175,32 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
     }
   }
 
+  const routeSel = useBulkSelection(filtered, (r) => String(r.id || ""));
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  async function printTransportManifests(format: "merged_pdf" | "zip", routeIds?: string[]) {
+    setBulkBusy(true);
+    setError(null);
+    try {
+      const { filename } = await downloadBulkBinary("/api/v1/documents/batch/print-operations", {
+        locale,
+        body: {
+          doc_kind: "TRANSPORT_MANIFESTS",
+          route_ids: routeIds && routeIds.length > 0 ? routeIds : undefined,
+          campus_id: campusId || undefined,
+          output_format: format,
+          locale,
+        },
+        fallbackFilename: `transport_manifests.${format === "zip" ? "zip" : "pdf"}`,
+      });
+      setNotice(isAr ? `تم تحميل كشوف الحافلات: ${filename}` : `Downloaded bus manifests: ${filename}`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Transport manifest print failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
@@ -186,6 +215,38 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
         onAdd={openAdd}
         onRefresh={load}
         refreshing={loading}
+        onQuickPdfPack={() => void printTransportManifests("merged_pdf")}
+        quickPdfLabelAr="كشوف ركاب الحافلات PDF"
+        quickPdfLabelEn="Bus Manifests PDF"
+      />
+      <BulkActionBar
+        isAr={isAr}
+        selectedCount={routeSel.selectedCount}
+        totalMatchingCount={filtered.length}
+        onSelectAllMatching={() => routeSel.selectAllMatching(filtered.map((r) => String(r.id || "")))}
+        onClear={routeSel.clearSelection}
+        busy={bulkBusy}
+        pdfPackOptions={[
+          {
+            id: "bus-pdf",
+            labelAr: "كشوف المسارات المحددة (PDF مدمج)",
+            labelEn: "Selected Route Manifests (PDF)",
+            onClick: () => void printTransportManifests("merged_pdf", routeSel.selectedIds),
+          },
+          {
+            id: "bus-zip",
+            labelAr: "كشوف المسارات المحددة (حزمة ZIP)",
+            labelEn: "Selected Route Manifests (ZIP)",
+            onClick: () => void printTransportManifests("zip", routeSel.selectedIds),
+          },
+        ]}
+        onBulkDelete={async () => {
+          for (const id of routeSel.selectedIds) {
+            await clientApiFetch(`/api/v1/operations/transport/routes/${id}`, { method: "DELETE", locale }).catch(() => {});
+          }
+          routeSel.clearSelection();
+          await load();
+        }}
       />
 
       {loading ? (
@@ -204,6 +265,9 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
           <table className="w-full text-start text-xs">
             <thead className="border-b bg-slate-50 text-slate-600 dark:bg-slate-800">
               <tr>
+                <th className="w-10 px-3 py-3">
+                  <input type="checkbox" checked={routeSel.allVisibleSelected} onChange={routeSel.selectAllVisible} />
+                </th>
                 <th className="px-4 py-3">{isAr ? "الكود" : "Code"}</th>
                 <th className="px-4 py-3">{isAr ? "اسم المسار" : "Route Name"}</th>
                 <th className="px-4 py-3">{isAr ? "رقم اللوحة" : "Vehicle Plate"}</th>
@@ -213,7 +277,10 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
             </thead>
             <tbody className="divide-y dark:divide-white/5">
               {filtered.map((r) => (
-                <tr key={String(r.id)}>
+                <tr key={String(r.id)} className={routeSel.isSelected(String(r.id)) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
+                  <td className="px-3 py-2.5">
+                    <input type="checkbox" checked={routeSel.isSelected(String(r.id))} onChange={() => routeSel.toggleOne(String(r.id))} />
+                  </td>
                   <td className="px-4 py-2.5 font-mono font-bold">{String(r.route_code)}</td>
                   <td className="px-4 py-2.5 font-semibold">{String(isAr ? r.name_ar : r.name_en)}</td>
                   <td className="px-4 py-2.5 font-mono">{String(r.vehicle_plate || "—")}</td>
@@ -489,6 +556,10 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
     }
   }
 
+  const invSel = useBulkSelection(filteredInv, (i) => String(i.id || ""));
+  const booksSel = useBulkSelection(filteredBooks, (b) => String(b.id || ""));
+  const [opsBulkBusy, setOpsBulkBusy] = useState(false);
+
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
@@ -529,6 +600,60 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
             }}
             onRefresh={load}
             refreshing={loading}
+            bulkModuleKey="inventory_items"
+            bulkCampusId={campusId}
+            onBulkComplete={load}
+            onQuickPdfPack={() =>
+              void downloadBulkBinary("/api/v1/documents/batch/print-operations", {
+                locale,
+                body: { doc_kind: "INVENTORY_SHEETS", campus_id: campusId || undefined, output_format: "merged_pdf", locale },
+                fallbackFilename: "inventory_sheet.pdf",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم تحميل كشف الجرد: ${filename}` : `Downloaded: ${filename}`))
+                .catch((err) => setError(err instanceof Error ? err.message : "Inventory PDF failed"))
+            }
+            quickPdfLabelAr="كشف الجرد PDF"
+            quickPdfLabelEn="Inventory Sheet PDF"
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={invSel.selectedCount}
+            totalMatchingCount={filteredInv.length}
+            onSelectAllMatching={() => invSel.selectAllMatching(filteredInv.map((x) => String(x.id || "")))}
+            onClear={invSel.clearSelection}
+            busy={opsBulkBusy}
+            onExportXlsx={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/inventory_items", {
+                locale,
+                body: { format: "XLSX", campus_id: campusId || undefined },
+                fallbackFilename: "inventory.xlsx",
+              }).catch((err) => setError(err instanceof Error ? err.message : "Export failed"))
+            }
+            onExportCsv={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/inventory_items", {
+                locale,
+                body: { format: "CSV", campus_id: campusId || undefined },
+                fallbackFilename: "inventory.csv",
+              }).catch((err) => setError(err instanceof Error ? err.message : "Export failed"))
+            }
+            onPrintPdfPack={() => {
+              setOpsBulkBusy(true);
+              void downloadBulkBinary("/api/v1/documents/batch/print-operations", {
+                locale,
+                body: { doc_kind: "INVENTORY_SHEETS", item_ids: invSel.selectedIds, campus_id: campusId || undefined, output_format: "merged_pdf", locale },
+                fallbackFilename: "inventory_selected.pdf",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم تحميل كشف الجرد: ${filename}` : `Downloaded: ${filename}`))
+                .catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
+                .finally(() => setOpsBulkBusy(false));
+            }}
+            onBulkDelete={async () => {
+              for (const id of invSel.selectedIds) {
+                await clientApiFetch(`/api/v1/operations/inventory/items/${id}`, { method: "DELETE", locale }).catch(() => {});
+              }
+              invSel.clearSelection();
+              await load();
+            }}
           />
           {filteredInv.length === 0 ? (
             <CrudEmptyState
@@ -545,6 +670,9 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
               <table className="w-full text-start text-xs">
                 <thead className="border-b bg-slate-50 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-3">
+                      <input type="checkbox" checked={invSel.allVisibleSelected} onChange={invSel.selectAllVisible} />
+                    </th>
                     <th className="px-4 py-3">SKU</th>
                     <th className="px-4 py-3">{isAr ? "اسم الصنف" : "Item"}</th>
                     <th className="px-4 py-3">{isAr ? "الكمية" : "Qty"}</th>
@@ -554,7 +682,10 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
                 </thead>
                 <tbody className="divide-y dark:divide-white/5">
                   {filteredInv.map((inv) => (
-                    <tr key={String(inv.id)}>
+                    <tr key={String(inv.id)} className={invSel.isSelected(String(inv.id)) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
+                      <td className="px-3 py-2.5">
+                        <input type="checkbox" checked={invSel.isSelected(String(inv.id))} onChange={() => invSel.toggleOne(String(inv.id))} />
+                      </td>
                       <td className="px-4 py-2.5 font-mono font-bold">{String(inv.sku)}</td>
                       <td className="px-4 py-2.5 font-semibold">{String(isAr ? inv.name_ar : inv.name_en)}</td>
                       <td className="px-4 py-2.5 font-mono">{String(inv.quantity_on_hand)}</td>
@@ -674,6 +805,53 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
               setBookModalOpen(true);
             }}
             onRefresh={load}
+            bulkModuleKey="library_books"
+            bulkCampusId={campusId}
+            onBulkComplete={load}
+            onQuickPdfPack={() =>
+              void downloadBulkBinary("/api/v1/documents/batch/print-operations", {
+                locale,
+                body: { doc_kind: "LIBRARY_CATALOG", campus_id: campusId || undefined, output_format: "merged_pdf", locale },
+                fallbackFilename: "library_catalog_barcodes.pdf",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم تحميل الفهرس وملصقات الباركود: ${filename}` : `Downloaded: ${filename}`))
+                .catch((err) => setError(err instanceof Error ? err.message : "Library PDF failed"))
+            }
+            quickPdfLabelAr="فهرس وباركود PDF"
+            quickPdfLabelEn="Catalog & Barcodes PDF"
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={booksSel.selectedCount}
+            totalMatchingCount={filteredBooks.length}
+            onSelectAllMatching={() => booksSel.selectAllMatching(filteredBooks.map((b) => String(b.id || "")))}
+            onClear={booksSel.clearSelection}
+            busy={opsBulkBusy}
+            onExportXlsx={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/library_books", {
+                locale,
+                body: { format: "XLSX", campus_id: campusId || undefined },
+                fallbackFilename: "library_books.xlsx",
+              }).catch((err) => setError(err instanceof Error ? err.message : "Export failed"))
+            }
+            onPrintPdfPack={() => {
+              setOpsBulkBusy(true);
+              void downloadBulkBinary("/api/v1/documents/batch/print-operations", {
+                locale,
+                body: { doc_kind: "LIBRARY_CATALOG", item_ids: booksSel.selectedIds, campus_id: campusId || undefined, output_format: "merged_pdf", locale },
+                fallbackFilename: "library_barcodes.pdf",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم تحميل ملصقات الباركود: ${filename}` : `Downloaded: ${filename}`))
+                .catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
+                .finally(() => setOpsBulkBusy(false));
+            }}
+            onBulkDelete={async () => {
+              for (const id of booksSel.selectedIds) {
+                await clientApiFetch(`/api/v1/library/items/${id}`, { method: "DELETE", locale }).catch(() => {});
+              }
+              booksSel.clearSelection();
+              await load();
+            }}
           />
           {filteredBooks.length === 0 ? (
             <CrudEmptyState
@@ -685,10 +863,13 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
               {filteredBooks.map((b) => (
-                <div key={String(b.id)} className="flex items-center justify-between rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                  <div>
-                    <div className="font-bold">{String(isAr ? b.title_ar : b.title_en)}</div>
-                    <div className="text-slate-500">{String(b.author_name || "")} · DDC {String(b.ddc_code || "")}</div>
+                <div key={String(b.id)} className={`flex items-center justify-between rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900 ${booksSel.isSelected(String(b.id)) ? "ring-2 ring-blue-400" : ""}`}>
+                  <div className="flex items-start gap-2.5">
+                    <input type="checkbox" className="mt-1" checked={booksSel.isSelected(String(b.id))} onChange={() => booksSel.toggleOne(String(b.id))} />
+                    <div>
+                      <div className="font-bold">{String(isAr ? b.title_ar : b.title_en)}</div>
+                      <div className="text-slate-500">{String(b.author_name || "")} · DDC {String(b.ddc_code || "")}</div>
+                    </div>
                   </div>
                   <button
                     type="button"

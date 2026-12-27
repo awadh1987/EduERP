@@ -4,10 +4,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 
 type ApTab = "vendors" | "bills_payments" | "aging_statements";
@@ -438,6 +441,10 @@ export default function FinancePayablesHub({
     { id: "aging_statements", ar: "أعمار الذمم الدائنة وكشف المورد", en: "AP Aging & Vendor Statements" },
   ];
 
+  const vendorSel = useBulkSelection(filteredVendors, (v) => v.id);
+  const billSel = useBulkSelection(bills, (b) => b.id);
+  const [apBulkBusy, setApBulkBusy] = useState(false);
+
   return (
     <div className="space-y-4 text-xs">
       <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 dark:border-white/10 dark:bg-slate-900">
@@ -500,6 +507,50 @@ export default function FinancePayablesHub({
             }}
             onRefresh={loadData}
             refreshing={loading}
+            bulkModuleKey="vendors"
+            bulkCampusId={effectiveCampusId}
+            onBulkComplete={loadData}
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={vendorSel.selectedCount}
+            totalMatchingCount={filteredVendors.length}
+            onSelectAllMatching={() => vendorSel.selectAllMatching(filteredVendors.map((v) => v.id))}
+            onClear={vendorSel.clearSelection}
+            busy={apBulkBusy}
+            onExportXlsx={() => {
+              setApBulkBusy(true);
+              void downloadBulkBinary("/api/v1/documents/bulk/export/vendors", {
+                locale,
+                body: { format: "XLSX", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "vendors.xlsx",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم التصدير: ${filename}` : `Exported: ${filename}`))
+                .catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+                .finally(() => setApBulkBusy(false));
+            }}
+            onExportCsv={() => {
+              setApBulkBusy(true);
+              void downloadBulkBinary("/api/v1/documents/bulk/export/vendors", {
+                locale,
+                body: { format: "CSV", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "vendors.csv",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم التصدير: ${filename}` : `Exported: ${filename}`))
+                .catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+                .finally(() => setApBulkBusy(false));
+            }}
+            onPrintPdfPack={() => {
+              setApBulkBusy(true);
+              void downloadBulkBinary("/api/v1/documents/bulk/export/vendors", {
+                locale,
+                body: { format: "PDF", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "vendors_directory.pdf",
+              })
+                .then(({ filename }) => setNotice(isAr ? `تم توليد PDF: ${filename}` : `Generated: ${filename}`))
+                .catch((err) => setErrorMsg(err instanceof Error ? err.message : "PDF export failed"))
+                .finally(() => setApBulkBusy(false));
+            }}
           />
 
           <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
@@ -509,6 +560,9 @@ export default function FinancePayablesHub({
               <table className="w-full text-start">
                 <thead className="bg-slate-50 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-2">
+                      <input type="checkbox" checked={vendorSel.allVisibleSelected} onChange={vendorSel.selectAllVisible} />
+                    </th>
                     <th className="px-3 py-2">{isAr ? "الكود" : "Code"}</th>
                     <th className="px-3 py-2">{isAr ? "اسم المورد" : "Vendor Name"}</th>
                     <th className="px-3 py-2">{isAr ? "التواصل / الضريبي" : "Contact / Tax"}</th>
@@ -521,7 +575,10 @@ export default function FinancePayablesHub({
                 </thead>
                 <tbody className="divide-y dark:divide-white/5">
                   {filteredVendors.map((v) => (
-                    <tr key={v.id} className={!v.is_active ? "opacity-55" : ""}>
+                    <tr key={v.id} className={`${!v.is_active ? "opacity-55" : ""} ${vendorSel.isSelected(v.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
+                      <td className="px-3 py-2">
+                        <input type="checkbox" checked={vendorSel.isSelected(v.id)} onChange={() => vendorSel.toggleOne(v.id)} />
+                      </td>
                       <td className="px-3 py-2 font-mono font-bold text-indigo-700">{v.vendor_code}</td>
                       <td className="px-3 py-2">
                         <div className="font-bold">{isAr ? v.name_ar : v.name_en}</div>
@@ -628,6 +685,27 @@ export default function FinancePayablesHub({
             }}
             onRefresh={loadData}
             refreshing={loading}
+            bulkModuleKey="vendors"
+            bulkCampusId={effectiveCampusId}
+            onBulkComplete={loadData}
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={billSel.selectedCount}
+            totalMatchingCount={bills.length}
+            onSelectAllMatching={() => billSel.selectAllMatching(bills.map((b) => b.id))}
+            onClear={billSel.clearSelection}
+            onExportCsv={() => {
+              const rows = billSel.selectedItems.map((b) => [b.bill_no, b.vendor_name_en, b.bill_date, b.due_date, b.total_amount, b.paid_amount, b.status]);
+              const csvText = "\uFEFF" + [["Bill No", "Vendor", "Date", "Due", "Total", "Paid", "Status"], ...rows].map((r) => r.join(",")).join("\n");
+              const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = "ap_bills_selected.csv";
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
           />
 
           <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
@@ -637,6 +715,9 @@ export default function FinancePayablesHub({
               <table className="w-full text-start">
                 <thead className="bg-slate-50 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-2">
+                      <input type="checkbox" checked={billSel.allVisibleSelected} onChange={billSel.selectAllVisible} />
+                    </th>
                     <th className="px-3 py-2">{isAr ? "رقم الفاتورة" : "Bill No"}</th>
                     <th className="px-3 py-2">{isAr ? "المورد" : "Vendor"}</th>
                     <th className="px-3 py-2">{isAr ? "التاريخ / الاستحقاق" : "Date / Due"}</th>
@@ -650,7 +731,10 @@ export default function FinancePayablesHub({
                 </thead>
                 <tbody className="divide-y font-mono dark:divide-white/5">
                   {bills.map((b) => (
-                    <tr key={b.id}>
+                    <tr key={b.id} className={billSel.isSelected(b.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
+                      <td className="px-3 py-2">
+                        <input type="checkbox" checked={billSel.isSelected(b.id)} onChange={() => billSel.toggleOne(b.id)} />
+                      </td>
                       <td className="px-3 py-2 font-bold text-indigo-700">
                         <div>{b.bill_no}</div>
                         <div className="text-[10px] font-normal text-slate-500">{b.vendor_invoice_ref}</div>

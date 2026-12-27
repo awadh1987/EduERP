@@ -437,6 +437,82 @@ async def create_staff_leave(
     }
 
 
+class BulkLeaveDecisionRequest(BaseModel):
+    leave_ids: list[UUID] = Field(..., min_length=1, max_length=200)
+    decision: Literal["APPROVED", "REJECTED"]
+
+
+@hr_router.post("/leaves/bulk-decision")
+async def bulk_decide_staff_leaves(
+    payload: BulkLeaveDecisionRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("hr.leaves.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Atomically approves or rejects selected staff leave requests with strict campus ABAC."""
+    unique_ids = list(dict.fromkeys(payload.leave_ids))
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT sl.id::text AS id, sl.status, sp.campus_id::text AS campus_id,
+                       sp.employee_code
+                FROM staff_leaves sl
+                JOIN staff_profiles sp ON sp.id = sl.staff_id
+                WHERE sl.id = ANY(CAST(:lids AS uuid[]))
+                FOR UPDATE OF sl
+                """
+            ),
+            {"lids": [str(x) for x in unique_ids]},
+        )
+    ).mappings().all()
+
+    by_id = {r["id"]: r for r in rows}
+    for r in rows:
+        assert_campus_access(current_user, r["campus_id"])
+
+    updated_count = 0
+    failed_count = 0
+    results: list[dict[str, Any]] = []
+
+    for lid in unique_ids:
+        lid_str = str(lid)
+        row = by_id.get(lid_str)
+        if not row:
+            failed_count += 1
+            results.append({"leave_id": lid_str, "status": "NOT_FOUND", "ok": False, "error": "Leave request not found."})
+            continue
+        await db.execute(
+            text(
+                """
+                UPDATE staff_leaves
+                SET status = :status, approved_by = CAST(:uid AS uuid)
+                WHERE id = CAST(:lid AS uuid)
+                """
+            ),
+            {"status": payload.decision, "uid": current_user.user_id, "lid": lid_str},
+        )
+        updated_count += 1
+        results.append(
+            {
+                "leave_id": lid_str,
+                "employee_code": row["employee_code"],
+                "status": payload.decision,
+                "ok": True,
+                "error": None,
+            }
+        )
+
+    await db.commit()
+    return {
+        "decision": payload.decision,
+        "total_requested": len(unique_ids),
+        "updated_count": updated_count,
+        "failed_count": failed_count,
+        "approved_by": str(current_user.user_id),
+        "results": results,
+    }
+
+
 @hr_router.patch("/leaves/{leave_id}/decision")
 async def decide_staff_leave(
     leave_id: UUID,

@@ -1,7 +1,415 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { BulkImportExportWizard } from "@/components/shared/BulkImportExportWizard";
 
+// ------------------------------------------------------------------
+// Shared Binary Download Helper (XLSX / CSV / Branded PDF / ZIP)
+// ------------------------------------------------------------------
+export async function downloadBulkBinary(
+  url: string,
+  options: {
+    method?: "GET" | "POST";
+    body?: Record<string, unknown>;
+    locale?: string;
+    fallbackFilename: string;
+    openInTab?: boolean;
+  },
+): Promise<{ filename: string; docCount: string | null; verifyTokens: string | null }> {
+  const { method = "POST", body, locale = "ar", fallbackFilename, openInTab = false } = options;
+  const headers: Record<string, string> = {
+    "Accept-Language": locale,
+    "X-Requested-With": "school-erp-web",
+  };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(url, {
+    method,
+    credentials: "include",
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") msg = data.detail;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const objUrl = URL.createObjectURL(blob);
+  if (openInTab) {
+    window.open(objUrl, "_blank", "noopener,noreferrer");
+  } else {
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  }
+  return {
+    filename,
+    docCount: res.headers.get("X-Document-Count") || res.headers.get("X-Export-Row-Count"),
+    verifyTokens: res.headers.get("X-Verification-Tokens") || res.headers.get("X-Document-Verification-Token"),
+  };
+}
+
+// ------------------------------------------------------------------
+// Universal Bulk Selection Hook
+// ------------------------------------------------------------------
+export interface BulkSelectionState<T> {
+  selectedIds: string[];
+  selectedSet: Set<string>;
+  selectedCount: number;
+  selectedItems: T[];
+  isSelected: (id: string) => boolean;
+  toggleOne: (id: string) => void;
+  selectAllVisible: () => void;
+  selectAllMatching: (allIds: string[]) => void;
+  clearSelection: () => void;
+  allVisibleSelected: boolean;
+  someVisibleSelected: boolean;
+}
+
+export function useBulkSelection<T extends { id?: string }>(
+  items: T[],
+  getId?: (item: T) => string,
+): BulkSelectionState<T> {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  const resolveId = useCallback(
+    (item: T): string => (getId ? getId(item) : String(item.id ?? "")),
+    [getId],
+  );
+
+  const visibleIds = useMemo(
+    () => items.map(resolveId).filter((v) => v.length > 0),
+    [items, resolveId],
+  );
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const isSelected = useCallback((id: string) => selectedSet.has(id), [selectedSet]);
+
+  const toggleOne = useCallback((id: string) => {
+    if (!id) return;
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }, []);
+
+  const allVisibleSelected = useMemo(
+    () => visibleIds.length > 0 && visibleIds.every((id) => selectedSet.has(id)),
+    [visibleIds, selectedSet],
+  );
+
+  const someVisibleSelected = useMemo(
+    () => visibleIds.some((id) => selectedSet.has(id)) && !allVisibleSelected,
+    [visibleIds, selectedSet, allVisibleSelected],
+  );
+
+  const selectAllVisible = useCallback(() => {
+    setSelectedIds((prev) => {
+      const prevSet = new Set(prev);
+      const everyVisible = visibleIds.length > 0 && visibleIds.every((id) => prevSet.has(id));
+      if (everyVisible) {
+        const visSet = new Set(visibleIds);
+        return prev.filter((id) => !visSet.has(id));
+      }
+      const merged = new Set(prev);
+      for (const id of visibleIds) merged.add(id);
+      return Array.from(merged);
+    });
+  }, [visibleIds]);
+
+  const selectAllMatching = useCallback((allIds: string[]) => {
+    setSelectedIds(Array.from(new Set(allIds.filter(Boolean))));
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds([]);
+  }, []);
+
+  const selectedItems = useMemo(
+    () => items.filter((item) => selectedSet.has(resolveId(item))),
+    [items, selectedSet, resolveId],
+  );
+
+  return {
+    selectedIds,
+    selectedSet,
+    selectedCount: selectedIds.length,
+    selectedItems,
+    isSelected,
+    toggleOne,
+    selectAllVisible,
+    selectAllMatching,
+    clearSelection,
+    allVisibleSelected,
+    someVisibleSelected,
+  };
+}
+
+// ------------------------------------------------------------------
+// Bilingual Sticky/Floating Bulk Action Bar
+// ------------------------------------------------------------------
+export interface BulkWorkflowAction {
+  id: string;
+  labelAr: string;
+  labelEn: string;
+  icon?: string;
+  tone?: "primary" | "emerald" | "amber" | "rose" | "indigo" | "slate";
+  disabled?: boolean;
+  onClick: () => void;
+}
+
+export interface BulkPdfPackOption {
+  id: string;
+  labelAr: string;
+  labelEn: string;
+  onClick: () => void;
+}
+
+export interface BulkActionBarProps {
+  isAr: boolean;
+  selectedCount: number;
+  totalMatchingCount?: number;
+  onSelectAllMatching?: () => void;
+  onClear: () => void;
+  busy?: boolean;
+  onExportXlsx?: () => void;
+  onExportCsv?: () => void;
+  onPrintPdfPack?: () => void;
+  pdfPackLabelAr?: string;
+  pdfPackLabelEn?: string;
+  pdfPackOptions?: BulkPdfPackOption[];
+  workflowActions?: BulkWorkflowAction[];
+  onBulkDelete?: () => Promise<void> | void;
+  deleteLabelAr?: string;
+  deleteLabelEn?: string;
+  deleteActionType?: "delete" | "archive" | "deactivate";
+  deleteDetailMessageAr?: string;
+  deleteDetailMessageEn?: string;
+}
+
+const TONE_CLASSES: Record<NonNullable<BulkWorkflowAction["tone"]>, string> = {
+  primary: "bg-blue-600 text-white hover:bg-blue-500 border-blue-500",
+  emerald: "bg-emerald-600 text-white hover:bg-emerald-500 border-emerald-500",
+  amber: "bg-amber-500 text-slate-950 hover:bg-amber-400 border-amber-400",
+  rose: "bg-rose-600 text-white hover:bg-rose-500 border-rose-500",
+  indigo: "bg-indigo-600 text-white hover:bg-indigo-500 border-indigo-500",
+  slate: "bg-slate-700 text-white hover:bg-slate-600 border-slate-600",
+};
+
+export function BulkActionBar({
+  isAr,
+  selectedCount,
+  totalMatchingCount,
+  onSelectAllMatching,
+  onClear,
+  busy = false,
+  onExportXlsx,
+  onExportCsv,
+  onPrintPdfPack,
+  pdfPackLabelAr = "طباعة حزمة PDF",
+  pdfPackLabelEn = "Print Branded PDF Pack",
+  pdfPackOptions,
+  workflowActions,
+  onBulkDelete,
+  deleteLabelAr = "حذف / أرشفة المحدد",
+  deleteLabelEn = "Bulk Delete / Archive",
+  deleteActionType = "delete",
+  deleteDetailMessageAr,
+  deleteDetailMessageEn,
+}: BulkActionBarProps) {
+  const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteErr, setDeleteErr] = useState<string | null>(null);
+
+  if (selectedCount <= 0) return null;
+
+  async function handleConfirmBulkDelete() {
+    if (!onBulkDelete) return;
+    setDeleteBusy(true);
+    setDeleteErr(null);
+    try {
+      await onBulkDelete();
+      setConfirmOpen(false);
+    } catch (err: unknown) {
+      setDeleteErr(err instanceof Error ? err.message : "Bulk operation failed.");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <div
+        dir={isAr ? "rtl" : "ltr"}
+        className="sticky bottom-3 z-30 my-2 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-700 bg-slate-900/95 px-4 py-3 text-white shadow-2xl backdrop-blur-md"
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-500/20 px-3 py-1 text-xs font-extrabold text-blue-200 ring-1 ring-blue-400/40">
+            <span>✓</span>
+            <span>
+              {isAr ? `تم تحديد ${selectedCount} سجل` : `${selectedCount} selected`}
+            </span>
+          </span>
+          {typeof totalMatchingCount === "number" &&
+            totalMatchingCount > selectedCount &&
+            onSelectAllMatching && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onSelectAllMatching}
+                className="rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-blue-200 transition hover:bg-slate-700 disabled:opacity-50"
+              >
+                {isAr
+                  ? `تحديد الكل المطابق (${totalMatchingCount})`
+                  : `Select all matching (${totalMatchingCount})`}
+              </button>
+            )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClear}
+            className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
+          >
+            {isAr ? "إلغاء التحديد" : "Clear"}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onExportXlsx && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onExportXlsx}
+              className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-600/90 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <span>📊</span>
+              <span>{isAr ? "تصدير XLSX" : "Export XLSX"}</span>
+            </button>
+          )}
+          {onExportCsv && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onExportCsv}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+            >
+              <span>📄</span>
+              <span>{isAr ? "تصدير CSV" : "Export CSV"}</span>
+            </button>
+          )}
+          {pdfPackOptions && pdfPackOptions.length > 0 ? (
+            <div className="relative">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setPdfMenuOpen((o) => !o)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/50 bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+              >
+                <span>🖨️</span>
+                <span>{isAr ? pdfPackLabelAr : pdfPackLabelEn}</span>
+                <span className="text-[10px]">▾</span>
+              </button>
+              {pdfMenuOpen && (
+                <div className="absolute bottom-full end-0 mb-2 w-64 rounded-xl border border-slate-200 bg-white p-1.5 text-slate-900 shadow-2xl">
+                  {pdfPackOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setPdfMenuOpen(false);
+                        opt.onClick();
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-start text-xs font-semibold text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700"
+                    >
+                      <span>{isAr ? opt.labelAr : opt.labelEn}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            onPrintPdfPack && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onPrintPdfPack}
+                className="inline-flex items-center gap-1 rounded-xl border border-indigo-400/50 bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+              >
+                <span>🖨️</span>
+                <span>{isAr ? pdfPackLabelAr : pdfPackLabelEn}</span>
+              </button>
+            )
+          )}
+
+          {workflowActions?.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              disabled={busy || act.disabled}
+              onClick={act.onClick}
+              className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-bold transition disabled:opacity-50 ${
+                TONE_CLASSES[act.tone || "primary"]
+              }`}
+            >
+              {act.icon && <span>{act.icon}</span>}
+              <span>{isAr ? act.labelAr : act.labelEn}</span>
+            </button>
+          ))}
+
+          {onBulkDelete && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setDeleteErr(null);
+                setConfirmOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-500/50 bg-rose-600/90 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-rose-500 disabled:opacity-50"
+            >
+              <span>🗑️</span>
+              <span>{isAr ? deleteLabelAr : deleteLabelEn}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {onBulkDelete && (
+        <ConfirmDeleteModal
+          open={confirmOpen}
+          isAr={isAr}
+          itemLabel={
+            isAr ? `${selectedCount} سجل محدد` : `${selectedCount} selected records`
+          }
+          actionType={deleteActionType}
+          detailMessage={isAr ? deleteDetailMessageAr : deleteDetailMessageEn}
+          busy={deleteBusy}
+          error={deleteErr}
+          onCancel={() => setConfirmOpen(false)}
+          onConfirm={() => void handleConfirmBulkDelete()}
+        />
+      )}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------
+// CrudToolbar (with inline Import XLSX/CSV & Export / Print PDF)
+// ------------------------------------------------------------------
 export interface CrudFilterOption {
   value: string;
   labelAr: string;
@@ -26,6 +434,16 @@ export interface CrudToolbarProps {
   onRefresh?: () => void;
   refreshing?: boolean;
   extraActions?: React.ReactNode;
+  /** Phase B: Module key for inline BulkImportExportWizard (13 supported modules) */
+  bulkModuleKey?: string;
+  bulkCampusId?: string;
+  bulkYearId?: string;
+  onBulkImportClick?: () => void;
+  onBulkExportClick?: () => void;
+  onQuickPdfPack?: () => void;
+  quickPdfLabelAr?: string;
+  quickPdfLabelEn?: string;
+  onBulkComplete?: () => void;
 }
 
 export function CrudToolbar({
@@ -46,80 +464,153 @@ export function CrudToolbar({
   onRefresh,
   refreshing = false,
   extraActions,
+  bulkModuleKey,
+  bulkCampusId,
+  bulkYearId,
+  onBulkImportClick,
+  onBulkExportClick,
+  onQuickPdfPack,
+  quickPdfLabelAr = "حزمة PDF رسمية",
+  quickPdfLabelEn = "Branded PDF Pack",
+  onBulkComplete,
 }: CrudToolbarProps) {
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardMode, setWizardMode] = useState<"import" | "export">("import");
+
+  const showImportBtn = Boolean(onBulkImportClick || bulkModuleKey);
+  const showExportBtn = Boolean(onBulkExportClick || bulkModuleKey);
+
   return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 sm:p-4">
-      {(title || onAdd || onRefresh || extraActions) && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div>
-            {title && (
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-slate-900">{title}</h3>
-                {typeof totalCount === "number" && (
-                  <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-                    {totalCount}
-                  </span>
-                )}
+    <>
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 sm:p-4">
+        {(title || onAdd || onRefresh || extraActions || showImportBtn || showExportBtn || onQuickPdfPack) && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              {title && (
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-bold text-slate-900">{title}</h3>
+                  {typeof totalCount === "number" && (
+                    <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                      {totalCount}
+                    </span>
+                  )}
+                </div>
+              )}
+              {subtitle && <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {showImportBtn && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onBulkImportClick) {
+                      onBulkImportClick();
+                    } else {
+                      setWizardMode("import");
+                      setWizardOpen(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
+                >
+                  <span>📥</span>
+                  <span>{isAr ? "استيراد (XLSX/CSV)" : "Import (XLSX/CSV)"}</span>
+                </button>
+              )}
+              {showExportBtn && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onBulkExportClick) {
+                      onBulkExportClick();
+                    } else {
+                      setWizardMode("export");
+                      setWizardOpen(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100"
+                >
+                  <span>🖨️</span>
+                  <span>{isAr ? "تصدير / طباعة PDF" : "Export / Print PDF"}</span>
+                </button>
+              )}
+              {onQuickPdfPack && (
+                <button
+                  type="button"
+                  onClick={onQuickPdfPack}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-800 transition hover:bg-violet-100"
+                >
+                  <span>📑</span>
+                  <span>{isAr ? quickPdfLabelAr : quickPdfLabelEn}</span>
+                </button>
+              )}
+              {extraActions}
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <span className={refreshing ? "inline-block animate-spin" : ""}>↻</span>
+                  <span>{isAr ? "تحديث" : "Refresh"}</span>
+                </button>
+              )}
+              {onAdd && (
+                <button
+                  type="button"
+                  onClick={onAdd}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"
+                >
+                  <span className="text-sm leading-none">+</span>
+                  <span>{isAr ? addLabelAr : addLabelEn}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {(onSearchChange || (filterOptions && onFilterChange)) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {onSearchChange && (
+              <div className="relative min-w-[200px] flex-1">
+                <input
+                  type="search"
+                  value={search ?? ""}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  placeholder={isAr ? searchPlaceholderAr : searchPlaceholderEn}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
               </div>
             )}
-            {subtitle && <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {extraActions}
-            {onRefresh && (
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={refreshing}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+            {filterOptions && onFilterChange && (
+              <select
+                value={filterValue ?? ""}
+                onChange={(e) => onFilterChange(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 outline-none focus:border-blue-500"
               >
-                <span className={refreshing ? "inline-block animate-spin" : ""}>↻</span>
-                <span>{isAr ? "تحديث" : "Refresh"}</span>
-              </button>
-            )}
-            {onAdd && (
-              <button
-                type="button"
-                onClick={onAdd}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"
-              >
-                <span className="text-sm leading-none">+</span>
-                <span>{isAr ? addLabelAr : addLabelEn}</span>
-              </button>
+                {filterOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {isAr ? opt.labelAr : opt.labelEn}
+                  </option>
+                ))}
+              </select>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {(onSearchChange || (filterOptions && onFilterChange)) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {onSearchChange && (
-            <div className="relative min-w-[200px] flex-1">
-              <input
-                type="search"
-                value={search ?? ""}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder={isAr ? searchPlaceholderAr : searchPlaceholderEn}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
-          )}
-          {filterOptions && onFilterChange && (
-            <select
-              value={filterValue ?? ""}
-              onChange={(e) => onFilterChange(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 outline-none focus:border-blue-500"
-            >
-              {filterOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {isAr ? opt.labelAr : opt.labelEn}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+      {bulkModuleKey && wizardOpen && (
+        <BulkImportExportWizard
+          isOpen={wizardOpen}
+          onClose={() => setWizardOpen(false)}
+          activeCampusId={bulkCampusId}
+          activeYearId={bulkYearId}
+          initialModule={bulkModuleKey}
+          initialMode={wizardMode}
+          onCommitted={onBulkComplete}
+        />
       )}
-    </div>
+    </>
   );
 }
 

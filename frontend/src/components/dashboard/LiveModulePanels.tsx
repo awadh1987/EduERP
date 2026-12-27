@@ -4,10 +4,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 
 export {
@@ -91,17 +94,35 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
     status: "ACTIVE",
   });
 
+  // Phase B: Bulk Selection, Assign Section, Promote & Branded PDF Packs
+  const [programs, setPrograms] = useState<Array<Record<string, unknown>>>([]);
+  const [sections, setSections] = useState<Array<Record<string, unknown>>>([]);
+  const [years, setYears] = useState<Array<Record<string, unknown>>>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [assignForm, setAssignForm] = useState({ program_grade_id: "", section_id: "", academic_year_id: "" });
+  const [promoteModalOpen, setPromoteModalOpen] = useState(false);
+  const [promoteForm, setPromoteForm] = useState({ target_academic_year_id: "", target_program_grade_id: "", target_section_id: "" });
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const qs = new URLSearchParams();
       if (campusId) qs.set("campus_id", campusId);
-      const res = await clientApiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
-        `/api/v1/sis/students${qs.toString() ? `?${qs.toString()}` : ""}`,
-        { locale },
-      );
+      const [res, progList, secList, yrList] = await Promise.all([
+        clientApiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+          `/api/v1/sis/students${qs.toString() ? `?${qs.toString()}` : ""}`,
+          { locale },
+        ),
+        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/programs", { locale }).catch(() => []),
+        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/sections", { locale }).catch(() => []),
+        clientApiFetch<Array<Record<string, unknown>>>("/api/v1/academics/years", { locale }).catch(() => []),
+      ]);
       setRows(Array.isArray(res) ? res : res.items || []);
+      setPrograms(Array.isArray(progList) ? progList : []);
+      setSections(Array.isArray(secList) ? secList : []);
+      setYears(Array.isArray(yrList) ? yrList : []);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load students.");
     } finally {
@@ -126,6 +147,122 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
       );
     });
   }, [rows, search, statusFilter]);
+
+  const sel = useBulkSelection(filtered, (s) => String(s.id || ""));
+
+  async function handleStudentBatchPrint(
+    endpoint: string,
+    payload: Record<string, unknown>,
+    fallbackFilename: string,
+  ) {
+    setBulkBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const { filename, docCount } = await downloadBulkBinary(endpoint, {
+        locale,
+        body: {
+          ...payload,
+          campus_id: campusId || undefined,
+          locale,
+        },
+        fallbackFilename,
+      });
+      setNotice(
+        isAr
+          ? `تم توليد الحزمة الرسمية بنجاح (${docCount || sel.selectedCount} وثيقة): ${filename}`
+          : `Branded batch pack generated (${docCount || sel.selectedCount} docs): ${filename}`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Batch print failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleExportStudents(format: "XLSX" | "CSV") {
+    setBulkBusy(true);
+    setError(null);
+    try {
+      const { filename } = await downloadBulkBinary("/api/v1/documents/bulk/export/students_and_guardians", {
+        locale,
+        body: { format, campus_id: campusId || undefined },
+        fallbackFilename: `students.${format.toLowerCase()}`,
+      });
+      setNotice(isAr ? `تم التصدير: ${filename}` : `Exported: ${filename}`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function submitBulkAssignSection() {
+    setBulkBusy(true);
+    setModalErr(null);
+    try {
+      const res = await clientApiFetch<{ updated_count: number }>("/api/v1/sis/students/bulk-assign-section", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          student_ids: sel.selectedIds,
+          program_grade_id: assignForm.program_grade_id,
+          section_id: assignForm.section_id,
+          academic_year_id: assignForm.academic_year_id || undefined,
+        }),
+      });
+      setAssignModalOpen(false);
+      sel.clearSelection();
+      setNotice(
+        isAr
+          ? `تم توزيع/نقل ${res.updated_count} طالب إلى الشعبة المحددة بنجاح.`
+          : `Assigned ${res.updated_count} student(s) to target section.`,
+      );
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Bulk section assignment failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function submitBulkPromote() {
+    setBulkBusy(true);
+    setModalErr(null);
+    try {
+      const res = await clientApiFetch<{ promoted_count: number }>("/api/v1/sis/students/bulk-promote", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          student_ids: sel.selectedIds,
+          target_academic_year_id: promoteForm.target_academic_year_id,
+          target_program_grade_id: promoteForm.target_program_grade_id,
+          target_section_id: promoteForm.target_section_id || undefined,
+        }),
+      });
+      setPromoteModalOpen(false);
+      sel.clearSelection();
+      setNotice(
+        isAr
+          ? `تمت ترقية ${res.promoted_count} طالب إلى العام والصف الجديد بنجاح.`
+          : `Promoted ${res.promoted_count} student(s) successfully.`,
+      );
+      await load();
+    } catch (err: unknown) {
+      setModalErr(err instanceof Error ? err.message : "Bulk promotion failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleBulkWithdrawStudents() {
+    for (const id of sel.selectedIds) {
+      await clientApiFetch(`/api/v1/sis/students/${id}`, { method: "DELETE", locale }).catch(() => {});
+    }
+    sel.clearSelection();
+    setNotice(isAr ? "تمت أرشفة / سحب الطلاب المحددين." : "Selected students withdrawn / archived.");
+    await load();
+  }
 
   function openAdd() {
     setEditing(null);
@@ -231,6 +368,125 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
         onAdd={openAdd}
         onRefresh={load}
         refreshing={loading}
+        bulkModuleKey="students_and_guardians"
+        bulkCampusId={campusId}
+        onBulkComplete={load}
+        onQuickPdfPack={() =>
+          void handleStudentBatchPrint(
+            "/api/v1/documents/batch/print-students",
+            { doc_kind: "SECTION_ROSTER", output_format: "merged_pdf" },
+            "section_roster.pdf",
+          )
+        }
+        quickPdfLabelAr="كشف الشعبة PDF"
+        quickPdfLabelEn="Section Roster PDF"
+      />
+
+      <BulkActionBar
+        isAr={isAr}
+        selectedCount={sel.selectedCount}
+        totalMatchingCount={filtered.length}
+        onSelectAllMatching={() => sel.selectAllMatching(filtered.map((s) => String(s.id || "")))}
+        onClear={sel.clearSelection}
+        busy={bulkBusy}
+        onExportXlsx={() => void handleExportStudents("XLSX")}
+        onExportCsv={() => void handleExportStudents("CSV")}
+        pdfPackOptions={[
+          {
+            id: "id-cards-pdf",
+            labelAr: "بطاقات الهوية (PDF مدمج)",
+            labelEn: "Student ID Cards (Merged PDF)",
+            onClick: () =>
+              void handleStudentBatchPrint(
+                "/api/v1/documents/batch/print-students",
+                { doc_kind: "ID_CARDS", output_format: "merged_pdf", student_ids: sel.selectedIds },
+                "student_id_cards.pdf",
+              ),
+          },
+          {
+            id: "id-cards-zip",
+            labelAr: "بطاقات الهوية (حزمة ZIP)",
+            labelEn: "Student ID Cards (ZIP Pack)",
+            onClick: () =>
+              void handleStudentBatchPrint(
+                "/api/v1/documents/batch/print-students",
+                { doc_kind: "ID_CARDS", output_format: "zip", student_ids: sel.selectedIds },
+                "student_id_cards.zip",
+              ),
+          },
+          {
+            id: "enr-certs-pdf",
+            labelAr: "شهادات القيد والانتظام (PDF)",
+            labelEn: "Enrollment Certificates (PDF)",
+            onClick: () =>
+              void handleStudentBatchPrint(
+                "/api/v1/documents/batch/print-students",
+                { doc_kind: "ENROLLMENT_CERTIFICATES", output_format: "merged_pdf", student_ids: sel.selectedIds },
+                "enrollment_certificates.pdf",
+              ),
+          },
+          {
+            id: "section-roster-pdf",
+            labelAr: "كشف الشعبة الرسمي (PDF)",
+            labelEn: "Section Roster (PDF)",
+            onClick: () =>
+              void handleStudentBatchPrint(
+                "/api/v1/documents/batch/print-students",
+                { doc_kind: "SECTION_ROSTER", output_format: "merged_pdf", student_ids: sel.selectedIds },
+                "section_roster.pdf",
+              ),
+          },
+          {
+            id: "report-cards-pdf",
+            labelAr: "كشوف الدرجات (PDF مدمج)",
+            labelEn: "Report Cards Pack (Merged PDF)",
+            onClick: () =>
+              void handleStudentBatchPrint(
+                "/api/v1/documents/batch/print-report-cards",
+                { output_format: "merged_pdf", student_ids: sel.selectedIds },
+                "report_cards_pack.pdf",
+              ),
+          },
+          {
+            id: "tuition-stmts-pdf",
+            labelAr: "كشوف الرسوم الدراسية (PDF)",
+            labelEn: "Tuition Statements Pack (PDF)",
+            onClick: () =>
+              void handleStudentBatchPrint(
+                "/api/v1/documents/batch/print-tuition-statements",
+                { doc_kind: "TUITION_STATEMENTS", output_format: "merged_pdf", student_ids: sel.selectedIds },
+                "tuition_statements.pdf",
+              ),
+          },
+        ]}
+        workflowActions={[
+          {
+            id: "assign-section",
+            labelAr: "توزيع / نقل شعبة",
+            labelEn: "Assign Section",
+            icon: "⇄",
+            tone: "primary",
+            onClick: () => {
+              setModalErr(null);
+              setAssignModalOpen(true);
+            },
+          },
+          {
+            id: "promote",
+            labelAr: "ترقية جماعية",
+            labelEn: "Bulk Promote",
+            icon: "⬆",
+            tone: "emerald",
+            onClick: () => {
+              setModalErr(null);
+              setPromoteModalOpen(true);
+            },
+          },
+        ]}
+        onBulkDelete={handleBulkWithdrawStudents}
+        deleteActionType="archive"
+        deleteLabelAr="سحب / أرشفة المحدد"
+        deleteLabelEn="Withdraw Selected"
       />
 
       {loading ? (
@@ -249,6 +505,14 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
           <table className="w-full text-start text-xs">
             <thead className="border-b bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-slate-800">
               <tr>
+                <th className="w-10 px-3 py-3">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all students"
+                    checked={sel.allVisibleSelected}
+                    onChange={sel.selectAllVisible}
+                  />
+                </th>
                 <th className="px-4 py-3">{isAr ? "الرقم الأكاديمي" : "Admission No"}</th>
                 <th className="px-4 py-3">{isAr ? "الاسم" : "Student Name"}</th>
                 <th className="px-4 py-3">{isAr ? "الجنس" : "Gender"}</th>
@@ -258,7 +522,14 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
             </thead>
             <tbody className="divide-y dark:divide-white/5">
               {filtered.map((s) => (
-                <tr key={String(s.id)}>
+                <tr key={String(s.id)} className={sel.isSelected(String(s.id)) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
+                  <td className="px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={sel.isSelected(String(s.id))}
+                      onChange={() => sel.toggleOne(String(s.id))}
+                    />
+                  </td>
                   <td className="px-4 py-2.5 font-mono font-bold">{String(s.admission_no || "")}</td>
                   <td className="px-4 py-2.5">
                     <div className="font-semibold">{String(isAr ? s.full_name_ar : s.full_name_en)}</div>
@@ -318,6 +589,70 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
         onCancel={() => setWithdrawing(null)}
         onConfirm={confirmWithdraw}
       />
+
+      <CrudModal
+        open={assignModalOpen}
+        isAr={isAr}
+        title={isAr ? `توزيع / نقل ${sel.selectedCount} طالب إلى شعبة` : `Assign ${sel.selectedCount} Student(s) to Section`}
+        onClose={() => setAssignModalOpen(false)}
+        onSubmit={submitBulkAssignSection}
+        submitLabelAr="تأكيد التوزيع"
+        submitLabelEn="Assign Section"
+        busy={bulkBusy}
+        error={modalErr}
+      >
+        <div className="space-y-3 text-xs">
+          <select required value={assignForm.program_grade_id} onChange={(e) => setAssignForm({ ...assignForm, program_grade_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="">{isAr ? "اختر الصف المستهدف..." : "Select Target Grade..."}</option>
+            {programs.map((p) => (
+              <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>
+            ))}
+          </select>
+          <select required value={assignForm.section_id} onChange={(e) => setAssignForm({ ...assignForm, section_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="">{isAr ? "اختر الشعبة المستهدفة..." : "Select Target Section..."}</option>
+            {sections
+              .filter((sec) => !assignForm.program_grade_id || String(sec.program_grade_id) === assignForm.program_grade_id)
+              .map((sec) => (
+                <option key={String(sec.id)} value={String(sec.id)}>{String(isAr ? sec.name_ar : sec.name_en)}</option>
+              ))}
+          </select>
+        </div>
+      </CrudModal>
+
+      <CrudModal
+        open={promoteModalOpen}
+        isAr={isAr}
+        title={isAr ? `ترقية جماعية (${sel.selectedCount} طالب)` : `Bulk Promote (${sel.selectedCount} Students)`}
+        onClose={() => setPromoteModalOpen(false)}
+        onSubmit={submitBulkPromote}
+        submitLabelAr="تنفيذ الترقية"
+        submitLabelEn="Promote Students"
+        busy={bulkBusy}
+        error={modalErr}
+      >
+        <div className="space-y-3 text-xs">
+          <select required value={promoteForm.target_academic_year_id} onChange={(e) => setPromoteForm({ ...promoteForm, target_academic_year_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="">{isAr ? "اختر العام الدراسي الجديد..." : "Select Target Academic Year..."}</option>
+            {years.map((y) => (
+              <option key={String(y.id)} value={String(y.id)}>{String(y.code)} — {String(isAr ? y.name_ar : y.name_en)}</option>
+            ))}
+          </select>
+          <select required value={promoteForm.target_program_grade_id} onChange={(e) => setPromoteForm({ ...promoteForm, target_program_grade_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="">{isAr ? "اختر الصف المستهدف..." : "Select Target Grade..."}</option>
+            {programs.map((p) => (
+              <option key={String(p.id)} value={String(p.id)}>{String(isAr ? p.name_ar : p.name_en)}</option>
+            ))}
+          </select>
+          <select value={promoteForm.target_section_id} onChange={(e) => setPromoteForm({ ...promoteForm, target_section_id: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <option value="">{isAr ? "الشعبة المستهدفة (اختياري)..." : "Target Section (Optional)..."}</option>
+            {sections
+              .filter((sec) => (!promoteForm.target_program_grade_id || String(sec.program_grade_id) === promoteForm.target_program_grade_id) && (!promoteForm.target_academic_year_id || String(sec.academic_year_id) === promoteForm.target_academic_year_id))
+              .map((sec) => (
+                <option key={String(sec.id)} value={String(sec.id)}>{String(isAr ? sec.name_ar : sec.name_en)}</option>
+              ))}
+          </select>
+        </div>
+      </CrudModal>
     </div>
   );
 }
@@ -590,6 +925,10 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
         addLabelEn="Add New"
         onAdd={openAdd}
         onRefresh={load}
+        bulkModuleKey="academics_structure"
+        bulkCampusId={campusId}
+        bulkYearId={yearId}
+        onBulkComplete={load}
       />
 
       {activeRows.length === 0 ? (
@@ -617,7 +956,37 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
                     {subTab === "campuses" && String(r.phone || r.address_en || "ACTIVE")}
                     {subTab === "years" && `${String(r.start_date || "")} → ${String(r.end_date || "")} ${r.is_current ? "(CURRENT)" : ""}`}
                   </td>
-                  <td className="px-4 py-2.5 flex gap-2">
+                  <td className="px-4 py-2.5 flex flex-wrap gap-2">
+                    {subTab === "sections" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadBulkBinary("/api/v1/documents/batch/print-students", {
+                              locale,
+                              body: { doc_kind: "SECTION_ROSTER", section_id: String(r.id), output_format: "merged_pdf", locale },
+                              fallbackFilename: `roster_${String(r.name_en || "section")}.pdf`,
+                            }).catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
+                          }
+                          className="rounded border border-indigo-200 px-2 py-1 font-semibold text-indigo-700 hover:bg-indigo-50"
+                        >
+                          {isAr ? "كشف الشعبة PDF" : "Roster PDF"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadBulkBinary("/api/v1/documents/batch/print-report-cards", {
+                              locale,
+                              body: { section_id: String(r.id), output_format: "merged_pdf", locale },
+                              fallbackFilename: `report_cards_${String(r.name_en || "section")}.pdf`,
+                            }).catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
+                          }
+                          className="rounded border border-emerald-200 px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-50"
+                        >
+                          {isAr ? "كشوف الدرجات PDF" : "Report Cards"}
+                        </button>
+                      </>
+                    )}
                     <button type="button" onClick={() => openEdit(r)} className="rounded border px-2.5 py-1 font-semibold hover:bg-slate-50">
                       {isAr ? "تعديل" : "Edit"}
                     </button>
@@ -837,9 +1206,37 @@ export function LiveAttendancePanel() {
           setAttModal(true);
         }}
         onRefresh={load}
+        bulkModuleKey="attendance"
+        onBulkComplete={load}
+        onQuickPdfPack={() =>
+          void downloadBulkBinary("/api/v1/documents/batch/print-attendance-sheet", {
+            locale,
+            body: { section_id: attForm.section_id || undefined, attendance_date: dateVal, output_format: "pdf", locale },
+            fallbackFilename: `attendance_${dateVal}.pdf`,
+          })
+            .then(({ filename }) => setNotice(isAr ? `تم تحميل كشف الحضور: ${filename}` : `Downloaded: ${filename}`))
+            .catch((err) => setError(err instanceof Error ? err.message : "Attendance sheet failed"))
+        }
+        quickPdfLabelAr="كشف الحضور PDF"
+        quickPdfLabelEn="Attendance Sheet PDF"
         extraActions={
           <div className="flex items-center gap-2">
             <input type="date" value={dateVal} onChange={(e) => setDateVal(e.target.value)} className="rounded-xl border bg-white px-3 py-1.5 text-xs" />
+            <button
+              type="button"
+              onClick={() =>
+                void downloadBulkBinary("/api/v1/documents/batch/print-attendance-sheet", {
+                  locale,
+                  body: { section_id: attForm.section_id || undefined, attendance_date: dateVal, output_format: "xlsx", locale },
+                  fallbackFilename: `attendance_${dateVal}.xlsx`,
+                })
+                  .then(({ filename }) => setNotice(isAr ? `تم التصدير: ${filename}` : `Exported: ${filename}`))
+                  .catch((err) => setError(err instanceof Error ? err.message : "Attendance export failed"))
+              }
+              className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700"
+            >
+              {isAr ? "كشف الحضور XLSX" : "Sheet XLSX"}
+            </button>
             <button type="button" onClick={() => { setModalErr(null); setBehModal(true); }} className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
               {isAr ? "+ ملاحظة سلوكية" : "+ Behavior Log"}
             </button>
@@ -1175,7 +1572,30 @@ export function LiveGradebookPanel() {
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
-      <CrudToolbar isAr={isAr} title={isAr ? "سجل الاختبارات والدرجات" : "Gradebook & Exams"} totalCount={filtered.length} search={search} onSearchChange={setSearch} addLabelAr="إنشاء اختبار" addLabelEn="Create Exam" onAdd={() => { setEditing(null); setModalErr(null); setModalOpen(true); }} onRefresh={load} />
+      <CrudToolbar
+        isAr={isAr}
+        title={isAr ? "سجل الاختبارات والدرجات" : "Gradebook & Exams"}
+        totalCount={filtered.length}
+        search={search}
+        onSearchChange={setSearch}
+        addLabelAr="إنشاء اختبار"
+        addLabelEn="Create Exam"
+        onAdd={() => { setEditing(null); setModalErr(null); setModalOpen(true); }}
+        onRefresh={load}
+        bulkModuleKey="gradebook_marks"
+        onBulkComplete={load}
+        onQuickPdfPack={() =>
+          void downloadBulkBinary("/api/v1/documents/batch/print-report-cards", {
+            locale,
+            body: { output_format: "merged_pdf", locale },
+            fallbackFilename: "report_cards_pack.pdf",
+          })
+            .then(({ filename }) => setNotice(isAr ? `تم تحميل حزمة الشهادات: ${filename}` : `Downloaded: ${filename}`))
+            .catch((err) => setError(err instanceof Error ? err.message : "Report cards batch failed"))
+        }
+        quickPdfLabelAr="حزمة الشهادات PDF"
+        quickPdfLabelEn="Report Cards Pack PDF"
+      />
       {filtered.length === 0 ? (
         <CrudEmptyState isAr={isAr} titleAr="لا توجد اختبارات مسجلة بعد" titleEn="No gradebook exams created yet" ctaLabelAr="إنشاء أول اختبار" ctaLabelEn="Create First Exam" onAdd={() => { setEditing(null); setModalOpen(true); }} />
       ) : (
@@ -2111,6 +2531,71 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
     }
   }
 
+  const staffSel = useBulkSelection(filteredStaff, (s) => String(s.id || ""));
+  const leavesSel = useBulkSelection(leaves, (l) => String(l.id || ""));
+  const [hrBulkBusy, setHrBulkBusy] = useState(false);
+
+  async function handleHrBatchPrint(
+    docKind: "PAYSLIPS" | "STAFF_ID_CARDS",
+    format: "merged_pdf" | "zip",
+    opts?: { runId?: string; staffIds?: string[] },
+  ) {
+    setHrBulkBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const { filename, docCount } = await downloadBulkBinary("/api/v1/documents/batch/print-payslips", {
+        locale,
+        body: {
+          doc_kind: docKind,
+          payroll_run_id: opts?.runId || undefined,
+          staff_ids: opts?.staffIds && opts.staffIds.length > 0 ? opts.staffIds : undefined,
+          campus_id: campusId || undefined,
+          output_format: format,
+          locale,
+        },
+        fallbackFilename: `${docKind.toLowerCase()}.${format === "zip" ? "zip" : "pdf"}`,
+      });
+      setNotice(
+        isAr
+          ? `تم توليد الحزمة (${docCount || 1} وثيقة): ${filename}`
+          : `Generated HR pack (${docCount || 1} docs): ${filename}`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "HR batch print failed.");
+    } finally {
+      setHrBulkBusy(false);
+    }
+  }
+
+  async function handleBulkLeavesDecision(decision: "APPROVED" | "REJECTED") {
+    if (leavesSel.selectedCount === 0) return;
+    setHrBulkBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await clientApiFetch<{ updated_count: number; failed_count: number }>(
+        "/api/v1/hr/leaves/bulk-decision",
+        {
+          method: "POST",
+          locale,
+          body: JSON.stringify({ leave_ids: leavesSel.selectedIds, decision }),
+        },
+      );
+      setNotice(
+        isAr
+          ? `تم تحديث ${res.updated_count} طلب إجازة (${decision}).`
+          : `Updated ${res.updated_count} leave request(s) (${decision}).`,
+      );
+      leavesSel.clearSelection();
+      await load();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Bulk leave decision failed.");
+    } finally {
+      setHrBulkBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <Banner notice={notice} error={error} />
@@ -2152,12 +2637,77 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             onAdd={openAddStaff}
             onRefresh={load}
             refreshing={loading}
+            bulkModuleKey="hr_staff"
+            bulkCampusId={campusId}
+            onBulkComplete={load}
+            onQuickPdfPack={() => void handleHrBatchPrint("STAFF_ID_CARDS", "merged_pdf")}
+            quickPdfLabelAr="بطاقات الموظفين PDF"
+            quickPdfLabelEn="Staff ID Cards PDF"
             extraActions={
               <label className="flex items-center gap-1.5 rounded-xl border bg-white px-3 py-2 text-xs font-medium text-slate-700">
                 <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
                 <span>{isAr ? "إظهار المعطّلين" : "Show Inactive"}</span>
               </label>
             }
+          />
+
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={staffSel.selectedCount}
+            totalMatchingCount={filteredStaff.length}
+            onSelectAllMatching={() => staffSel.selectAllMatching(filteredStaff.map((s) => String(s.id || "")))}
+            onClear={staffSel.clearSelection}
+            busy={hrBulkBusy}
+            onExportXlsx={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/hr_staff", {
+                locale,
+                body: { format: "XLSX", campus_id: campusId || undefined },
+                fallbackFilename: "hr_staff.xlsx",
+              }).catch((err) => setError(err instanceof Error ? err.message : "Export failed"))
+            }
+            onExportCsv={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/hr_staff", {
+                locale,
+                body: { format: "CSV", campus_id: campusId || undefined },
+                fallbackFilename: "hr_staff.csv",
+              }).catch((err) => setError(err instanceof Error ? err.message : "Export failed"))
+            }
+            pdfPackOptions={[
+              {
+                id: "staff-ids-pdf",
+                labelAr: "بطاقات الموظفين (PDF مدمج)",
+                labelEn: "Staff ID Cards (Merged PDF)",
+                onClick: () => void handleHrBatchPrint("STAFF_ID_CARDS", "merged_pdf", { staffIds: staffSel.selectedIds }),
+              },
+              {
+                id: "staff-ids-zip",
+                labelAr: "بطاقات الموظفين (حزمة ZIP)",
+                labelEn: "Staff ID Cards (ZIP Pack)",
+                onClick: () => void handleHrBatchPrint("STAFF_ID_CARDS", "zip", { staffIds: staffSel.selectedIds }),
+              },
+              {
+                id: "payslips-pdf",
+                labelAr: "قسائم الرواتب (PDF مدمج)",
+                labelEn: "Employee Payslips (Merged PDF)",
+                onClick: () => void handleHrBatchPrint("PAYSLIPS", "merged_pdf", { staffIds: staffSel.selectedIds }),
+              },
+              {
+                id: "payslips-zip",
+                labelAr: "قسائم الرواتب (حزمة ZIP)",
+                labelEn: "Employee Payslips (ZIP Pack)",
+                onClick: () => void handleHrBatchPrint("PAYSLIPS", "zip", { staffIds: staffSel.selectedIds }),
+              },
+            ]}
+            onBulkDelete={async () => {
+              for (const id of staffSel.selectedIds) {
+                await clientApiFetch(`/api/v1/hr/staff/${id}`, { method: "DELETE", locale }).catch(() => {});
+              }
+              staffSel.clearSelection();
+              await load();
+            }}
+            deleteActionType="deactivate"
+            deleteLabelAr="تعطيل المحددين"
+            deleteLabelEn="Deactivate Selected"
           />
 
           {loading ? (
@@ -2176,6 +2726,9 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
               <table className="w-full text-start text-xs">
                 <thead className="border-b bg-slate-50 text-slate-600 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-3">
+                      <input type="checkbox" checked={staffSel.allVisibleSelected} onChange={staffSel.selectAllVisible} />
+                    </th>
                     <th className="px-4 py-3">{isAr ? "الرقم الوظيفي" : "Emp Code"}</th>
                     <th className="px-4 py-3">{isAr ? "الموظف" : "Employee"}</th>
                     <th className="px-4 py-3">{isAr ? "المسمى والعقد" : "Designation & Contract"}</th>
@@ -2186,7 +2739,10 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                 </thead>
                 <tbody className="divide-y dark:divide-white/5">
                   {filteredStaff.map((st) => (
-                    <tr key={String(st.id)} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <tr key={String(st.id)} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${staffSel.isSelected(String(st.id)) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
+                      <td className="px-3 py-3">
+                        <input type="checkbox" checked={staffSel.isSelected(String(st.id))} onChange={() => staffSel.toggleOne(String(st.id))} />
+                      </td>
                       <td className="px-4 py-3 font-mono font-bold">{String(st.employee_code || "")}</td>
                       <td className="px-4 py-3">
                         <div className="font-bold">{String(isAr ? st.full_name_ar : st.full_name_en)}</div>
@@ -2232,16 +2788,69 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
 
       {subTab === "leaves" && (
         <>
-          <CrudToolbar isAr={isAr} title={isAr ? "إجازات الموظفين" : "Staff Leave Requests"} totalCount={leaves.length} addLabelAr="تسجيل إجازة" addLabelEn="Record Leave" onAdd={() => { setModalErr(null); setLeaveModal(true); }} onRefresh={load} />
+          <CrudToolbar
+            isAr={isAr}
+            title={isAr ? "إجازات الموظفين" : "Staff Leave Requests"}
+            totalCount={leaves.length}
+            addLabelAr="تسجيل إجازة"
+            addLabelEn="Record Leave"
+            onAdd={() => { setModalErr(null); setLeaveModal(true); }}
+            onRefresh={load}
+            extraActions={
+              leaves.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={leavesSel.selectAllVisible}
+                  className="rounded-xl border bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {leavesSel.allVisibleSelected ? (isAr ? "إلغاء تحديد الكل" : "Unselect All") : isAr ? "تحديد كل الإجازات" : "Select All Leaves"}
+                </button>
+              ) : undefined
+            }
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={leavesSel.selectedCount}
+            totalMatchingCount={leaves.length}
+            onSelectAllMatching={() => leavesSel.selectAllMatching(leaves.map((l) => String(l.id || "")))}
+            onClear={leavesSel.clearSelection}
+            busy={hrBulkBusy}
+            workflowActions={[
+              {
+                id: "approve-leaves",
+                labelAr: "اعتماد الإجازات المحددة",
+                labelEn: "Bulk Approve Leaves",
+                icon: "✓",
+                tone: "emerald",
+                onClick: () => void handleBulkLeavesDecision("APPROVED"),
+              },
+              {
+                id: "reject-leaves",
+                labelAr: "رفض الإجازات المحددة",
+                labelEn: "Bulk Reject Leaves",
+                icon: "✕",
+                tone: "rose",
+                onClick: () => void handleBulkLeavesDecision("REJECTED"),
+              },
+            ]}
+          />
           {leaves.length === 0 ? (
             <CrudEmptyState isAr={isAr} titleAr="لا توجد طلبات إجازة" titleEn="No leave requests yet" ctaLabelAr="تسجيل أول إجازة" ctaLabelEn="Record First Leave" onAdd={() => setLeaveModal(true)} />
           ) : (
             <div className="space-y-2 text-xs">
               {leaves.map((l) => (
-                <div key={String(l.id)} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
-                  <div>
-                    <div className="font-bold">{String(l.leave_type)} · {String(l.start_date)} → {String(l.end_date)}</div>
-                    <div className="text-slate-500">Status: <strong>{String(l.status)}</strong> {l.reason ? `· ${String(l.reason)}` : ""}</div>
+                <div key={String(l.id)} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900 ${leavesSel.isSelected(String(l.id)) ? "ring-2 ring-blue-400" : ""}`}>
+                  <div className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={leavesSel.isSelected(String(l.id))}
+                      onChange={() => leavesSel.toggleOne(String(l.id))}
+                    />
+                    <div>
+                      <div className="font-bold">{String(l.leave_type)} · {String(l.start_date)} → {String(l.end_date)}</div>
+                      <div className="text-slate-500">Status: <strong>{String(l.status)}</strong> {l.reason ? `· ${String(l.reason)}` : ""}</div>
+                    </div>
                   </div>
                   <div className="flex gap-1.5">
                     {String(l.status) === "PENDING" && (
@@ -2272,7 +2881,23 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                     <div className="font-mono font-bold">{String(r.period_month)} · Net: {Number(r.total_net || 0).toLocaleString()}</div>
                     <div className="text-slate-500">Gross: {Number(r.total_gross || 0).toLocaleString()} · Deductions: {Number(r.total_deductions || 0).toLocaleString()} · Status: <strong>{String(r.status)}</strong></div>
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={hrBulkBusy}
+                      onClick={() => void handleHrBatchPrint("PAYSLIPS", "merged_pdf", { runId: String(r.id) })}
+                      className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-bold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      {isAr ? "قسائم الرواتب PDF" : "Payslips PDF"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={hrBulkBusy}
+                      onClick={() => void handleHrBatchPrint("PAYSLIPS", "zip", { runId: String(r.id) })}
+                      className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      {isAr ? "حزمة ZIP" : "Payslips ZIP"}
+                    </button>
                     {String(r.status) === "DRAFT" && (
                       <>
                         <button type="button" onClick={() => handlePostPayrollGl(String(r.id))} className="rounded bg-indigo-600 px-3 py-1 font-bold text-white">{isAr ? "اعتماد وترحيل GL" : "Post to GL"}</button>

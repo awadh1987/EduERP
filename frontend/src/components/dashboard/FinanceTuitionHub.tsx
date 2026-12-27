@@ -4,10 +4,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 type FinanceTab =
   | "grade_pricing"
@@ -1001,6 +1004,44 @@ export default function FinanceTuitionHub({
     { id: "revenue_aging", ar: "الاعتراف بالإيرادات والأعمار", en: "IFRS 15 Revenue & AR Aging" },
   ];
 
+  const feeSel = useBulkSelection(filteredFees, (f) => f.id);
+  const assignSel = useBulkSelection(filteredAssignments, (a) => a.student_id);
+  const receiptSel = useBulkSelection(filteredReceipts, (r) => r.id);
+  const [tuitionBulkBusy, setTuitionBulkBusy] = useState(false);
+
+  async function printTuitionPack(
+    docKind: "TUITION_STATEMENTS" | "RECEIPTS",
+    format: "merged_pdf" | "zip",
+    opts?: { studentIds?: string[]; receiptIds?: string[] },
+  ) {
+    setTuitionBulkBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const { filename, docCount } = await downloadBulkBinary("/api/v1/documents/batch/print-tuition-statements", {
+        locale,
+        body: {
+          doc_kind: docKind,
+          student_ids: opts?.studentIds && opts.studentIds.length > 0 ? opts.studentIds : undefined,
+          receipt_ids: opts?.receiptIds && opts.receiptIds.length > 0 ? opts.receiptIds : undefined,
+          campus_id: effectiveCampusId || undefined,
+          output_format: format,
+          locale,
+        },
+        fallbackFilename: `${docKind.toLowerCase()}.${format === "zip" ? "zip" : "pdf"}`,
+      });
+      setNotice(
+        isAr
+          ? `تم توليد حزمة الوثائق المالية (${docCount || 1} وثيقة): ${filename}`
+          : `Generated finance PDF pack (${docCount || 1} docs): ${filename}`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Batch PDF print failed.");
+    } finally {
+      setTuitionBulkBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4 text-xs">
       {/* Sub-navigation Tabs */}
@@ -1081,6 +1122,39 @@ export default function FinanceTuitionHub({
             }}
             onRefresh={loadTabData}
             refreshing={loading}
+            bulkModuleKey="fee_structures"
+            bulkCampusId={effectiveCampusId}
+            bulkYearId={effectiveYearId}
+            onBulkComplete={loadTabData}
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={feeSel.selectedCount}
+            totalMatchingCount={filteredFees.length}
+            onSelectAllMatching={() => feeSel.selectAllMatching(filteredFees.map((f) => f.id))}
+            onClear={feeSel.clearSelection}
+            busy={tuitionBulkBusy}
+            onExportXlsx={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/fee_structures", {
+                locale,
+                body: { format: "XLSX", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "fee_structures.xlsx",
+              }).catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+            }
+            onExportCsv={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/fee_structures", {
+                locale,
+                body: { format: "CSV", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "fee_structures.csv",
+              }).catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+            }
+            onBulkDelete={async () => {
+              for (const id of feeSel.selectedIds) {
+                await clientApiFetch(`/api/v1/finance/tuition/fee-structures/${id}`, { method: "DELETE", locale }).catch(() => {});
+              }
+              feeSel.clearSelection();
+              await loadTabData();
+            }}
           />
 
           {filteredFees.length === 0 ? (
@@ -1098,6 +1172,9 @@ export default function FinanceTuitionHub({
               <table className="w-full text-start">
                 <thead className="border-b bg-slate-50 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-2.5">
+                      <input type="checkbox" checked={feeSel.allVisibleSelected} onChange={feeSel.selectAllVisible} />
+                    </th>
                     <th className="px-3 py-2.5">{isAr ? "الصف / المرحلة" : "Grade"}</th>
                     <th className="px-3 py-2.5">{isAr ? "البند" : "Fee Component"}</th>
                     <th className="px-3 py-2.5">{isAr ? "الفئة" : "Category"}</th>
@@ -1108,7 +1185,10 @@ export default function FinanceTuitionHub({
                 </thead>
                 <tbody className="divide-y dark:divide-white/5">
                   {filteredFees.map((f) => (
-                    <tr key={f.id}>
+                    <tr key={f.id} className={feeSel.isSelected(f.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
+                      <td className="px-3 py-2.5">
+                        <input type="checkbox" checked={feeSel.isSelected(f.id)} onChange={() => feeSel.toggleOne(f.id)} />
+                      </td>
                       <td className="px-3 py-2.5 font-semibold">
                         {isAr ? f.grade_name_ar || "عام لكل الصفوف" : f.grade_name_en || "All Grades"}
                       </td>
@@ -1366,6 +1446,49 @@ export default function FinanceTuitionHub({
             }
             onRefresh={loadTabData}
             refreshing={loading}
+            bulkModuleKey="student_tuition_assignments"
+            bulkCampusId={effectiveCampusId}
+            bulkYearId={effectiveYearId}
+            onBulkComplete={loadTabData}
+            onQuickPdfPack={() => void printTuitionPack("TUITION_STATEMENTS", "merged_pdf")}
+            quickPdfLabelAr="كشوف الرسوم PDF"
+            quickPdfLabelEn="Tuition Statements PDF"
+          />
+
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={assignSel.selectedCount}
+            totalMatchingCount={filteredAssignments.length}
+            onSelectAllMatching={() => assignSel.selectAllMatching(filteredAssignments.map((a) => a.student_id))}
+            onClear={assignSel.clearSelection}
+            busy={tuitionBulkBusy}
+            onExportXlsx={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/student_tuition_assignments", {
+                locale,
+                body: { format: "XLSX", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "student_tuition_assignments.xlsx",
+              }).catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+            }
+            pdfPackOptions={[
+              {
+                id: "stmts-pdf",
+                labelAr: "كشوف حساب الرسوم (PDF مدمج)",
+                labelEn: "Tuition Statements (Merged PDF)",
+                onClick: () => void printTuitionPack("TUITION_STATEMENTS", "merged_pdf", { studentIds: assignSel.selectedIds }),
+              },
+              {
+                id: "stmts-zip",
+                labelAr: "كشوف حساب الرسوم (حزمة ZIP)",
+                labelEn: "Tuition Statements (ZIP Pack)",
+                onClick: () => void printTuitionPack("TUITION_STATEMENTS", "zip", { studentIds: assignSel.selectedIds }),
+              },
+              {
+                id: "rcpts-pdf",
+                labelAr: "سندات القبض للطلاب المحددين (PDF)",
+                labelEn: "Receipts for Selected Students (PDF)",
+                onClick: () => void printTuitionPack("RECEIPTS", "merged_pdf", { studentIds: assignSel.selectedIds }),
+              },
+            ]}
           />
 
           {filteredAssignments.length === 0 ? (
@@ -1382,14 +1505,21 @@ export default function FinanceTuitionHub({
                 return (
                   <div
                     key={a.id}
-                    className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900"
+                    className={`rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900 ${assignSel.isSelected(a.student_id) ? "ring-2 ring-blue-400" : ""}`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm">
-                            {isAr ? a.full_name_ar : a.full_name_en}
-                          </span>
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          className="mt-1"
+                          checked={assignSel.isSelected(a.student_id)}
+                          onChange={() => assignSel.toggleOne(a.student_id)}
+                        />
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm">
+                              {isAr ? a.full_name_ar : a.full_name_en}
+                            </span>
                           <span className="font-mono text-[11px] text-slate-500">({a.admission_no})</span>
                           <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass(a.invoice_status)}`}>
                             {a.invoice_status}
@@ -1398,6 +1528,7 @@ export default function FinanceTuitionHub({
                         <div className="mt-1 font-mono text-slate-500">
                           {a.invoice_no} · {isAr ? a.grade_name_ar || "—" : a.grade_name_en || "—"} ·{" "}
                           {isAr ? `${a.installments_count} أقساط` : `${a.installments_count} installments`}
+                        </div>
                         </div>
                       </div>
 
@@ -1581,8 +1712,33 @@ export default function FinanceTuitionHub({
                 </button>
               </>
             }
+            onQuickPdfPack={() => void printTuitionPack("RECEIPTS", "merged_pdf")}
+            quickPdfLabelAr="حزمة سندات القبض PDF"
+            quickPdfLabelEn="Receipts Pack PDF"
             onRefresh={loadTabData}
             refreshing={loading}
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={receiptSel.selectedCount}
+            totalMatchingCount={filteredReceipts.length}
+            onSelectAllMatching={() => receiptSel.selectAllMatching(filteredReceipts.map((r) => r.id))}
+            onClear={receiptSel.clearSelection}
+            busy={tuitionBulkBusy}
+            pdfPackOptions={[
+              {
+                id: "sel-rcpts-pdf",
+                labelAr: "سندات القبض المحددة (PDF مدمج)",
+                labelEn: "Selected Receipts (Merged PDF)",
+                onClick: () => void printTuitionPack("RECEIPTS", "merged_pdf", { receiptIds: receiptSel.selectedIds }),
+              },
+              {
+                id: "sel-rcpts-zip",
+                labelAr: "سندات القبض المحددة (حزمة ZIP)",
+                labelEn: "Selected Receipts (ZIP Pack)",
+                onClick: () => void printTuitionPack("RECEIPTS", "zip", { receiptIds: receiptSel.selectedIds }),
+              },
+            ]}
           />
 
           {/* Receipts Table */}
@@ -1598,6 +1754,9 @@ export default function FinanceTuitionHub({
               <table className="w-full text-start">
                 <thead className="border-b bg-slate-50 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-2.5">
+                      <input type="checkbox" checked={receiptSel.allVisibleSelected} onChange={receiptSel.selectAllVisible} />
+                    </th>
                     <th className="px-3 py-2.5">{isAr ? "رقم الإيصال" : "Receipt No"}</th>
                     <th className="px-3 py-2.5">{isAr ? "الطالب" : "Student"}</th>
                     <th className="px-3 py-2.5">{isAr ? "المبلغ" : "Amount"}</th>
@@ -1608,7 +1767,10 @@ export default function FinanceTuitionHub({
                 </thead>
                 <tbody className="divide-y dark:divide-white/5">
                   {filteredReceipts.map((r) => (
-                    <tr key={r.id}>
+                    <tr key={r.id} className={receiptSel.isSelected(r.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
+                      <td className="px-3 py-2">
+                        <input type="checkbox" checked={receiptSel.isSelected(r.id)} onChange={() => receiptSel.toggleOne(r.id)} />
+                      </td>
                       <td className="px-3 py-2 font-mono font-bold">{r.receipt_no}</td>
                       <td className="px-3 py-2">{isAr ? r.student_name_ar || "—" : r.student_name_en || "—"}</td>
                       <td className="px-3 py-2 font-mono font-bold">

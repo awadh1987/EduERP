@@ -18,10 +18,13 @@ import FinanceTreasuryClosingHub from "@/components/dashboard/FinanceTreasuryClo
 import FinancePayablesHub from "@/components/dashboard/FinancePayablesHub";
 import FinanceAssetsCostCentersHub from "@/components/dashboard/FinanceAssetsCostCentersHub";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 import {
   LiveAcademicGradesPanel,
@@ -406,6 +409,66 @@ export default function SchoolAdminDashboard({
       );
     });
   }, [applications, appSearch, appStatusFilter]);
+
+  const appsSel = useBulkSelection(filteredApps, (a) => String(a.id || ""));
+  const [bulkAppBusy, setBulkAppBusy] = useState(false);
+
+  async function handleBulkAdmissionsDecision(decision: "APPROVE_ENROLL" | "REJECT") {
+    if (appsSel.selectedCount === 0) return;
+    setBulkAppBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const res = await clientApiFetch<{ succeeded_count: number; failed_count: number }>(
+        "/api/v1/sis/admissions/bulk-decision",
+        {
+          method: "POST",
+          locale,
+          body: JSON.stringify({
+            application_ids: appsSel.selectedIds,
+            decision,
+          }),
+        },
+      );
+      setNotice(
+        isAr
+          ? `تم تنفيذ القرار الجماعي (${decision}): نجح ${res.succeeded_count}، تعذر ${res.failed_count}.`
+          : `Bulk admissions decision (${decision}): ${res.succeeded_count} succeeded, ${res.failed_count} failed.`,
+      );
+      appsSel.clearSelection();
+      await loadActiveModuleData();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Bulk admissions decision failed.");
+    } finally {
+      setBulkAppBusy(false);
+    }
+  }
+
+  async function handleExportAdmissions(format: "XLSX" | "CSV" | "PDF") {
+    setBulkAppBusy(true);
+    setErrorMsg(null);
+    try {
+      const { filename } = await downloadBulkBinary("/api/v1/documents/bulk/export/admissions", {
+        locale,
+        body: { format, campus_id: activeCampusId || undefined },
+        fallbackFilename: `admissions.${format.toLowerCase()}`,
+      });
+      setNotice(isAr ? `تم التصدير بنجاح: ${filename}` : `Exported: ${filename}`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setBulkAppBusy(false);
+    }
+  }
+
+  async function handleBulkDeleteAdmissions() {
+    for (const id of appsSel.selectedIds) {
+      await clientApiFetch(`/api/v1/sis/admissions/${id}`, { method: "DELETE", locale }).catch(() => {});
+    }
+    appsSel.clearSelection();
+    setNotice(isAr ? "تم حذف طلبات القبول المحددة." : "Selected admission applications deleted.");
+    await loadActiveModuleData();
+  }
 
   async function handleSaveApplicant() {
     setModalBusy(true);
@@ -929,6 +992,40 @@ export default function SchoolAdminDashboard({
                 }}
                 onRefresh={loadActiveModuleData}
                 refreshing={loadingApps}
+                bulkModuleKey="admissions"
+                bulkCampusId={activeCampusId}
+                bulkYearId={activeYearId}
+                onBulkComplete={loadActiveModuleData}
+              />
+              <BulkActionBar
+                isAr={isAr}
+                selectedCount={appsSel.selectedCount}
+                totalMatchingCount={filteredApps.length}
+                onSelectAllMatching={() => appsSel.selectAllMatching(filteredApps.map((x) => String(x.id || "")))}
+                onClear={appsSel.clearSelection}
+                busy={bulkAppBusy}
+                onExportXlsx={() => void handleExportAdmissions("XLSX")}
+                onExportCsv={() => void handleExportAdmissions("CSV")}
+                onPrintPdfPack={() => void handleExportAdmissions("PDF")}
+                workflowActions={[
+                  {
+                    id: "bulk-approve",
+                    labelAr: "قبول وتسجيل جماعي",
+                    labelEn: "Bulk Approve & Enroll",
+                    icon: "✓",
+                    tone: "emerald",
+                    onClick: () => void handleBulkAdmissionsDecision("APPROVE_ENROLL"),
+                  },
+                  {
+                    id: "bulk-reject",
+                    labelAr: "رفض جماعي",
+                    labelEn: "Bulk Reject",
+                    icon: "✕",
+                    tone: "amber",
+                    onClick: () => void handleBulkAdmissionsDecision("REJECT"),
+                  },
+                ]}
+                onBulkDelete={handleBulkDeleteAdmissions}
               />
               {loadingApps ? (
                 <div className="text-xs text-slate-500">{isAr ? "جاري تحميل طلبات القبول..." : "Loading admissions queue..."}</div>
@@ -949,6 +1046,14 @@ export default function SchoolAdminDashboard({
                   <table className="w-full text-start text-xs">
                     <thead className="border-b bg-slate-50 dark:bg-slate-800">
                       <tr>
+                        <th className="w-10 px-3 py-3">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all admissions"
+                            checked={appsSel.allVisibleSelected}
+                            onChange={appsSel.selectAllVisible}
+                          />
+                        </th>
                         <th className="px-4 py-3">{isAr ? "رقم الطلب" : "Ref No"}</th>
                         <th className="px-4 py-3">{isAr ? "الطالب" : "Applicant"}</th>
                         <th className="px-4 py-3">{isAr ? "الحالة" : "Status"}</th>
@@ -957,7 +1062,14 @@ export default function SchoolAdminDashboard({
                     </thead>
                     <tbody className="divide-y dark:divide-white/5">
                       {filteredApps.map((a) => (
-                        <tr key={String(a.id)}>
+                        <tr key={String(a.id)} className={appsSel.isSelected(String(a.id)) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}>
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="checkbox"
+                              checked={appsSel.isSelected(String(a.id))}
+                              onChange={() => appsSel.toggleOne(String(a.id))}
+                            />
+                          </td>
                           <td className="px-4 py-2.5 font-mono font-bold">{String(a.application_no)}</td>
                           <td className="px-4 py-2.5 font-semibold">{String(isAr ? a.student_name_ar : a.student_name_en)}</td>
                           <td className="px-4 py-2.5 font-bold">{String(a.status)}</td>

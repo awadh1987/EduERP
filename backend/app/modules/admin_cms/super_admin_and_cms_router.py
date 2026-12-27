@@ -1,17 +1,22 @@
 """Platform Super Admin Control Plane Router & Standalone Per-School CMS / Media Router."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
 import secrets
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -654,6 +659,244 @@ async def delete_media_asset(
 # ------------------------------------------------------------------
 # Super Admin Operations API (/api/v1/super-admin/*)
 # ------------------------------------------------------------------
+class BulkTenantStatusRequest(BaseModel):
+    tenant_ids: list[str] | None = Field(default=None, max_length=200)
+    slugs: list[str] | None = Field(default=None, max_length=200)
+    new_status: Literal["ACTIVE", "SUSPENDED"]
+
+
+class BulkTenantExportRequest(BaseModel):
+    tenant_ids: list[str] | None = Field(default=None, max_length=500)
+    slugs: list[str] | None = Field(default=None, max_length=500)
+    status: str | None = None
+    format: Literal["XLSX", "CSV", "xlsx", "csv"] = "XLSX"
+
+
+def _sa_sanitize_cell(val: Any) -> str:
+    raw = "" if val is None else str(val)
+    if raw and raw[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + raw
+    return raw
+
+
+@super_admin_ops_router.post("/tenants/bulk-status")
+async def bulk_toggle_tenant_status(
+    payload: BulkTenantStatusRequest,
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    """Bulk toggles selected tenants between ACTIVE and SUSPENDED with audit logs & cache invalidation."""
+    if not payload.tenant_ids and not payload.slugs:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide tenant_ids or slugs for bulk status update.",
+        )
+
+    conds: list[str] = []
+    params: dict[str, Any] = {}
+    if payload.tenant_ids:
+        conds.append("id = ANY(CAST(:tids AS uuid[]))")
+        params["tids"] = payload.tenant_ids
+    if payload.slugs:
+        conds.append("LOWER(slug) = ANY(:slugs)")
+        params["slugs"] = [s.strip().lower() for s in payload.slugs]
+
+    results: list[dict[str, Any]] = []
+    updated_count = 0
+    failed_count = 0
+    to_invalidate: list[tuple[str, str | None]] = []
+
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    SELECT id::text AS id, slug, custom_domain, status
+                    FROM tenants
+                    WHERE {' OR '.join(conds)}
+                    FOR UPDATE
+                    """
+                ),
+                params,
+            )
+        ).mappings().all()
+
+        if not rows:
+            raise HTTPException(status_code=404, detail="No matching tenants found.")
+
+        for row in rows:
+            if row["status"] == payload.new_status:
+                updated_count += 1
+                results.append(
+                    {"tenant_id": row["id"], "slug": row["slug"], "status": row["status"], "ok": True, "error": None}
+                )
+                continue
+            try:
+                validate_tenant_transition(row["status"], payload.new_status)
+                await ctrl_db.execute(
+                    text("UPDATE tenants SET status = :st, updated_at = NOW() WHERE id = CAST(:tid AS uuid)"),
+                    {"st": payload.new_status, "tid": row["id"]},
+                )
+                await ctrl_db.execute(
+                    text(
+                        """
+                        INSERT INTO platform_audit_logs (actor_label, tenant_id, action, resource_type, resource_id, old_values, new_values)
+                        VALUES (:actor, CAST(:tid AS uuid), 'TENANT_BULK_STATUS', 'tenants', :tid, CAST(:oldv AS jsonb), CAST(:newv AS jsonb))
+                        """
+                    ),
+                    {
+                        "actor": admin_label,
+                        "tid": row["id"],
+                        "oldv": json.dumps({"status": row["status"]}),
+                        "newv": json.dumps({"status": payload.new_status}),
+                    },
+                )
+                to_invalidate.append((row["slug"], row["custom_domain"]))
+                updated_count += 1
+                results.append(
+                    {"tenant_id": row["id"], "slug": row["slug"], "status": payload.new_status, "ok": True, "error": None}
+                )
+            except HTTPException as exc:
+                failed_count += 1
+                results.append(
+                    {"tenant_id": row["id"], "slug": row["slug"], "status": row["status"], "ok": False, "error": str(exc.detail)}
+                )
+        await ctrl_db.commit()
+
+    for slug_val, cdom in to_invalidate:
+        await invalidate_tenant_cache(slug_val, cdom)
+
+    return {
+        "new_status": payload.new_status,
+        "updated_count": updated_count,
+        "failed_count": failed_count,
+        "results": results,
+    }
+
+
+@super_admin_ops_router.post(
+    "/tenants/bulk-export",
+    dependencies=[Depends(require_platform_super_admin)],
+)
+async def bulk_export_tenants(payload: BulkTenantExportRequest) -> Response:
+    """Exports selected or all tenants as styled Platform-Branded XLSX or UTF-8 BOM CSV."""
+    where = ["1=1"]
+    params: dict[str, Any] = {}
+    if payload.tenant_ids:
+        where.append("id = ANY(CAST(:tids AS uuid[]))")
+        params["tids"] = payload.tenant_ids
+    if payload.slugs:
+        where.append("LOWER(slug) = ANY(:slugs)")
+        params["slugs"] = [s.strip().lower() for s in payload.slugs]
+    if payload.status:
+        where.append("status = :st")
+        params["st"] = payload.status.strip().upper()
+
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    f"""
+                    SELECT id::text AS id, slug, custom_domain, name_en, name_ar,
+                           institution_type, institution_sector, deployment_mode,
+                           db_provisioning_mode, db_name, status, currency_code,
+                           storage_quota_mb, schema_version, created_at
+                    FROM tenants
+                    WHERE {' AND '.join(where)}
+                    ORDER BY created_at DESC
+                    """
+                ),
+                params,
+            )
+        ).mappings().all()
+
+    headers = [
+        "Slug",
+        "Name (EN)",
+        "Name (AR)",
+        "Custom Domain",
+        "Type",
+        "Sector",
+        "Status",
+        "Currency",
+        "DB Mode",
+        "DB Name",
+        "Quota (MB)",
+        "Schema Version",
+        "Created At",
+    ]
+    data_rows = [
+        [
+            _sa_sanitize_cell(r["slug"]),
+            _sa_sanitize_cell(r["name_en"]),
+            _sa_sanitize_cell(r["name_ar"]),
+            _sa_sanitize_cell(r["custom_domain"] or ""),
+            _sa_sanitize_cell(r["institution_type"]),
+            _sa_sanitize_cell(r["institution_sector"]),
+            _sa_sanitize_cell(r["status"]),
+            _sa_sanitize_cell(r["currency_code"]),
+            _sa_sanitize_cell(r["db_provisioning_mode"]),
+            _sa_sanitize_cell(r["db_name"]),
+            str(r["storage_quota_mb"] or 0),
+            _sa_sanitize_cell(r["schema_version"] or ""),
+            r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"] or ""),
+        ]
+        for r in rows
+    ]
+
+    fmt = payload.format.strip().upper()
+    if fmt == "CSV":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(headers)
+        writer.writerows(data_rows)
+        return Response(
+            content=buf.getvalue().encode("utf-8-sig"),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="platform_tenants_export.csv"',
+                "X-Export-Row-Count": str(len(data_rows)),
+                "X-Branding-Scope": "platform",
+            },
+        )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Tenants"
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+    ws.cell(
+        row=1,
+        column=1,
+        value="School Education Cloud | سحابة التعليم المدرسي — Platform Tenants Export",
+    ).font = Font(bold=True, size=12, color="1E3A8A")
+    hdr_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    hdr_font = Font(bold=True, color="FFFFFF", size=10)
+    thin = Side(border_style="thin", color="CBD5E1")
+    bdr = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for c_idx, h in enumerate(headers, start=1):
+        c = ws.cell(row=3, column=c_idx, value=h)
+        c.fill = hdr_fill
+        c.font = hdr_font
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = bdr
+        ws.column_dimensions[get_column_letter(c_idx)].width = 20
+    for r_idx, row_vals in enumerate(data_rows, start=4):
+        for c_idx, val in enumerate(row_vals, start=1):
+            c = ws.cell(row=r_idx, column=c_idx, value=val)
+            c.border = bdr
+    ws.freeze_panes = "A4"
+    out_buf = io.BytesIO()
+    wb.save(out_buf)
+    return Response(
+        content=out_buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": 'attachment; filename="platform_tenants_export.xlsx"',
+            "X-Export-Row-Count": str(len(data_rows)),
+            "X-Branding-Scope": "platform",
+        },
+    )
+
+
 @super_admin_ops_router.get(
     "/tenants",
     dependencies=[Depends(require_platform_super_admin)],

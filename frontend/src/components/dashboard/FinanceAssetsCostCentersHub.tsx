@@ -4,10 +4,12 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 
 type AssetsCcTab = "fixed_assets" | "cost_centers";
@@ -417,6 +419,24 @@ export default function FinanceAssetsCostCentersHub({
     );
   }, [ccSearch, costCenters]);
 
+  const assetSel = useBulkSelection(assets, (a) => a.id);
+  const ccSel = useBulkSelection(filteredCcs, (c) => c.id);
+
+  function exportRowsCsv(filename: string, headers: string[], dataRows: Array<Array<string | number>>) {
+    const csvBody =
+      "\uFEFF" +
+      [headers, ...dataRows]
+        .map((r) => r.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+        .join("\n");
+    const blob = new Blob([csvBody], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="space-y-4 text-xs">
       <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 dark:border-white/10 dark:bg-slate-900">
@@ -535,6 +555,23 @@ export default function FinanceAssetsCostCentersHub({
             }}
             onRefresh={loadData}
             refreshing={loading}
+            bulkModuleKey="coa_accounts"
+            bulkCampusId={effectiveCampusId}
+            onBulkComplete={loadData}
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={assetSel.selectedCount}
+            totalMatchingCount={assets.length}
+            onSelectAllMatching={() => assetSel.selectAllMatching(assets.map((a) => a.id))}
+            onClear={assetSel.clearSelection}
+            onExportCsv={() =>
+              exportRowsCsv(
+                "fixed_assets_selected.csv",
+                ["Tag", "Name (EN)", "Name (AR)", "Category", "Acquired", "Cost", "Accum Depr", "NBV", "Status"],
+                assetSel.selectedItems.map((a) => [a.asset_tag, a.name_en, a.name_ar, a.category, a.acquisition_date, a.base_acquisition_cost, a.accumulated_depreciation, a.net_book_value, a.status]),
+              )
+            }
           />
 
           <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
@@ -544,6 +581,9 @@ export default function FinanceAssetsCostCentersHub({
               <table className="w-full text-start">
                 <thead className="bg-slate-50 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-2">
+                      <input type="checkbox" checked={assetSel.allVisibleSelected} onChange={assetSel.selectAllVisible} />
+                    </th>
                     <th className="px-3 py-2">{isAr ? "الوسم" : "Tag"}</th>
                     <th className="px-3 py-2">{isAr ? "الأصل والفئة" : "Asset & Category"}</th>
                     <th className="px-3 py-2">{isAr ? "تاريخ الاستحواذ" : "Acquired"}</th>
@@ -557,7 +597,10 @@ export default function FinanceAssetsCostCentersHub({
                 </thead>
                 <tbody className="divide-y font-mono dark:divide-white/5">
                   {assets.map((a) => (
-                    <tr key={a.id} className={a.status === "DISPOSED" ? "opacity-60" : ""}>
+                    <tr key={a.id} className={`${a.status === "DISPOSED" ? "opacity-60" : ""} ${assetSel.isSelected(a.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
+                      <td className="px-3 py-2">
+                        <input type="checkbox" checked={assetSel.isSelected(a.id)} onChange={() => assetSel.toggleOne(a.id)} />
+                      </td>
                       <td className="px-3 py-2 font-bold text-indigo-700">{a.asset_tag}</td>
                       <td className="px-3 py-2 font-sans">
                         <div className="font-bold">{isAr ? a.name_ar : a.name_en}</div>
@@ -642,6 +685,23 @@ export default function FinanceAssetsCostCentersHub({
             }}
             onRefresh={loadData}
             refreshing={loading}
+            bulkModuleKey="coa_accounts"
+            bulkCampusId={effectiveCampusId}
+            onBulkComplete={loadData}
+          />
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={ccSel.selectedCount}
+            totalMatchingCount={filteredCcs.length}
+            onSelectAllMatching={() => ccSel.selectAllMatching(filteredCcs.map((c) => c.id))}
+            onClear={ccSel.clearSelection}
+            onExportCsv={() =>
+              exportRowsCsv(
+                "cost_centers_selected.csv",
+                ["Code", "Name (EN)", "Name (AR)", "Type", "Budget", "Revenue", "Expense", "Net"],
+                ccSel.selectedItems.map((c) => [c.code, c.name_en, c.name_ar, c.center_type, c.budget_annual, c.total_revenue, c.total_expense, c.net_surplus]),
+              )
+            }
           />
 
           <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
@@ -651,6 +711,9 @@ export default function FinanceAssetsCostCentersHub({
               <table className="w-full text-start">
                 <thead className="bg-slate-50 dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-2">
+                      <input type="checkbox" checked={ccSel.allVisibleSelected} onChange={ccSel.selectAllVisible} />
+                    </th>
                     <th className="px-3 py-2">{isAr ? "الكود" : "Code"}</th>
                     <th className="px-3 py-2">{isAr ? "الاسم" : "Name"}</th>
                     <th className="px-3 py-2">{isAr ? "النوع" : "Type"}</th>
@@ -663,7 +726,10 @@ export default function FinanceAssetsCostCentersHub({
                 </thead>
                 <tbody className="divide-y font-mono dark:divide-white/5">
                   {filteredCcs.map((cc) => (
-                    <tr key={cc.id} className={!cc.is_active ? "opacity-55" : ""}>
+                    <tr key={cc.id} className={`${!cc.is_active ? "opacity-55" : ""} ${ccSel.isSelected(cc.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
+                      <td className="px-3 py-2">
+                        <input type="checkbox" checked={ccSel.isSelected(cc.id)} onChange={() => ccSel.toggleOne(cc.id)} />
+                      </td>
                       <td className="px-3 py-2 font-bold text-indigo-700">{cc.code}</td>
                       <td className="px-3 py-2 font-sans">
                         <div className="font-bold">{isAr ? cc.name_ar : cc.name_en}</div>

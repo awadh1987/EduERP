@@ -80,6 +80,9 @@ export interface BulkImportExportWizardProps {
   onClose: () => void;
   activeCampusId?: string;
   activeYearId?: string;
+  initialModule?: string;
+  initialMode?: "import" | "export";
+  onCommitted?: () => void;
 }
 
 const FALLBACK_MODULES: BulkModuleMeta[] = [
@@ -103,13 +106,16 @@ export function BulkImportExportWizard({
   onClose,
   activeCampusId = "",
   activeYearId = "",
+  initialModule,
+  initialMode,
+  onCommitted,
 }: BulkImportExportWizardProps) {
   const { isAr, dir, locale } = useLocale();
-  const [modeTab, setModeTab] = useState<"import" | "export">("import");
+  const [modeTab, setModeTab] = useState<"import" | "export">(initialMode || "import");
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   const [modules, setModules] = useState<BulkModuleMeta[]>(FALLBACK_MODULES);
-  const [selectedModule, setSelectedModule] = useState<string>("students_and_guardians");
+  const [selectedModule, setSelectedModule] = useState<string>(initialModule || "students_and_guardians");
   const [campuses, setCampuses] = useState<SimpleOption[]>([]);
   const [years, setYears] = useState<SimpleOption[]>([]);
   const [grades, setGrades] = useState<SimpleOption[]>([]);
@@ -147,6 +153,13 @@ export function BulkImportExportWizard({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (initialModule) setSelectedModule(initialModule);
+    if (initialMode) setModeTab(initialMode);
+    setStep(1);
+    setPreview(null);
+    setCommitResult(null);
+    setNotice(null);
+    setErrorMsg(null);
     setCampusId((prev) => prev || activeCampusId);
     setYearId((prev) => prev || activeYearId);
 
@@ -164,7 +177,7 @@ export function BulkImportExportWizard({
       if (Array.isArray(sList)) setSections(sList);
     });
     void loadHistory();
-  }, [isOpen, locale, activeCampusId, activeYearId, loadHistory]);
+  }, [isOpen, locale, activeCampusId, activeYearId, initialModule, initialMode, loadHistory]);
 
   // Poll async Celery job when commitResult.status === "PROCESSING"
   useEffect(() => {
@@ -182,12 +195,13 @@ export function BulkImportExportWizard({
               committed_rows: job.committed_rows,
             });
             void loadHistory();
+            if (job.status === "COMMITTED") onCommitted?.();
           }
         })
         .catch(() => {});
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [isOpen, commitResult, locale, loadHistory]);
+  }, [isOpen, commitResult, locale, loadHistory, onCommitted]);
 
   if (!isOpen) return null;
 
@@ -326,6 +340,7 @@ export function BulkImportExportWizard({
             ? `تم الاعتماد بنجاح! إضافة: ${res.created_count ?? 0} | تحديث: ${res.updated_count ?? 0}`
             : `Committed successfully! Created: ${res.created_count ?? 0} | Updated: ${res.updated_count ?? 0}`,
         );
+        onCommitted?.();
       }
       void loadHistory();
     } catch (err: unknown) {

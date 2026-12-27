@@ -5,6 +5,8 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import FinanceCashBankPanel from "@/components/dashboard/FinanceCashBankPanel";
 import FinanceClosingReconPanel from "@/components/dashboard/FinanceClosingReconPanel";
+import { BulkImportExportWizard } from "@/components/shared/BulkImportExportWizard";
+import { downloadBulkBinary } from "@/components/shared/CrudPrimitives";
 
 export default function FinanceTreasuryClosingHub({
   activeCampusId = "",
@@ -17,6 +19,8 @@ export default function FinanceTreasuryClosingHub({
   const [tab, setTab] = useState<"cash_bank" | "closing_recon">("cash_bank");
   const [fallbackCampusId, setFallbackCampusId] = useState("");
   const [fallbackYearId, setFallbackYearId] = useState("");
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardMode, setWizardMode] = useState<"import" | "export">("import");
 
   useEffect(() => {
     if (!activeCampusId) {
@@ -66,12 +70,47 @@ export default function FinanceTreasuryClosingHub({
         >
           {isAr ? "مطابقة الدفاتر وإقفال الفترات المالية" : "Subledger Reconciliation & Fiscal Closing"}
         </button>
+        <div className="ms-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setWizardMode("import");
+              setWizardOpen(true);
+            }}
+            className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-bold text-emerald-800 hover:bg-emerald-100"
+          >
+            {isAr ? "📥 استيراد (XLSX/CSV)" : "📥 Import (XLSX/CSV)"}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void downloadBulkBinary(
+                `/api/v1/finance/reports/subledger-reconciliation/export?format=pdf${effectiveCampusId ? `&campus_id=${encodeURIComponent(effectiveCampusId)}` : ""}`,
+                { method: "GET", locale, fallbackFilename: "subledger_reconciliation.pdf" },
+              ).catch(() => {})
+            }
+            className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-bold text-indigo-800 hover:bg-indigo-100"
+          >
+            {isAr ? "🖨️ تصدير / طباعة PDF" : "🖨️ Export / Print PDF"}
+          </button>
+        </div>
       </div>
 
       {tab === "cash_bank" ? (
         <FinanceCashBankPanel campusId={effectiveCampusId} />
       ) : (
         <FinanceClosingReconPanel campusId={effectiveCampusId} yearId={effectiveYearId} />
+      )}
+
+      {wizardOpen && (
+        <BulkImportExportWizard
+          isOpen={wizardOpen}
+          onClose={() => setWizardOpen(false)}
+          activeCampusId={effectiveCampusId}
+          activeYearId={effectiveYearId}
+          initialModule="journal_entries"
+          initialMode={wizardMode}
+        />
       )}
     </div>
   );

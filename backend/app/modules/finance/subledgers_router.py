@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
+    get_current_user,
     has_permission,
     require_permission,
     resolve_campus_scope,
@@ -421,6 +422,120 @@ async def create_manual_journal_entry(
     )
     await db.commit()
     return je
+
+
+class JournalBulkActionRequest(BaseModel):
+    entry_ids: list[UUID] = Field(..., min_length=1, max_length=200)
+    action: Literal["SUBMIT", "APPROVE", "REJECT"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@subledgers_router.post("/journals/bulk-action")
+async def bulk_action_manual_journals(
+    payload: JournalBulkActionRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Bulk SUBMIT / APPROVE / REJECT manual journals enforcing RBAC, campus ABAC & creator != approver SoD per entry."""
+    required_perm = "finance.gl.write" if payload.action == "SUBMIT" else "finance.approvals.approve"
+    if not has_permission(current_user.permissions, required_perm):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Missing required permission: {required_perm}",
+        )
+    if payload.action == "REJECT" and (not payload.reason or len(payload.reason.strip()) < 4):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A rejection reason of at least 4 characters is required for bulk REJECT.",
+        )
+
+    unique_ids = list(dict.fromkeys(payload.entry_ids))
+
+    # Strict campus ABAC check upfront across all referenced entries
+    meta_rows = (
+        await db.execute(
+            text(
+                "SELECT id::text AS id, entry_no, campus_id::text AS campus_id FROM journal_entries WHERE id = ANY(CAST(:eids AS uuid[]))"
+            ),
+            {"eids": [str(x) for x in unique_ids]},
+        )
+    ).mappings().all()
+    meta_by_id = {r["id"]: r for r in meta_rows}
+    for mr in meta_rows:
+        assert_campus_access(current_user, UUID(mr["campus_id"]))
+
+    results: list[dict[str, Any]] = []
+    succeeded = 0
+    failed = 0
+
+    for eid in unique_ids:
+        eid_str = str(eid)
+        entry_no = meta_by_id.get(eid_str, {}).get("entry_no")
+        if eid_str not in meta_by_id:
+            failed += 1
+            results.append(
+                {"entry_id": eid_str, "entry_no": None, "status": "NOT_FOUND", "ok": False, "error": "Journal entry not found."}
+            )
+            continue
+
+        try:
+            async with db.begin_nested():
+                if payload.action == "SUBMIT":
+                    res = await submit_journal_entry(
+                        db, journal_entry_id=eid, submitted_by=UUID(current_user.user_id)
+                    )
+                elif payload.action == "APPROVE":
+                    res = await approve_and_post_journal_entry(
+                        db, journal_entry_id=eid, approver_id=UUID(current_user.user_id)
+                    )
+                else:
+                    res = await reject_journal_entry(
+                        db,
+                        journal_entry_id=eid,
+                        rejected_by=UUID(current_user.user_id),
+                        reason=payload.reason.strip() if payload.reason else "Bulk rejected",
+                    )
+            succeeded += 1
+            results.append(
+                {
+                    "entry_id": eid_str,
+                    "entry_no": res.get("entry_no") or entry_no,
+                    "status": res.get("status"),
+                    "ok": True,
+                    "error": None,
+                }
+            )
+        except HTTPException as exc:
+            failed += 1
+            results.append(
+                {
+                    "entry_id": eid_str,
+                    "entry_no": entry_no,
+                    "status": "FAILED",
+                    "ok": False,
+                    "error": str(exc.detail),
+                }
+            )
+        except Exception as exc:
+            failed += 1
+            results.append(
+                {
+                    "entry_id": eid_str,
+                    "entry_no": entry_no,
+                    "status": "FAILED",
+                    "ok": False,
+                    "error": str(exc),
+                }
+            )
+
+    await db.commit()
+    return {
+        "action": payload.action,
+        "total_requested": len(unique_ids),
+        "succeeded_count": succeeded,
+        "failed_count": failed,
+        "results": results,
+    }
 
 
 @subledgers_router.post("/journals/{entry_id}/submit")

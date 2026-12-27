@@ -11,10 +11,13 @@ import {
 } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMotionStudio";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 import SuperAdminCommercialConsole from "./SuperAdminCommercialConsole";
 import {
@@ -544,6 +547,59 @@ export default function SuperAdminDashboard({
 
   const baseDomain = process.env.NEXT_PUBLIC_BASE_DOMAIN || "edu-ye.online";
 
+  const tenantSel = useBulkSelection(filteredSchools, (s) => s.id);
+  const [tenantBulkBusy, setTenantBulkBusy] = useState(false);
+
+  async function handleBulkTenantExport(format: "XLSX" | "CSV", onlySelected = false) {
+    setTenantBulkBusy(true);
+    setOpsError(null);
+    setOpsBanner(null);
+    try {
+      const { filename } = await downloadBulkBinary("/api/v1/super-admin/tenants/bulk-export", {
+        locale,
+        body: {
+          format,
+          tenant_ids: onlySelected && tenantSel.selectedCount > 0 ? tenantSel.selectedIds : undefined,
+          status: tenantStatusFilter || undefined,
+        },
+        fallbackFilename: `platform_tenants.${format.toLowerCase()}`,
+      });
+      setOpsBanner(isAr ? `تم تصدير بيانات المؤسسات بنجاح: ${filename}` : `Exported tenants: ${filename}`);
+    } catch (err: unknown) {
+      setOpsError(err instanceof Error ? err.message : "Tenant export failed.");
+    } finally {
+      setTenantBulkBusy(false);
+    }
+  }
+
+  async function handleBulkTenantStatus(newStatus: "ACTIVE" | "SUSPENDED") {
+    if (tenantSel.selectedCount === 0) return;
+    setTenantBulkBusy(true);
+    setOpsError(null);
+    setOpsBanner(null);
+    try {
+      const res = await clientApiFetch<{ updated_count: number; failed_count: number }>(
+        "/api/v1/super-admin/tenants/bulk-status",
+        {
+          method: "POST",
+          locale,
+          body: JSON.stringify({ tenant_ids: tenantSel.selectedIds, new_status: newStatus }),
+        },
+      );
+      setOpsBanner(
+        isAr
+          ? `تم تحديث حالة ${res.updated_count} مؤسسة إلى ${newStatus} (فشل: ${res.failed_count}).`
+          : `Updated ${res.updated_count} tenant(s) to ${newStatus} (failed: ${res.failed_count}).`,
+      );
+      tenantSel.clearSelection();
+      await refreshTenants();
+    } catch (err: unknown) {
+      setOpsError(err instanceof Error ? err.message : "Bulk tenant status update failed.");
+    } finally {
+      setTenantBulkBusy(false);
+    }
+  }
+
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <NextPersistentTopbar
@@ -899,6 +955,55 @@ export default function SuperAdminDashboard({
               addLabelEn="Provision New School"
               onAdd={() => setShowProvisionModal(true)}
               onRefresh={refreshTenants}
+              extraActions={
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={tenantBulkBusy}
+                    onClick={() => void handleBulkTenantExport("XLSX", false)}
+                    className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    {isAr ? "📊 تصدير المؤسسات XLSX" : "📊 Export Tenants XLSX"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tenantBulkBusy}
+                    onClick={() => void handleBulkTenantExport("CSV", false)}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {isAr ? "📄 تصدير CSV" : "📄 Export CSV"}
+                  </button>
+                </div>
+              }
+            />
+
+            <BulkActionBar
+              isAr={isAr}
+              selectedCount={tenantSel.selectedCount}
+              totalMatchingCount={filteredSchools.length}
+              onSelectAllMatching={() => tenantSel.selectAllMatching(filteredSchools.map((s) => s.id))}
+              onClear={tenantSel.clearSelection}
+              busy={tenantBulkBusy}
+              onExportXlsx={() => void handleBulkTenantExport("XLSX", true)}
+              onExportCsv={() => void handleBulkTenantExport("CSV", true)}
+              workflowActions={[
+                {
+                  id: "bulk-activate",
+                  labelAr: "تفعيل المؤسسات المحددة",
+                  labelEn: "Bulk Activate",
+                  icon: "✓",
+                  tone: "emerald",
+                  onClick: () => void handleBulkTenantStatus("ACTIVE"),
+                },
+                {
+                  id: "bulk-suspend",
+                  labelAr: "تعليق المؤسسات المحددة",
+                  labelEn: "Bulk Suspend",
+                  icon: "⏸",
+                  tone: "amber",
+                  onClick: () => void handleBulkTenantStatus("SUSPENDED"),
+                },
+              ]}
             />
 
             <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
@@ -917,6 +1022,14 @@ export default function SuperAdminDashboard({
                 <table className="w-full text-start text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 dark:border-white/10 dark:bg-slate-800">
                     <tr>
+                      <th className="w-10 px-3 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all tenants"
+                          checked={tenantSel.allVisibleSelected}
+                          onChange={tenantSel.selectAllVisible}
+                        />
+                      </th>
                       <th className="px-5 py-3">{isAr ? "المؤسسة" : "Institution"}</th>
                       <th className="px-5 py-3">{isAr ? "النطاق" : "Domain / Subdomain"}</th>
                       <th className="px-5 py-3">{isAr ? "القطاع والنوع" : "Sector & Type"}</th>
@@ -927,7 +1040,14 @@ export default function SuperAdminDashboard({
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                     {filteredSchools.map((school) => (
-                      <tr key={school.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <tr key={school.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${tenantSel.isSelected(school.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
+                        <td className="px-3 py-3.5">
+                          <input
+                            type="checkbox"
+                            checked={tenantSel.isSelected(school.id)}
+                            onChange={() => tenantSel.toggleOne(school.id)}
+                          />
+                        </td>
                         <td className="px-5 py-3.5">
                           <div className="font-semibold">{isAr ? school.name_ar : school.name_en}</div>
                           <div className="text-xs text-slate-500">{isAr ? school.name_en : school.name_ar}</div>

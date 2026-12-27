@@ -1326,9 +1326,10 @@ async def list_students_directory(
         LEFT JOIN LATERAL (
             SELECT se1.*
             FROM student_enrollments se1
+            WHERE se1.student_id = s.id
             ORDER BY se1.enrolled_at DESC
             LIMIT 1
-        ) se ON se.student_id = s.id
+        ) se ON TRUE
         LEFT JOIN campuses c ON c.id = se.campus_id
         LEFT JOIN academic_years ay ON ay.id = se.academic_year_id
         LEFT JOIN programs_or_grades pg ON pg.id = se.program_grade_id
@@ -2634,6 +2635,545 @@ async def get_portal_overview(
         "payment_gateways": [dict(g) for g in gateways],
         "courses": [dict(c) for c in courses],
         "live_sessions": [dict(s) for s in live_sessions],
+    }
+
+
+# ------------------------------------------------------------------
+# Phase B: Transactional Bulk Student & Admissions Operations
+# ------------------------------------------------------------------
+class BulkAssignSectionRequest(BaseModel):
+    student_ids: list[UUID] = Field(..., min_length=1, max_length=500)
+    program_grade_id: UUID
+    section_id: UUID
+    academic_year_id: UUID | None = None
+    auto_assign_roll: bool = True
+
+
+class BulkPromoteStudentsRequest(BaseModel):
+    student_ids: list[UUID] = Field(..., min_length=1, max_length=500)
+    target_academic_year_id: UUID
+    target_program_grade_id: UUID
+    target_section_id: UUID | None = None
+    mark_previous_promoted: bool = True
+
+
+class BulkAdmissionsDecisionRequest(BaseModel):
+    application_ids: list[UUID] = Field(..., min_length=1, max_length=200)
+    decision: Literal["APPROVE", "APPROVE_ENROLL", "ENROLL", "ACCEPT", "REJECT"]
+    section_id: UUID | None = None
+    rejection_reason: str | None = Field(default=None, max_length=500)
+    auto_advance_to_accepted: bool = True
+
+
+@sis_router.post("/api/v1/sis/students/bulk-assign-section")
+async def bulk_assign_students_section(
+    payload: BulkAssignSectionRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Atomically assigns or transfers selected students into a target Grade & Section."""
+    sec_row = (
+        await db.execute(
+            text(
+                """
+                SELECT sec.id::text AS id, sec.name_en, sec.name_ar, sec.capacity,
+                       COALESCE(sec.gender_scope, 'MIXED') AS gender_scope,
+                       sec.program_grade_id::text AS program_grade_id,
+                       sec.academic_year_id::text AS academic_year_id,
+                       pg.campus_id::text AS campus_id
+                FROM sections sec
+                JOIN programs_or_grades pg ON pg.id = sec.program_grade_id
+                WHERE sec.id = CAST(:sid AS uuid)
+                FOR UPDATE OF sec
+                """
+            ),
+            {"sid": str(payload.section_id)},
+        )
+    ).mappings().first()
+    if not sec_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target section not found.")
+    if sec_row["program_grade_id"] != str(payload.program_grade_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target section does not belong to the specified program/grade.",
+        )
+    if payload.academic_year_id and sec_row["academic_year_id"] != str(payload.academic_year_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target section does not belong to the specified academic year.",
+        )
+
+    target_campus_id = sec_row["campus_id"]
+    target_year_id = sec_row["academic_year_id"]
+    assert_campus_access(current_user, target_campus_id)
+
+    unique_ids = list(dict.fromkeys(str(sid) for sid in payload.student_ids))
+    stu_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, s.admission_no, s.full_name_en, s.full_name_ar,
+                       s.gender, s.status,
+                       se.campus_id::text AS current_campus_id,
+                       se.section_id::text AS current_section_id
+                FROM students s
+                LEFT JOIN LATERAL (
+                    SELECT campus_id, section_id
+                    FROM student_enrollments
+                    WHERE student_id = s.id
+                    ORDER BY enrolled_at DESC
+                    LIMIT 1
+                ) se ON TRUE
+                WHERE s.id = ANY(CAST(:sids AS uuid[]))
+                FOR UPDATE OF s
+                """
+            ),
+            {"sids": unique_ids},
+        )
+    ).mappings().all()
+    if len(stu_rows) != len(unique_ids):
+        found = {r["id"] for r in stu_rows}
+        missing = [x for x in unique_ids if x not in found]
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Some students were not found: {', '.join(missing[:5])}",
+        )
+
+    for st in stu_rows:
+        if st["current_campus_id"]:
+            assert_campus_access(current_user, st["current_campus_id"])
+        validate_section_gender_compatibility(st["gender"], sec_row["gender_scope"])
+
+    # Count students already in this section for this year vs net additions
+    already_in_sec = int(
+        (
+            await db.execute(
+                text(
+                    """
+                    SELECT COUNT(*)
+                    FROM student_enrollments
+                    WHERE section_id = CAST(:sec_id AS uuid)
+                      AND academic_year_id = CAST(:yid AS uuid)
+                      AND enrollment_status = 'ENROLLED'
+                      AND NOT (student_id = ANY(CAST(:sids AS uuid[])))
+                    """
+                ),
+                {"sec_id": sec_row["id"], "yid": target_year_id, "sids": unique_ids},
+            )
+        ).scalar_one()
+        or 0
+    )
+    if already_in_sec + len(stu_rows) > int(sec_row["capacity"]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Section capacity exceeded: {already_in_sec} existing + {len(stu_rows)} selected "
+                f"> capacity {sec_row['capacity']}."
+            ),
+        )
+
+    next_roll = already_in_sec
+    updated_items: list[dict[str, Any]] = []
+    for st in stu_rows:
+        next_roll += 1
+        roll_no = f"{next_roll:02d}" if payload.auto_assign_roll else None
+        enr = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO student_enrollments (
+                        student_id, campus_id, academic_year_id, program_grade_id,
+                        section_id, roll_number, enrollment_status
+                    )
+                    VALUES (
+                        CAST(:sid AS uuid), CAST(:cid AS uuid), CAST(:yid AS uuid),
+                        CAST(:pgid AS uuid), CAST(:sec_id AS uuid), :roll, 'ENROLLED'
+                    )
+                    ON CONFLICT (student_id, academic_year_id)
+                    DO UPDATE SET
+                        campus_id = EXCLUDED.campus_id,
+                        program_grade_id = EXCLUDED.program_grade_id,
+                        section_id = EXCLUDED.section_id,
+                        roll_number = COALESCE(EXCLUDED.roll_number, student_enrollments.roll_number),
+                        enrollment_status = 'ENROLLED'
+                    RETURNING id::text AS enrollment_id, roll_number, enrollment_status
+                    """
+                ),
+                {
+                    "sid": st["id"],
+                    "cid": target_campus_id,
+                    "yid": target_year_id,
+                    "pgid": str(payload.program_grade_id),
+                    "sec_id": sec_row["id"],
+                    "roll": roll_no,
+                },
+            )
+        ).mappings().one()
+        updated_items.append(
+            {
+                "student_id": st["id"],
+                "admission_no": st["admission_no"],
+                "enrollment_id": enr["enrollment_id"],
+                "roll_number": enr["roll_number"],
+                "enrollment_status": enr["enrollment_status"],
+            }
+        )
+
+    await db.commit()
+    return {
+        "updated_count": len(updated_items),
+        "target_campus_id": target_campus_id,
+        "target_academic_year_id": target_year_id,
+        "target_program_grade_id": str(payload.program_grade_id),
+        "target_section_id": sec_row["id"],
+        "items": updated_items,
+    }
+
+
+@sis_router.post("/api/v1/sis/students/bulk-promote")
+async def bulk_promote_students(
+    payload: BulkPromoteStudentsRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("sis.students.write")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Atomically promotes selected students to a target Academic Year, Grade, and optional Section."""
+    ay_row = (
+        await db.execute(
+            text("SELECT id::text AS id, code FROM academic_years WHERE id = CAST(:yid AS uuid)"),
+            {"yid": str(payload.target_academic_year_id)},
+        )
+    ).mappings().first()
+    if not ay_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target academic year not found.")
+
+    pg_row = (
+        await db.execute(
+            text("SELECT id::text AS id, campus_id::text AS campus_id, name_en FROM programs_or_grades WHERE id = CAST(:pgid AS uuid)"),
+            {"pgid": str(payload.target_program_grade_id)},
+        )
+    ).mappings().first()
+    if not pg_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target program/grade not found.")
+
+    target_campus_id = pg_row["campus_id"]
+    assert_campus_access(current_user, target_campus_id)
+
+    sec_row = None
+    if payload.target_section_id is not None:
+        sec_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, capacity, COALESCE(gender_scope, 'MIXED') AS gender_scope,
+                           program_grade_id::text AS program_grade_id,
+                           academic_year_id::text AS academic_year_id
+                    FROM sections
+                    WHERE id = CAST(:sid AS uuid)
+                    FOR UPDATE
+                    """
+                ),
+                {"sid": str(payload.target_section_id)},
+            )
+        ).mappings().first()
+        if not sec_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target section not found.")
+        if (
+            sec_row["program_grade_id"] != str(payload.target_program_grade_id)
+            or sec_row["academic_year_id"] != str(payload.target_academic_year_id)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Target section does not match the target academic year and grade.",
+            )
+
+    unique_ids = list(dict.fromkeys(str(sid) for sid in payload.student_ids))
+    stu_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT s.id::text AS id, s.admission_no, s.gender, s.status,
+                       se.campus_id::text AS current_campus_id
+                FROM students s
+                LEFT JOIN LATERAL (
+                    SELECT campus_id FROM student_enrollments
+                    WHERE student_id = s.id ORDER BY enrolled_at DESC LIMIT 1
+                ) se ON TRUE
+                WHERE s.id = ANY(CAST(:sids AS uuid[]))
+                FOR UPDATE OF s
+                """
+            ),
+            {"sids": unique_ids},
+        )
+    ).mappings().all()
+    if len(stu_rows) != len(unique_ids):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="One or more selected students were not found.")
+
+    for st in stu_rows:
+        if st["current_campus_id"]:
+            assert_campus_access(current_user, st["current_campus_id"])
+        if sec_row is not None:
+            validate_section_gender_compatibility(st["gender"], sec_row["gender_scope"])
+
+    base_roll = 0
+    if sec_row is not None:
+        base_roll = int(
+            (
+                await db.execute(
+                    text(
+                        """
+                        SELECT COUNT(*) FROM student_enrollments
+                        WHERE section_id = CAST(:sec_id AS uuid)
+                          AND academic_year_id = CAST(:yid AS uuid)
+                          AND enrollment_status = 'ENROLLED'
+                          AND NOT (student_id = ANY(CAST(:sids AS uuid[])))
+                        """
+                    ),
+                    {"sec_id": sec_row["id"], "yid": ay_row["id"], "sids": unique_ids},
+                )
+            ).scalar_one()
+            or 0
+        )
+        if base_roll + len(stu_rows) > int(sec_row["capacity"]):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Target section capacity exceeded ({base_roll} + {len(stu_rows)} > {sec_row['capacity']}).",
+            )
+
+    promoted_items: list[dict[str, Any]] = []
+    for idx, st in enumerate(stu_rows, start=1):
+        if payload.mark_previous_promoted:
+            await db.execute(
+                text(
+                    """
+                    UPDATE student_enrollments
+                    SET enrollment_status = 'PROMOTED'
+                    WHERE student_id = CAST(:sid AS uuid)
+                      AND academic_year_id <> CAST(:yid AS uuid)
+                      AND enrollment_status = 'ENROLLED'
+                    """
+                ),
+                {"sid": st["id"], "yid": ay_row["id"]},
+            )
+        roll_no = f"{base_roll + idx:02d}" if sec_row is not None else None
+        enr = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO student_enrollments (
+                        student_id, campus_id, academic_year_id, program_grade_id,
+                        section_id, roll_number, enrollment_status
+                    )
+                    VALUES (
+                        CAST(:sid AS uuid), CAST(:cid AS uuid), CAST(:yid AS uuid),
+                        CAST(:pgid AS uuid), CAST(:sec_id AS uuid), :roll, 'ENROLLED'
+                    )
+                    ON CONFLICT (student_id, academic_year_id)
+                    DO UPDATE SET
+                        campus_id = EXCLUDED.campus_id,
+                        program_grade_id = EXCLUDED.program_grade_id,
+                        section_id = EXCLUDED.section_id,
+                        roll_number = COALESCE(EXCLUDED.roll_number, student_enrollments.roll_number),
+                        enrollment_status = 'ENROLLED'
+                    RETURNING id::text AS enrollment_id, roll_number, enrollment_status
+                    """
+                ),
+                {
+                    "sid": st["id"],
+                    "cid": target_campus_id,
+                    "yid": ay_row["id"],
+                    "pgid": pg_row["id"],
+                    "sec_id": sec_row["id"] if sec_row else None,
+                    "roll": roll_no,
+                },
+            )
+        ).mappings().one()
+        promoted_items.append(
+            {
+                "student_id": st["id"],
+                "admission_no": st["admission_no"],
+                "enrollment_id": enr["enrollment_id"],
+                "roll_number": enr["roll_number"],
+                "enrollment_status": enr["enrollment_status"],
+            }
+        )
+
+    await db.commit()
+    return {
+        "promoted_count": len(promoted_items),
+        "target_academic_year_id": ay_row["id"],
+        "target_academic_year_code": ay_row["code"],
+        "target_program_grade_id": pg_row["id"],
+        "target_section_id": sec_row["id"] if sec_row else None,
+        "items": promoted_items,
+    }
+
+
+@sis_router.post("/api/v1/sis/admissions/bulk-decision")
+async def bulk_decide_admissions(
+    payload: BulkAdmissionsDecisionRequest,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(require_permission("sis.admissions.approve")),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Bulk approve/enroll, accept, or reject selected admission applications with campus ABAC & state checks."""
+    unique_ids = list(dict.fromkeys(payload.application_ids))
+
+    # First verify campus ABAC across all referenced applications (never silently bypass ABAC)
+    app_campuses = (
+        await db.execute(
+            text(
+                "SELECT id::text AS id, campus_id::text AS campus_id FROM admission_applications WHERE id = ANY(CAST(:aids AS uuid[]))"
+            ),
+            {"aids": [str(a) for a in unique_ids]},
+        )
+    ).mappings().all()
+    for ac in app_campuses:
+        assert_campus_access(current_user, ac["campus_id"])
+
+    results: list[dict[str, Any]] = []
+    succeeded = 0
+    failed = 0
+
+    for app_id in unique_ids:
+        try:
+            async with db.begin_nested():
+                app_row = (
+                    await db.execute(
+                        text(
+                            "SELECT id::text AS id, application_no, campus_id::text AS campus_id, status, public_zoning_code FROM admission_applications WHERE id = CAST(:aid AS uuid) FOR UPDATE"
+                        ),
+                        {"aid": str(app_id)},
+                    )
+                ).mappings().first()
+                if not app_row:
+                    raise HTTPException(status_code=404, detail="Admission application not found.")
+                assert_campus_access(current_user, app_row["campus_id"])
+
+                if payload.decision == "REJECT":
+                    validate_admission_transition(
+                        app_row["status"],
+                        "REJECTED",
+                        institution_sector=tenant.institution_sector,
+                    )
+                    await db.execute(
+                        text(
+                            """
+                            UPDATE admission_applications
+                            SET status = 'REJECTED',
+                                reviewed_by = CAST(:uid AS uuid),
+                                updated_at = NOW()
+                            WHERE id = CAST(:aid AS uuid)
+                            """
+                        ),
+                        {"uid": current_user.user_id, "aid": app_row["id"]},
+                    )
+                    results.append(
+                        {
+                            "application_id": app_row["id"],
+                            "application_no": app_row["application_no"],
+                            "status": "REJECTED",
+                            "ok": True,
+                            "error": None,
+                        }
+                    )
+                elif payload.decision == "ACCEPT":
+                    if app_row["status"] != "ACCEPTED":
+                        if payload.auto_advance_to_accepted and app_row["status"] in {"INQUIRY", "APPLIED", "DOC_REVIEW", "EXAM"}:
+                            validate_admission_sector_rules(
+                                tenant.institution_sector,
+                                public_zoning_code=app_row["public_zoning_code"],
+                                require_zoning_now=False,
+                            )
+                        else:
+                            validate_admission_transition(
+                                app_row["status"],
+                                "ACCEPTED",
+                                institution_sector=tenant.institution_sector,
+                            )
+                        await db.execute(
+                            text(
+                                """
+                                UPDATE admission_applications
+                                SET status = 'ACCEPTED',
+                                    reviewed_by = CAST(:uid AS uuid),
+                                    updated_at = NOW()
+                                WHERE id = CAST(:aid AS uuid)
+                                """
+                            ),
+                            {"uid": current_user.user_id, "aid": app_row["id"]},
+                        )
+                    results.append(
+                        {
+                            "application_id": app_row["id"],
+                            "application_no": app_row["application_no"],
+                            "status": "ACCEPTED",
+                            "ok": True,
+                            "error": None,
+                        }
+                    )
+                else:  # APPROVE | APPROVE_ENROLL | ENROLL
+                    if app_row["status"] in {"INQUIRY", "APPLIED", "DOC_REVIEW", "EXAM"} and payload.auto_advance_to_accepted:
+                        await db.execute(
+                            text(
+                                """
+                                UPDATE admission_applications
+                                SET status = 'ACCEPTED',
+                                    reviewed_by = CAST(:uid AS uuid),
+                                    updated_at = NOW()
+                                WHERE id = CAST(:aid AS uuid)
+                                """
+                            ),
+                            {"uid": current_user.user_id, "aid": app_row["id"]},
+                        )
+                    enrolled = await approve_and_enroll_application(
+                        application_id=app_id,
+                        payload=ApplicationApprovePayload(section_id=payload.section_id),
+                        tenant=tenant,
+                        current_user=current_user,
+                        db=db,
+                    )
+                    results.append(
+                        {
+                            "application_id": app_row["id"],
+                            "application_no": app_row["application_no"],
+                            "status": "ENROLLED",
+                            "student_id": enrolled["student_id"],
+                            "admission_no": enrolled["admission_no"],
+                            "ok": True,
+                            "error": None,
+                        }
+                    )
+                succeeded += 1
+        except HTTPException as exc:
+            failed += 1
+            results.append(
+                {
+                    "application_id": str(app_id),
+                    "application_no": None,
+                    "status": "FAILED",
+                    "ok": False,
+                    "error": str(exc.detail),
+                }
+            )
+        except Exception as exc:
+            failed += 1
+            results.append(
+                {
+                    "application_id": str(app_id),
+                    "application_no": None,
+                    "status": "FAILED",
+                    "ok": False,
+                    "error": str(exc),
+                }
+            )
+
+    await db.commit()
+    return {
+        "decision": payload.decision,
+        "total_requested": len(unique_ids),
+        "succeeded_count": succeeded,
+        "failed_count": failed,
+        "results": results,
     }
 
 

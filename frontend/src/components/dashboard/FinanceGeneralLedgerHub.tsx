@@ -4,10 +4,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
+  BulkActionBar,
   ConfirmDeleteModal,
   CrudEmptyState,
   CrudModal,
   CrudToolbar,
+  downloadBulkBinary,
+  useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
 
 type GlTab = "coa" | "journals" | "statements" | "ledger" | "fx";
@@ -748,6 +751,54 @@ export default function FinanceGeneralLedgerHub({
     { id: "fx", ar: "العملات وأسعار الصرف (FX Rates)", en: "FX Rates" },
   ];
 
+  const journalSel = useBulkSelection(journals, (j) => j.id);
+  const [jeBulkBusy, setJeBulkBusy] = useState(false);
+
+  async function handleBulkJournalAction(action: "SUBMIT" | "APPROVE" | "REJECT") {
+    if (journalSel.selectedCount === 0) return;
+    let reason: string | undefined;
+    if (action === "REJECT") {
+      const promptMsg = isAr ? "سبب رفض القيود المحددة (4 أحرف على الأقل):" : "Rejection reason (min 4 chars):";
+      const val = window.prompt(promptMsg);
+      if (!val || val.trim().length < 4) return;
+      reason = val.trim();
+    }
+    setJeBulkBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const res = await clientApiFetch<{
+        succeeded_count: number;
+        failed_count: number;
+        results: Array<{ entry_no?: string; ok: boolean; error?: string }>;
+      }>("/api/v1/finance/journals/bulk-action", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ entry_ids: journalSel.selectedIds, action, reason }),
+      });
+      const failedMsgs = res.results
+        .filter((r) => !r.ok && r.error)
+        .slice(0, 3)
+        .map((r) => `${r.entry_no || "JE"}: ${r.error}`)
+        .join(" | ");
+      if (res.succeeded_count > 0) {
+        setNotice(
+          isAr
+            ? `تم تنفيذ (${action}): نجح ${res.succeeded_count}، تعذر ${res.failed_count}${failedMsgs ? ` (${failedMsgs})` : ""}`
+            : `Bulk journal (${action}): ${res.succeeded_count} succeeded, ${res.failed_count} failed${failedMsgs ? ` (${failedMsgs})` : ""}`,
+        );
+      } else if (failedMsgs) {
+        setErrorMsg(failedMsgs);
+      }
+      journalSel.clearSelection();
+      await refreshActiveTab();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Bulk journal action failed.");
+    } finally {
+      setJeBulkBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4 text-xs">
       {/* Tabs */}
@@ -807,6 +858,9 @@ export default function FinanceGeneralLedgerHub({
             }}
             onRefresh={refreshActiveTab}
             refreshing={loading}
+            bulkModuleKey="coa_accounts"
+            bulkCampusId={effectiveCampusId}
+            onBulkComplete={refreshActiveTab}
           />
           <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
             {!coaData || coaData.tree.length === 0 ? (
@@ -878,6 +932,9 @@ export default function FinanceGeneralLedgerHub({
             }}
             onRefresh={refreshActiveTab}
             refreshing={loading}
+            bulkModuleKey="journal_entries"
+            bulkCampusId={effectiveCampusId}
+            onBulkComplete={refreshActiveTab}
             extraActions={
               <div className="flex flex-wrap items-center gap-1.5">
                 <select
@@ -896,6 +953,62 @@ export default function FinanceGeneralLedgerHub({
             }
           />
 
+          <BulkActionBar
+            isAr={isAr}
+            selectedCount={journalSel.selectedCount}
+            totalMatchingCount={journals.length}
+            onSelectAllMatching={() => journalSel.selectAllMatching(journals.map((j) => j.id))}
+            onClear={journalSel.clearSelection}
+            busy={jeBulkBusy}
+            onExportXlsx={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/journal_entries", {
+                locale,
+                body: { format: "XLSX", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "journal_entries.xlsx",
+              }).catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+            }
+            onExportCsv={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/journal_entries", {
+                locale,
+                body: { format: "CSV", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "journal_entries.csv",
+              }).catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+            }
+            onPrintPdfPack={() =>
+              void downloadBulkBinary("/api/v1/documents/bulk/export/journal_entries", {
+                locale,
+                body: { format: "PDF", campus_id: effectiveCampusId || undefined },
+                fallbackFilename: "journal_entries.pdf",
+              }).catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
+            }
+            workflowActions={[
+              {
+                id: "je-submit",
+                labelAr: "إرسال للاعتماد (SUBMIT)",
+                labelEn: "Bulk Submit",
+                icon: "↗",
+                tone: "primary",
+                onClick: () => void handleBulkJournalAction("SUBMIT"),
+              },
+              {
+                id: "je-approve",
+                labelAr: "اعتماد وترحيل (SoD)",
+                labelEn: "Bulk Approve (SoD)",
+                icon: "✓",
+                tone: "emerald",
+                onClick: () => void handleBulkJournalAction("APPROVE"),
+              },
+              {
+                id: "je-reject",
+                labelAr: "رفض جماعي (SoD)",
+                labelEn: "Bulk Reject (SoD)",
+                icon: "✕",
+                tone: "rose",
+                onClick: () => void handleBulkJournalAction("REJECT"),
+              },
+            ]}
+          />
+
           <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
             {journals.length === 0 ? (
               <CrudEmptyState
@@ -909,6 +1022,9 @@ export default function FinanceGeneralLedgerHub({
               <table className="w-full text-start">
                 <thead className="bg-slate-50 text-[11px] dark:bg-slate-800">
                   <tr>
+                    <th className="w-10 px-3 py-2.5">
+                      <input type="checkbox" checked={journalSel.allVisibleSelected} onChange={journalSel.selectAllVisible} />
+                    </th>
                     <th className="px-3 py-2.5">{isAr ? "رقم القيد" : "Entry No"}</th>
                     <th className="px-3 py-2.5">{isAr ? "التاريخ" : "Date"}</th>
                     <th className="px-3 py-2.5">{isAr ? "المصدر" : "Source"}</th>
@@ -921,7 +1037,10 @@ export default function FinanceGeneralLedgerHub({
                 </thead>
                 <tbody className="divide-y dark:divide-white/5">
                   {journals.map((j) => (
-                    <tr key={j.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <tr key={j.id} className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 ${journalSel.isSelected(j.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
+                      <td className="px-3 py-2">
+                        <input type="checkbox" checked={journalSel.isSelected(j.id)} onChange={() => journalSel.toggleOne(j.id)} />
+                      </td>
                       <td className="px-3 py-2 font-mono font-bold text-indigo-700 dark:text-indigo-400">
                         <button type="button" onClick={() => openJournalDetail(j.id)} className="hover:underline">
                           {j.entry_no}
