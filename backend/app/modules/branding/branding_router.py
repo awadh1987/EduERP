@@ -344,6 +344,7 @@ async def get_public_branding(
     if not row:
         return {
             "slug": tenant.slug,
+            "institution_type": tenant.institution_type,
             "brand_name_en": tenant.branding_config.get("brand_name_en")
             or tenant.slug.replace("-", " ").title(),
             "brand_name_ar": tenant.branding_config.get("brand_name_ar") or tenant.slug,
@@ -357,7 +358,7 @@ async def get_public_branding(
             "hide_platform_branding": tenant.hide_platform_branding,
         }
 
-    return {"slug": tenant.slug, **dict(row)}
+    return {"slug": tenant.slug, "institution_type": tenant.institution_type, **dict(row)}
 
 
 @branding_router.put("")

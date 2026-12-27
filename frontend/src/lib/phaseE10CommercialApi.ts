@@ -1,4 +1,5 @@
 import { clientApiFetch } from "./api";
+import type { InstitutionTypeCatalogItem } from "./institutionTerms";
 
 export type NextSaasBillingCycle = "MONTHLY" | "ANNUAL" | "TERM";
 export type NextSaasSectorScope = "PRIVATE" | "PUBLIC" | "BOTH";
@@ -361,14 +362,46 @@ export function validateNextCustomDomain(rawDomain: string): {
 }
 
 // ------------------------------------------------------------------
-// Public School Self-Registration APIs (Phase E10.2)
+// Public Tenant Self-Registration APIs (Phase E10.2)
 // ------------------------------------------------------------------
+export interface NextPublicOnboardingCatalogResponse {
+  plans: NextSaasPlan[];
+  require_otp: boolean;
+  institution_types: InstitutionTypeCatalogItem[];
+}
+
+export async function fetchPublicOnboardingCatalogApi(
+  locale: "ar" | "en" = "ar",
+): Promise<NextPublicOnboardingCatalogResponse> {
+  const res = await clientApiFetch<
+    NextSaasPlan[] | Partial<NextPublicOnboardingCatalogResponse>
+  >("/api/v1/public/onboarding/plans", {
+    method: "GET",
+    locale,
+  });
+  if (Array.isArray(res)) {
+    return {
+      plans: res,
+      require_otp: false,
+      institution_types: [],
+    };
+  }
+  return {
+    plans: Array.isArray(res?.plans) ? res.plans : [],
+    require_otp: Boolean(res?.require_otp),
+    institution_types: Array.isArray(res?.institution_types) ? res.institution_types : [],
+  };
+}
+
 export async function checkSchoolSlugApi(slug: string, locale: "ar" | "en" = "ar") {
   return clientApiFetch<{
     slug: string;
     available: boolean;
     live_url?: string;
+    suggested_url?: string | null;
     reason?: string;
+    message_en?: string;
+    message_ar?: string;
   }>(`/api/v1/public/onboarding/check-slug?slug=${encodeURIComponent(slug)}`, {
     method: "GET",
     locale,
@@ -381,12 +414,19 @@ export async function registerSchoolTenantApi(
   locale: "ar" | "en" = "ar",
 ) {
   return clientApiFetch<{
+    request_id?: string;
     registration_token: string;
     slug: string;
+    institution_type?: string;
     status: string;
-    live_url: string;
+    progress_percent?: number;
+    current_step?: string;
+    otp_required?: boolean;
+    celery_task_id?: string | null;
+    live_url?: string;
+    live_url_preview?: string;
     custom_domain?: string | null;
-    dns_instructions?: Record<string, string> | null;
+    dns_instructions?: Record<string, unknown> | null;
     dev_otp_code?: string;
   }>("/api/v1/public/onboarding/register", {
     method: "POST",

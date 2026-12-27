@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch, type SchoolLandingData } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   NextBulkImportExportModal,
   NextPersistentTopbar,
@@ -154,8 +155,13 @@ export default function SchoolAdminDashboard({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [activeCampusId, setActiveCampusId] = useState("");
   const [activeYearId, setActiveYearId] = useState("");
+  const [institutionType, setInstitutionType] = useState<string>(brand.institution_type || "K12_SCHOOL");
   const [billingStatus, setBillingStatus] = useState<NextSubscriptionStatus>("ACTIVE");
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  const termsAr = useMemo(() => getInstitutionTerms(institutionType, "ar"), [institutionType]);
+  const termsEn = useMemo(() => getInstitutionTerms(institutionType, "en"), [institutionType]);
+  const terms = isAr ? termsAr : termsEn;
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -293,6 +299,11 @@ export default function SchoolAdminDashboard({
     clientApiFetch<{ entitlements?: { status?: NextSubscriptionStatus } }>("/api/v1/billing/subscription", { locale })
       .then((res) => {
         if (res?.entitlements?.status) setBillingStatus(res.entitlements.status);
+      })
+      .catch(() => {});
+    clientApiFetch<{ institution_type?: string }>("/api/v1/tenant/bootstrap", { locale })
+      .then((res) => {
+        if (res?.institution_type) setInstitutionType(res.institution_type);
       })
       .catch(() => {});
   }, [locale, refreshApprovalsCount]);
@@ -830,6 +841,16 @@ export default function SchoolAdminDashboard({
     return templates.filter((t) => !q || JSON.stringify(t).toLowerCase().includes(q));
   }, [templates, tplSearch]);
 
+  const navLabelFor = useCallback(
+    (m: (typeof MODULE_NAV)[number], lang: "ar" | "en") => {
+      if (m.id === "academic_grades") {
+        return lang === "ar" ? termsAr.academicUnits : termsEn.academicUnits;
+      }
+      return lang === "ar" ? m.label_ar : m.label_en;
+    },
+    [termsAr.academicUnits, termsEn.academicUnits],
+  );
+
   const currentNav = MODULE_NAV.find((m) => m.id === activeModule) || MODULE_NAV[0];
   const sidebarContent = (
     <div className="flex h-full flex-col overflow-y-auto bg-white p-4 dark:bg-slate-900">
@@ -837,10 +858,17 @@ export default function SchoolAdminDashboard({
         <div className="text-sm font-bold" style={{ color: "var(--brand-primary)" }}>
           {isAr ? brand.brand_name_ar : brand.brand_name_en}
         </div>
+        <div className="mt-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+          {terms.entityTypeLabel}
+        </div>
         <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
-          <Link href="/" target="_blank" className="hover:underline">{isAr ? "موقع المدرسة ↗" : "Public Site ↗"}</Link>
+          <Link href="/" target="_blank" className="hover:underline">
+            {terms.publicSiteLabel} ↗
+          </Link>
           <span>·</span>
-          <Link href="/portal" className="hover:underline">{isAr ? "بوابة الأسرة" : "Portal"}</Link>
+          <Link href="/portal" className="hover:underline">
+            {terms.portalTitle}
+          </Link>
         </div>
       </div>
 
@@ -870,7 +898,7 @@ export default function SchoolAdminDashboard({
                     : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                 }`}
               >
-                <span>{isAr ? m.label_ar : m.label_en}</span>
+                <span>{navLabelFor(m, locale)}</span>
                 {m.id === "approvals" && pendingApprovalsCount > 0 && (
                   <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                     {pendingApprovalsCount}
@@ -902,8 +930,8 @@ export default function SchoolAdminDashboard({
         <NextPersistentTopbar
           titleAr={brand.brand_name_ar}
           titleEn={brand.brand_name_en}
-          subtitleAr={currentNav.label_ar}
-          subtitleEn={currentNav.label_en}
+          subtitleAr={`${termsAr.dashboardSubtitle} · ${navLabelFor(currentNav, "ar")}`}
+          subtitleEn={`${termsEn.dashboardSubtitle} · ${navLabelFor(currentNav, "en")}`}
           aiModuleScope={activeModule}
           pendingApprovalsCount={pendingApprovalsCount}
           onOpenApprovals={() => setActiveModule("approvals")}
@@ -917,8 +945,8 @@ export default function SchoolAdminDashboard({
           }}
           extraCommands={MODULE_NAV.map((m) => ({
             id: m.id,
-            labelEn: m.label_en,
-            labelAr: m.label_ar,
+            labelEn: navLabelFor(m, "en"),
+            labelAr: navLabelFor(m, "ar"),
             onRun: () => setActiveModule(m.id),
           }))}
           rightSlot={

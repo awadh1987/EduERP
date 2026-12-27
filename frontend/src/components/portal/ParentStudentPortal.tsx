@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { getInstitutionTerms } from "@/lib/institutionTerms";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
@@ -184,6 +185,7 @@ interface ChatMessageRow {
 
 export default function ParentStudentPortal() {
   const { locale, dir, isAr, brand } = useLocale();
+  const [institutionType, setInstitutionType] = useState<string>(brand.institution_type || "K12_SCHOOL");
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -307,7 +309,12 @@ export default function ParentStudentPortal() {
 
   useEffect(() => {
     loadOverview();
-  }, [loadOverview]);
+    clientApiFetch<{ institution_type?: string }>("/api/v1/tenant/bootstrap", { locale })
+      .then((res) => {
+        if (res?.institution_type) setInstitutionType(res.institution_type);
+      })
+      .catch(() => {});
+  }, [loadOverview, locale]);
 
   useEffect(() => {
     if (portalTab !== "messages") return;
@@ -529,11 +536,16 @@ export default function ParentStudentPortal() {
     }
   }
 
+  const termsAr = getInstitutionTerms(institutionType, "ar");
+  const termsEn = getInstitutionTerms(institutionType, "en");
+
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <NextPersistentTopbar
-        titleAr={`${brand.brand_name_ar} — بوابة الأسرة والطالب والمعلم`}
-        titleEn={`${brand.brand_name_en} — Family, Student & Teacher Portal`}
+        titleAr={`${brand.brand_name_ar} — ${termsAr.portalTitle}`}
+        titleEn={`${brand.brand_name_en} — ${termsEn.portalTitle}`}
+        subtitleAr={termsAr.entityTypeLabel}
+        subtitleEn={termsEn.entityTypeLabel}
         hideTenantSelectors
         rightSlot={
           isStaff ? (

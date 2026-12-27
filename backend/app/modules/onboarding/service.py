@@ -73,7 +73,93 @@ MIN_POSTGRES_MAJOR_VERSION: Final[int] = 16
 MIN_POSTGRES_VERSION_NUM: Final[int] = 160000
 
 ALLOWED_SECTORS: Final[frozenset[str]] = frozenset({"PRIVATE", "PUBLIC"})
-ALLOWED_INSTITUTION_TYPES: Final[frozenset[str]] = frozenset({"K12", "COLLEGE", "MULTI_CAMPUS"})
+CANONICAL_INSTITUTION_TYPES: Final[tuple[str, ...]] = (
+    "K12_SCHOOL",
+    "COLLEGE_UNIVERSITY",
+    "MULTI_CAMPUS_GROUP",
+    "TRAINING_INSTITUTE",
+    "KINDERGARTEN_NURSERY",
+)
+LEGACY_INSTITUTION_TYPE_ALIASES: Final[dict[str, str]] = {
+    "K12": "K12_SCHOOL",
+    "COLLEGE": "COLLEGE_UNIVERSITY",
+    "MULTI_CAMPUS": "MULTI_CAMPUS_GROUP",
+}
+ALLOWED_INSTITUTION_TYPES: Final[frozenset[str]] = frozenset(
+    {
+        *CANONICAL_INSTITUTION_TYPES,
+        *LEGACY_INSTITUTION_TYPE_ALIASES.keys(),
+    }
+)
+INSTITUTION_TYPES_CATALOG: Final[tuple[dict[str, Any], ...]] = (
+    {
+        "code": "K12_SCHOOL",
+        "legacy_code": "K12",
+        "label_ar": "مدرسة تعليم عام (K-12)",
+        "label_en": "K-12 School",
+        "description_ar": "مدارس التعليم الأساسي والثانوي (الابتدائية، الإعدادية، الثانوية)",
+        "description_en": "Primary, middle, and high schools with grades and sections",
+        "example_name_ar": "مدارس الأمل الدولية",
+        "example_name_en": "Al-Amal International School",
+        "example_slug": "alamal-school",
+        "icon": "school",
+    },
+    {
+        "code": "COLLEGE_UNIVERSITY",
+        "legacy_code": "COLLEGE",
+        "label_ar": "كلية أو جامعة",
+        "label_en": "College / University",
+        "description_ar": "جامعات وكليات أكاديمية وتخصصات جامعية وساعات معتمدة",
+        "description_en": "Higher education colleges, faculties, majors, and academic credits",
+        "example_name_ar": "جامعة المستقبل الأهلية",
+        "example_name_en": "Al-Mustaqbal University",
+        "example_slug": "mustaqbal-uni",
+        "icon": "university",
+    },
+    {
+        "code": "MULTI_CAMPUS_GROUP",
+        "legacy_code": "MULTI_CAMPUS",
+        "label_ar": "مجموعة تعليمية متعددة الفروع",
+        "label_en": "Multi-Campus Educational Group",
+        "description_ar": "شبكة مدارس أو فروع تعليمية متعددة بإدارة مركزية موحدة",
+        "description_en": "Multi-branch educational group with unified central governance",
+        "example_name_ar": "مجموعة الرواد التعليمية",
+        "example_name_en": "Al-Ruwad Educational Group",
+        "example_slug": "alruwad-group",
+        "icon": "campuses",
+    },
+    {
+        "code": "TRAINING_INSTITUTE",
+        "legacy_code": None,
+        "label_ar": "معهد تدريبي أو مهني",
+        "label_en": "Training Institute",
+        "description_ar": "معاهد اللغات، التدريب التقني والمهني، والبرامج والدبلومات",
+        "description_en": "Vocational, language, and professional training centers & bootcamps",
+        "example_name_ar": "معهد الإبداع للتدريب التقني",
+        "example_name_en": "Ibdaa Technical Training Institute",
+        "example_slug": "ibdaa-institute",
+        "icon": "institute",
+    },
+    {
+        "code": "KINDERGARTEN_NURSERY",
+        "legacy_code": None,
+        "label_ar": "روضة أطفال أو حضانة",
+        "label_en": "Kindergarten / Nursery",
+        "description_ar": "رياض الأطفال والتمهيدي ورعاية الطفولة المبكرة",
+        "description_en": "Early childhood education, preschool, kindergarten, and nursery",
+        "example_name_ar": "روضة براعم المستقبل",
+        "example_name_en": "Future Buds Kindergarten",
+        "example_slug": "future-buds-kg",
+        "icon": "kindergarten",
+    },
+)
+
+
+def get_institution_types_catalog() -> list[dict[str, Any]]:
+    """Returns bilingual AR/EN metadata for all supported educational institution types."""
+    return [dict(item) for item in INSTITUTION_TYPES_CATALOG]
+
+
 ALLOWED_DB_HOSTING_MODES: Final[frozenset[str]] = frozenset({"MANAGED_CLUSTER", "EXTERNAL_POSTGRES"})
 CUSTOM_DOMAIN_STATUSES: Final[frozenset[str]] = frozenset(
     {"NOT_CONFIGURED", "PENDING_DNS", "DNS_VERIFIED", "TLS_ACTIVE", "FAILED"}
@@ -312,9 +398,14 @@ def hash_onboarding_otp(raw_otp: str) -> str:
     return hashlib.sha256((raw_otp or "").strip().encode("utf-8")).hexdigest()
 
 
+def generate_registration_token() -> str:
+    """Generates a CSPRNG registration token without issuing an OTP code."""
+    return f"reg_{secrets.token_urlsafe(32)}"
+
+
 def generate_registration_secrets() -> tuple[str, str, str]:
     """Generates `(registration_token, raw_otp_6_digits, otp_code_hash)` using CSPRNG."""
-    registration_token = f"reg_{secrets.token_urlsafe(32)}"
+    registration_token = generate_registration_token()
     raw_otp = f"{secrets.randbelow(1_000_000):06d}"
     return registration_token, raw_otp, hash_onboarding_otp(raw_otp)
 

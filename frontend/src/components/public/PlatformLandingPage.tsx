@@ -22,9 +22,9 @@ const CAPABILITIES = [
     titleEn: "Database-per-Tenant Isolation",
     titleAr: "عزل كامل بقواعد بيانات مستقلة",
     bodyEn:
-      "Every school runs in an isolated PostgreSQL database behind PgBouncer with external DB wizard and AES-256 GFS backups.",
+      "Every educational institution runs in an isolated PostgreSQL database behind PgBouncer with external DB wizard and AES-256 GFS backups.",
     bodyAr:
-      "كل مدرسة تعمل بقاعدة بيانات PostgreSQL مستقلة عبر PgBouncer مع دعم الخوادم الخارجية والنسخ الاحتياطي المشفر.",
+      "كل منشأة تعليمية تعمل بقاعدة بيانات PostgreSQL مستقلة عبر PgBouncer مع دعم الخوادم الخارجية والنسخ الاحتياطي المشفر.",
   },
   {
     num: "02.",
@@ -56,8 +56,8 @@ const CAPABILITIES = [
 ];
 
 export default function PlatformLandingPage({
-  platformNameEn = "School Education Cloud",
-  platformNameAr = "سحابة التعليم المدرسي",
+  platformNameEn = "EduCloud ERP",
+  platformNameAr = "سحابة التعليم المؤسسي",
   logoLightUrl,
   motionConfig,
 }: PlatformLandingPageProps) {
@@ -68,9 +68,11 @@ export default function PlatformLandingPage({
 
   useEffect(() => {
     let active = true;
-    clientApiFetch<NextSaasPlan[]>("/api/v1/public/onboarding/plans", { locale })
-      .then((rows) => {
-        if (active) setPlans(Array.isArray(rows) ? rows : []);
+    clientApiFetch<NextSaasPlan[] | { plans?: NextSaasPlan[] }>("/api/v1/public/onboarding/plans", { locale })
+      .then((res) => {
+        if (!active) return;
+        const rows = Array.isArray(res) ? res : Array.isArray(res?.plans) ? res.plans : [];
+        setPlans(rows);
       })
       .catch(() => {
         if (active) setPlans([]);
@@ -100,7 +102,7 @@ export default function PlatformLandingPage({
               />
             ) : (
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-xs font-extrabold text-white">
-                SE
+                EC
               </span>
             )}
             <span>{title}</span>
@@ -114,7 +116,7 @@ export default function PlatformLandingPage({
               {isAr ? "الباقات والأسعار" : "Plans & Pricing"}
             </a>
             <Link href="/register-school" className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">
-              {isAr ? "سجّل مدرستك" : "Register School"}
+              {isAr ? "تسجيل منشأة تعليمية" : "Register Institution"}
             </Link>
             <Link href="/login" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
               {isAr ? "تسجيل الدخول" : "Sign In"}
@@ -140,7 +142,7 @@ export default function PlatformLandingPage({
               href="/register-school"
               className="shrink-0 whitespace-nowrap rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90"
             >
-              {isAr ? "سجّل مدرستك الآن" : "Register Your School"}
+              {isAr ? "تسجيل منشأة تعليمية جديدة" : "Register Educational Institution"}
             </Link>
           </div>
         </div>
@@ -151,8 +153,8 @@ export default function PlatformLandingPage({
         locale={locale}
         scope="platform"
         secondaryCta={{
-          labelEn: "Register Your School",
-          labelAr: "سجّل مدرستك الآن",
+          labelEn: "Register Educational Institution",
+          labelAr: "تسجيل منشأة تعليمية جديدة",
           href: "/register-school",
         }}
       />
@@ -162,7 +164,7 @@ export default function PlatformLandingPage({
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
             <div className="text-2xl font-extrabold tabular-nums">100%</div>
             <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
-              {isAr ? "عزل قواعد البيانات لكل مدرسة" : "Database-per-Tenant Isolation"}
+              {isAr ? "عزل قواعد البيانات لكل منشأة" : "Database-per-Tenant Isolation"}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
@@ -206,12 +208,12 @@ export default function PlatformLandingPage({
           <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
             <div>
               <h2 className="text-2xl font-extrabold">
-                {isAr ? "باقات الاشتراك السحابي للمدارس والجامعات" : "Live Institutional SaaS Plans"}
+                {isAr ? "باقات الاشتراك السحابي للمنشآت التعليمية" : "Live Institutional SaaS Plans"}
               </h2>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                 {isAr
-                  ? "أسعار وباقات مباشرة من قاعدة بيانات المنصة مع فترة تجريبية مجانية."
-                  : "Live pricing from the Control Plane with free trial provisioning and dedicated tenant DBs."}
+                  ? "إطلاق نظامك التعليمي المعزول للمدارس والجامعات والمعاهد بأسعار شفافة وفترة تجريبية مجانية."
+                  : "Launch your isolated institutional ERP for schools, universities, and institutes with free trial provisioning."}
               </p>
             </div>
             <Link
@@ -278,7 +280,7 @@ export default function PlatformLandingPage({
 
       <footer className="border-t border-slate-200 bg-white px-6 py-10 dark:border-white/10 dark:bg-slate-900">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-4 text-xs text-slate-500 sm:flex-row sm:items-center">
-          <div>
+          <div suppressHydrationWarning>
             © {new Date().getFullYear()} {title} (edu-ye.online)
           </div>
           <div className="flex items-center gap-4">
@@ -286,7 +288,7 @@ export default function PlatformLandingPage({
               {isAr ? "تسجيل الدخول" : "Login"}
             </Link>
             <Link href="/register-school" className="hover:underline">
-              {isAr ? "سجّل مدرستك" : "Register School"}
+              {isAr ? "تسجيل منشأة تعليمية جديدة" : "Register Educational Institution"}
             </Link>
             <Link href="/super-admin" className="hover:underline">
               {isAr ? "إدارة المنصة" : "Super Admin"}

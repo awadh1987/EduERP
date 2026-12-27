@@ -70,8 +70,8 @@ async function fetchPlatformMotion(): Promise<{
     // Offline fallback
   }
   return {
-    platform_name_en: "School Education Cloud",
-    platform_name_ar: "سحابة التعليم المدرسي",
+    platform_name_en: "EduCloud ERP",
+    platform_name_ar: "سحابة التعليم المؤسسي",
     logo_light_url: "/media/platform/branding/logo-light.svg",
     landing_motion_config: buildDefaultNextPlatformDeck(),
   };

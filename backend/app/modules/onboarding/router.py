@@ -36,6 +36,7 @@ from app.core.billing_gate import (
     invalidate_billing_entitlements_cache,
     load_tenant_entitlements,
 )
+from app.core.config import settings
 from app.core.security import AuthenticatedUser, hash_password, require_permission
 from app.core.state_machines import validate_uuidv4_idempotency_key
 from app.core.tenancy import (
@@ -64,6 +65,8 @@ from app.modules.onboarding.service import (
     evaluate_slug_availability,
     generate_domain_verification_token,
     generate_registration_secrets,
+    generate_registration_token,
+    get_institution_types_catalog,
     get_platform_base_domain,
     live_lookup_domain_dns_and_tls,
     probe_external_postgres_readiness,
@@ -146,7 +149,16 @@ class PublicOnboardingRegisterRequest(BaseModel):
         default="PRIVATE",
         validation_alias=AliasChoices("sector", "institution_sector"),
     )
-    institution_type: Literal["K12", "COLLEGE", "MULTI_CAMPUS"] = "K12"
+    institution_type: Literal[
+        "K12_SCHOOL",
+        "COLLEGE_UNIVERSITY",
+        "MULTI_CAMPUS_GROUP",
+        "TRAINING_INSTITUTE",
+        "KINDERGARTEN_NURSERY",
+        "K12",
+        "COLLEGE",
+        "MULTI_CAMPUS",
+    ] = "K12_SCHOOL"
     default_locale: Literal["ar", "en"] = "ar"
     currency_code: str = Field(default="USD", min_length=3, max_length=3)
 
@@ -191,8 +203,8 @@ class TenantCustomDomainUpsertRequest(BaseModel):
 @public_onboarding_router.get("/plans")
 async def list_public_saas_plans(
     sector: str | None = Query(default=None, pattern="^(PRIVATE|PUBLIC)$"),
-) -> list[dict[str, Any]]:
-    """Public unauthenticated active SaaS plans catalog for the landing page & registration wizard."""
+) -> dict[str, Any]:
+    """Public unauthenticated active SaaS plans catalog, OTP flag, and institution types."""
     conds = ["is_active = TRUE"]
     params: dict[str, Any] = {}
     if sector:
@@ -224,7 +236,11 @@ async def list_public_saas_plans(
             if item.get(dec_key) is not None:
                 item[dec_key] = float(item[dec_key])
         out.append(item)
-    return out
+    return {
+        "plans": out,
+        "require_otp": bool(settings.ONBOARDING_REQUIRE_OTP),
+        "institution_types": get_institution_types_catalog(),
+    }
 
 
 @public_onboarding_router.post("/probe-external-db")
@@ -309,8 +325,8 @@ async def register_public_school_tenant(
             await ctrl_db.execute(
                 text(
                     """
-                    SELECT registration_token, slug, status, progress_percent, current_step,
-                           custom_domain, dns_instructions_json, live_url, otp_expires_at
+                    SELECT id::text AS id, registration_token, slug, status, progress_percent, current_step,
+                           custom_domain, dns_instructions_json, live_url, otp_expires_at, celery_task_id
                     FROM tenant_registrations
                     WHERE idempotency_key = :ikey
                     LIMIT 1
@@ -322,17 +338,22 @@ async def register_public_school_tenant(
 
     if existing_reg:
         response.status_code = status.HTTP_200_OK
+        replay_otp_required = existing_reg["status"] == "PENDING_VERIFICATION"
+        replay_live_url = existing_reg["live_url"] or build_tenant_live_url(existing_reg["slug"])
         return {
+            "request_id": existing_reg.get("id") or existing_reg["registration_token"],
             "registration_token": existing_reg["registration_token"],
             "slug": existing_reg["slug"],
             "status": existing_reg["status"],
             "progress_percent": existing_reg["progress_percent"],
             "current_step": existing_reg["current_step"],
-            "live_url_preview": existing_reg["live_url"]
-            or build_tenant_live_url(existing_reg["slug"]),
+            "otp_required": replay_otp_required,
+            "celery_task_id": existing_reg.get("celery_task_id"),
+            "live_url": replay_live_url,
+            "live_url_preview": replay_live_url,
             "custom_domain": existing_reg["custom_domain"],
             "dns_instructions": existing_reg["dns_instructions_json"],
-            "verification_channel": "EMAIL",
+            "verification_channel": "EMAIL" if replay_otp_required else None,
             "poll_url": f"/api/v1/public/onboarding/status/{existing_reg['registration_token']}",
             "idempotent_replay": True,
         }
@@ -545,21 +566,36 @@ async def register_public_school_tenant(
             verification_token=domain_verify_token,
         )
 
-    # 10. Generate CSPRNG registration token & OTP, hash secrets, persist & enqueue notification_outbox
-    reg_token, raw_otp, otp_hash = generate_registration_secrets()
+    # 10. Persist registration: either 6-digit OTP flow OR immediate verified provisioning when OTP is suspended
+    require_otp = bool(settings.ONBOARDING_REQUIRE_OTP)
     admin_pwd_hash = hash_password(payload.admin_password)
-    otp_expires_at = datetime.now(timezone.utc) + timedelta(minutes=REGISTRATION_OTP_TTL_MINUTES)
     admin_name_en = (payload.admin_full_name_en or f"{payload.school_name_en.strip()} Administrator")[:255]
     admin_name_ar = (payload.admin_full_name_ar or f"مدير {payload.school_name_ar.strip()}")[:255]
     live_url_preview = build_tenant_live_url(slug)
 
-    otp_msg = build_bilingual_onboarding_otp_notification(
-        school_name_en=payload.school_name_en.strip(),
-        school_name_ar=payload.school_name_ar.strip(),
-        slug=slug,
-        raw_otp=raw_otp,
-        expires_minutes=REGISTRATION_OTP_TTL_MINUTES,
-    )
+    if require_otp:
+        reg_token, raw_otp, otp_hash = generate_registration_secrets()
+        otp_expires_at: datetime | None = datetime.now(timezone.utc) + timedelta(
+            minutes=REGISTRATION_OTP_TTL_MINUTES
+        )
+        initial_status = "PENDING_VERIFICATION"
+        initial_progress = 15
+        initial_step = "AWAITING_OTP_VERIFICATION"
+        otp_msg = build_bilingual_onboarding_otp_notification(
+            school_name_en=payload.school_name_en.strip(),
+            school_name_ar=payload.school_name_ar.strip(),
+            slug=slug,
+            raw_otp=raw_otp,
+            expires_minutes=REGISTRATION_OTP_TTL_MINUTES,
+        )
+    else:
+        reg_token = generate_registration_token()
+        otp_hash = None
+        otp_expires_at = None
+        initial_status = "QUEUED"
+        initial_progress = 25
+        initial_step = "QUEUED_FOR_PROVISIONING"
+        otp_msg = None
 
     async with ControlSessionLocal() as ctrl_db:
         reg_row = (
@@ -573,7 +609,7 @@ async def register_public_school_tenant(
                         admin_full_name_en, admin_full_name_ar, admin_email, admin_phone, admin_password_hash,
                         saas_plan_code, coupon_code, db_hosting_mode, external_db_config_encrypted,
                         custom_domain, custom_domain_verification_token,
-                        otp_code_hash, otp_expires_at,
+                        otp_code_hash, otp_expires_at, verified_at,
                         status, progress_percent, current_step,
                         live_url, dns_instructions_json, client_ip
                     )
@@ -584,8 +620,8 @@ async def register_public_school_tenant(
                         :admin_en, :admin_ar, :admin_email, :admin_phone, :pwd_hash,
                         :plan_code, :coupon_code, :db_mode, :ext_db_enc,
                         :custom_domain, :dom_token,
-                        :otp_hash, :otp_exp,
-                        'PENDING_VERIFICATION', 15, 'AWAITING_OTP_VERIFICATION',
+                        :otp_hash, :otp_exp, :verified_at,
+                        :init_status, :init_progress, :init_step,
                         :live_url, CAST(:dns_json AS jsonb), :client_ip
                     )
                     RETURNING id::text AS id, registration_token, slug, status, progress_percent, current_step
@@ -614,6 +650,10 @@ async def register_public_school_tenant(
                     "dom_token": domain_verify_token,
                     "otp_hash": otp_hash,
                     "otp_exp": otp_expires_at,
+                    "verified_at": None if require_otp else datetime.now(timezone.utc),
+                    "init_status": initial_status,
+                    "init_progress": initial_progress,
+                    "init_step": initial_step,
                     "live_url": live_url_preview,
                     "dns_json": json.dumps(dns_instructions) if dns_instructions else None,
                     "client_ip": client_ip,
@@ -621,32 +661,33 @@ async def register_public_school_tenant(
             )
         ).mappings().one()
 
-        await ctrl_db.execute(
-            text(
-                """
-                INSERT INTO notification_outbox (
-                    registration_id, channel, recipient, subject, body, status, metadata_json, scheduled_at
-                )
-                VALUES (
-                    CAST(:reg_id AS uuid), 'EMAIL', :recipient, :subject, :body,
-                    'QUEUED', CAST(:meta AS jsonb), NOW()
-                )
-                """
-            ),
-            {
-                "reg_id": reg_row["id"],
-                "recipient": email_norm,
-                "subject": otp_msg["subject"],
-                "body": otp_msg["body"],
-                "meta": json.dumps(
-                    {
-                        "purpose": "TENANT_SELF_REGISTRATION_OTP",
-                        "slug": slug,
-                        "registration_token": reg_token,
-                    }
+        if require_otp and otp_msg is not None:
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO notification_outbox (
+                        registration_id, channel, recipient, subject, body, status, metadata_json, scheduled_at
+                    )
+                    VALUES (
+                        CAST(:reg_id AS uuid), 'EMAIL', :recipient, :subject, :body,
+                        'QUEUED', CAST(:meta AS jsonb), NOW()
+                    )
+                    """
                 ),
-            },
-        )
+                {
+                    "reg_id": reg_row["id"],
+                    "recipient": email_norm,
+                    "subject": otp_msg["subject"],
+                    "body": otp_msg["body"],
+                    "meta": json.dumps(
+                        {
+                            "purpose": "TENANT_SELF_REGISTRATION_OTP",
+                            "slug": slug,
+                            "registration_token": reg_token,
+                        }
+                    ),
+                },
+            )
 
         await ctrl_db.execute(
             text(
@@ -670,6 +711,7 @@ async def register_public_school_tenant(
                         "saas_plan_code": plan_code,
                         "db_hosting_mode": payload.db_hosting_mode,
                         "custom_domain": normalized_custom_domain,
+                        "otp_required": require_otp,
                         "client_ip": client_ip,
                     }
                 ),
@@ -677,22 +719,47 @@ async def register_public_school_tenant(
         )
         await ctrl_db.commit()
 
-    return {
+    celery_task_id: str | None = None
+    if not require_otp:
+        celery_task_id = _enqueue_self_registration_provisioning_task(reg_row["registration_token"])
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE tenant_registrations
+                    SET celery_task_id = :task_id,
+                        updated_at = NOW()
+                    WHERE id = CAST(:rid AS uuid)
+                    """
+                ),
+                {"task_id": celery_task_id, "rid": reg_row["id"]},
+            )
+            await ctrl_db.commit()
+
+    result_payload: dict[str, Any] = {
+        "request_id": reg_row["id"],
         "registration_token": reg_row["registration_token"],
         "slug": reg_row["slug"],
+        "institution_type": payload.institution_type,
         "status": reg_row["status"],
         "progress_percent": reg_row["progress_percent"],
         "current_step": reg_row["current_step"],
+        "otp_required": require_otp,
+        "live_url": live_url_preview,
         "live_url_preview": live_url_preview,
         "db_hosting_mode": payload.db_hosting_mode,
         "external_db_probe": external_probe_summary,
         "custom_domain": normalized_custom_domain,
         "dns_instructions": dns_instructions,
-        "verification_channel": "EMAIL",
-        "otp_expires_in_minutes": REGISTRATION_OTP_TTL_MINUTES,
+        "verification_channel": "EMAIL" if require_otp else None,
         "poll_url": f"/api/v1/public/onboarding/status/{reg_row['registration_token']}",
         "idempotent_replay": False,
     }
+    if require_otp:
+        result_payload["otp_expires_in_minutes"] = REGISTRATION_OTP_TTL_MINUTES
+    else:
+        result_payload["celery_task_id"] = celery_task_id
+    return result_payload
 
 
 @public_onboarding_router.post("/verify")

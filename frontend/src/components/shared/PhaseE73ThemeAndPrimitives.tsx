@@ -120,8 +120,8 @@ export interface NextPlatformBrandingState {
 }
 
 const DEFAULT_NEXT_PLATFORM_BRANDING: NextPlatformBrandingState = {
-  platform_name_en: "School Education Cloud",
-  platform_name_ar: "سحابة التعليم المدرسي",
+  platform_name_en: "EduCloud ERP",
+  platform_name_ar: "سحابة التعليم المؤسسي",
   logo_light_url: "/media/platform/branding/logo-light.svg",
   logo_dark_url: "/media/platform/branding/logo-dark.svg",
   favicon_url: "/media/platform/branding/favicon.svg",
@@ -160,16 +160,11 @@ function upsertLink(rel: string, href: string) {
 export function NextThemeAndOverlayProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname() || "/";
   const { isAr, brand } = useLocale();
-  const [theme, setThemeState] = useState<NextThemePresetId>(() => {
-    if (typeof window === "undefined") return "obsidian-glass";
-    try {
-      const attr = document.documentElement.getAttribute("data-theme");
-      if (attr) return normalizeNextTheme(attr);
-      return normalizeNextTheme(window.localStorage.getItem(NEXT_THEME_STORAGE_KEY));
-    } catch {
-      return "obsidian-glass";
-    }
-  });
+  // Keep initial SSR and first client render 100% deterministic to prevent React #418 hydration mismatches.
+  // The inline ZERO_FOUC_THEME_SCRIPT in <head> already sets <html data-theme> before paint.
+  const [theme, setThemeState] = useState<NextThemePresetId>("obsidian-glass");
+  const [mounted, setMounted] = useState(false);
+  const [clientHostname, setClientHostname] = useState<string | null>(null);
   const [platformBranding, setPlatformBranding] = useState<NextPlatformBrandingState>(
     DEFAULT_NEXT_PLATFORM_BRANDING,
   );
@@ -177,15 +172,31 @@ export function NextThemeAndOverlayProvider({ children }: { children: ReactNode 
   const [overlayMsg, setOverlayMsg] = useState({ en: "Processing...", ar: "جاري المعالجة..." });
   const prevPathRef = useRef<string>(pathname);
 
+  useEffect(() => {
+    try {
+      const attr = document.documentElement.getAttribute("data-theme");
+      const stored = attr || window.localStorage.getItem(NEXT_THEME_STORAGE_KEY);
+      if (stored) {
+        setThemeState(normalizeNextTheme(stored));
+      }
+      setClientHostname(window.location.hostname || null);
+    } catch {
+      // ignore storage access errors
+    } finally {
+      setMounted(true);
+    }
+  }, []);
+
   const isDark = theme === "obsidian-glass" || theme === "aurora-slate-glass";
   const isPlatformScope =
     pathname.startsWith("/super-admin") ||
-    (typeof window !== "undefined" &&
-      (window.location.hostname === "edu-ye.online" ||
-        window.location.hostname === "www.edu-ye.online"));
+    brand.slug === "platform" ||
+    clientHostname === "edu-ye.online" ||
+    clientHostname === "www.edu-ye.online";
 
-  // Sync theme to <html data-theme="..." class="dark"> + localStorage
+  // Sync theme to <html data-theme="..." class="dark"> + localStorage only after mount
   useEffect(() => {
+    if (!mounted) return;
     const el = document.documentElement;
     el.setAttribute("data-theme", theme);
     if (isDark) el.classList.add("dark");
@@ -195,7 +206,7 @@ export function NextThemeAndOverlayProvider({ children }: { children: ReactNode 
     } catch {
       // ignore storage quota errors
     }
-  }, [theme, isDark]);
+  }, [theme, isDark, mounted]);
 
   // Dynamic <title>, <link rel="icon">, <link rel="apple-touch-icon">, manifest per isolated scope
   useEffect(() => {

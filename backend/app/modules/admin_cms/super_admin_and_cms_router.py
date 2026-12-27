@@ -150,7 +150,10 @@ class TenantProvisionRequest(BaseModel):
     custom_domain: str | None = None
     name_en: str = Field(min_length=2, max_length=255)
     name_ar: str = Field(min_length=2, max_length=255)
-    institution_type: str = Field(default="K12", pattern="^(K12|COLLEGE|MULTI_CAMPUS)$")
+    institution_type: str = Field(
+        default="K12_SCHOOL",
+        pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
+    )
     institution_sector: str = Field(default="PRIVATE", pattern="^(PRIVATE|PUBLIC)$")
     deployment_mode: str = Field(default="CLOUD", pattern="^(CLOUD|SELF_HOSTED|HYBRID_EDGE)$")
     default_locale: str = Field(default="ar", pattern="^(ar|en)$")
@@ -929,7 +932,10 @@ class TenantPatchRequest(BaseModel):
     name_en: str | None = Field(default=None, min_length=2, max_length=255)
     name_ar: str | None = Field(default=None, min_length=2, max_length=255)
     custom_domain: str | None = None
-    institution_type: str | None = Field(default=None, pattern="^(K12|COLLEGE|MULTI_CAMPUS)$")
+    institution_type: str | None = Field(
+        default=None,
+        pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
+    )
     institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC)$")
     currency_code: str | None = Field(default=None, min_length=3, max_length=3)
     hide_platform_branding: bool | None = None

@@ -73,6 +73,7 @@ from app.modules.onboarding.router import (  # noqa: E402
     check_slug_availability,
     configure_tenant_external_db,
     delete_tenant_custom_domain,
+    list_public_saas_plans,
     poll_public_registration_status,
     register_public_school_tenant,
     register_rate_limiter,
@@ -84,6 +85,7 @@ from app.modules.onboarding.router import (  # noqa: E402
     verify_tenant_custom_domain,
 )
 from app.modules.onboarding.service import (  # noqa: E402
+    CANONICAL_INSTITUTION_TYPES,
     LATEST_TENANT_SCHEMA_VERSION,
     OnboardingRateLimiter,
     RESERVED_SLUGS,
@@ -98,6 +100,7 @@ from app.modules.onboarding.service import (  # noqa: E402
     evaluate_slug_availability,
     generate_domain_verification_token,
     generate_registration_secrets,
+    get_institution_types_catalog,
     parse_postgres_major_version,
     probe_external_postgres_readiness,
     provision_self_registered_tenant_async,
@@ -239,10 +242,11 @@ def _fake_admin_user() -> AuthenticatedUser:
 
 
 class _ScriptedResult:
-    def __init__(self, *, first_val=None, one_val=None, scalar_val=None):
+    def __init__(self, *, first_val=None, one_val=None, scalar_val=None, all_val=None):
         self._first_val = first_val
         self._one_val = one_val
         self._scalar_val = scalar_val
+        self._all_val = list(all_val) if all_val is not None else []
 
     def mappings(self):
         return self
@@ -252,6 +256,9 @@ class _ScriptedResult:
 
     def one(self):
         return self._one_val
+
+    def all(self):
+        return self._all_val
 
     def scalar_one(self):
         return self._scalar_val
@@ -996,7 +1003,9 @@ class TestEndToEndSelfRegistrationAndTenantInfra(unittest.TestCase):
         )
 
         resp = Response()
-        with patch("app.modules.onboarding.router.ControlSessionLocal", _SessionFactory([s1, s2, s3])):
+        with patch("app.modules.onboarding.router.ControlSessionLocal", _SessionFactory([s1, s2, s3])), patch.object(
+            tenancy_settings, "ONBOARDING_REQUIRE_OTP", True
+        ):
             reg_out = asyncio.run(
                 register_public_school_tenant(
                     payload=payload,
@@ -1007,6 +1016,8 @@ class TestEndToEndSelfRegistrationAndTenantInfra(unittest.TestCase):
             )
 
         self.assertEqual(reg_out["status"], "PENDING_VERIFICATION")
+        self.assertTrue(reg_out["otp_required"])
+        self.assertEqual(reg_out["request_id"], reg_id)
         self.assertEqual(reg_out["live_url_preview"], "https://alhikma-academy.edu-ye.online")
         self.assertEqual(reg_out["custom_domain"], "erp.alhikma.edu.ye")
         self.assertEqual(reg_out["dns_instructions"]["txt_record"]["host"], "_sec-verify.erp.alhikma.edu.ye")
@@ -1024,6 +1035,7 @@ class TestEndToEndSelfRegistrationAndTenantInfra(unittest.TestCase):
             [
                 _ScriptedResult(
                     first_val={
+                        "id": reg_id,
                         "registration_token": "reg_test_token_1234567890",
                         "slug": "alhikma-academy",
                         "status": "PENDING_VERIFICATION",
@@ -1033,12 +1045,15 @@ class TestEndToEndSelfRegistrationAndTenantInfra(unittest.TestCase):
                         "dns_instructions_json": reg_out["dns_instructions"],
                         "live_url": "https://alhikma-academy.edu-ye.online",
                         "otp_expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
+                        "celery_task_id": None,
                     }
                 )
             ]
         )
         replay_resp = Response()
-        with patch("app.modules.onboarding.router.ControlSessionLocal", _SessionFactory([replay_sess])):
+        with patch("app.modules.onboarding.router.ControlSessionLocal", _SessionFactory([replay_sess])), patch.object(
+            tenancy_settings, "ONBOARDING_REQUIRE_OTP", True
+        ):
             replayed = asyncio.run(
                 register_public_school_tenant(
                     payload=payload,
@@ -1049,6 +1064,7 @@ class TestEndToEndSelfRegistrationAndTenantInfra(unittest.TestCase):
             )
         self.assertEqual(replay_resp.status_code, 200)
         self.assertTrue(replayed["idempotent_replay"])
+        self.assertTrue(replayed["otp_required"])
 
         # Rate-limit enforcement on repeated new registration attempts from same IP
         for _ in range(4):
@@ -1105,6 +1121,154 @@ class TestEndToEndSelfRegistrationAndTenantInfra(unittest.TestCase):
         self.assertEqual(ver_out["status"], "QUEUED")
         self.assertEqual(ver_out["celery_task_id"], "celery-task-abc123")
         self.assertEqual(ver_out["live_url"], "https://alhikma-academy.edu-ye.online")
+
+    def test_onboarding_otp_bypass_and_expanded_institution_types(self) -> None:
+        """Verifies ONBOARDING_REQUIRE_OTP=False skips OTP/outbox, dispatches Celery immediately,
+        and GET /plans + POST /register support all 5 bilingual institution types + legacy aliases."""
+        growth_plan = _plan_dict("GROWTH", allow_external_db=False, allow_custom_domain=True)
+
+        # 1. GET /plans returns require_otp flag and all 5 bilingual institution types
+        plans_sess_false = _ScriptedControlSession([_ScriptedResult(all_val=[growth_plan])])
+        with patch("app.modules.onboarding.router.ControlSessionLocal", _SessionFactory([plans_sess_false])), patch.object(
+            tenancy_settings, "ONBOARDING_REQUIRE_OTP", False
+        ):
+            catalog_false = asyncio.run(list_public_saas_plans(sector=None))
+        self.assertFalse(catalog_false["require_otp"])
+        self.assertEqual(len(catalog_false["plans"]), 1)
+        codes = [item["code"] for item in catalog_false["institution_types"]]
+        self.assertEqual(
+            codes,
+            [
+                "K12_SCHOOL",
+                "COLLEGE_UNIVERSITY",
+                "MULTI_CAMPUS_GROUP",
+                "TRAINING_INSTITUTE",
+                "KINDERGARTEN_NURSERY",
+            ],
+        )
+        for item in catalog_false["institution_types"]:
+            self.assertTrue(item["label_ar"])
+            self.assertTrue(item["label_en"])
+            self.assertTrue(item["description_ar"])
+            self.assertTrue(item["description_en"])
+
+        # Confirm reversible flag flips require_otp=True when enabled
+        plans_sess_true = _ScriptedControlSession([_ScriptedResult(all_val=[growth_plan])])
+        with patch("app.modules.onboarding.router.ControlSessionLocal", _SessionFactory([plans_sess_true])), patch.object(
+            tenancy_settings, "ONBOARDING_REQUIRE_OTP", True
+        ):
+            catalog_true = asyncio.run(list_public_saas_plans(sector=None))
+        self.assertTrue(catalog_true["require_otp"])
+
+        # 2. All 5 canonical institution types + 3 legacy aliases validate in PublicOnboardingRegisterRequest
+        for idx, inst_type in enumerate(
+            (*CANONICAL_INSTITUTION_TYPES, "K12", "COLLEGE", "MULTI_CAMPUS")
+        ):
+            req = PublicOnboardingRegisterRequest(
+                school_name_en=f"Institution {idx}",
+                school_name_ar=f"منشأة تعليمية {idx}",
+                slug=f"inst-demo-{idx}",
+                sector="PRIVATE",
+                institution_type=inst_type,
+                admin_email=f"admin{idx}@inst.edu.ye",
+                admin_password="StrongPassword#2026!",
+                saas_plan_code="GROWTH",
+            )
+            self.assertEqual(req.institution_type, inst_type)
+
+        # Reject invalid institution type
+        with self.assertRaises(Exception):
+            PublicOnboardingRegisterRequest(
+                school_name_en="Bad Inst",
+                school_name_ar="منشأة",
+                slug="bad-inst",
+                sector="PRIVATE",
+                institution_type="UNKNOWN_TYPE",
+                admin_email="admin@bad.edu.ye",
+                admin_password="StrongPassword#2026!",
+                saas_plan_code="GROWTH",
+            )
+
+        # 3. POST /register with ONBOARDING_REQUIRE_OTP=False skips OTP & dispatches Celery right away
+        reg_id = str(uuid.uuid4())
+        ikey = str(uuid.uuid4())
+        payload = PublicOnboardingRegisterRequest(
+            school_name_en="Al-Mustaqbal University",
+            school_name_ar="جامعة المستقبل الأهلية",
+            slug="mustaqbal-uni",
+            sector="PRIVATE",
+            institution_type="COLLEGE_UNIVERSITY",
+            admin_email="dean@mustaqbal.edu.ye",
+            admin_phone="+967771234567",
+            admin_password="StrongPassword#2026!",
+            saas_plan_code="GROWTH",
+            db_hosting_mode="MANAGED_CLUSTER",
+        )
+        s1 = _ScriptedControlSession([_ScriptedResult(first_val=None)])
+        s2 = _ScriptedControlSession(
+            [
+                _ScriptedResult(first_val=growth_plan),
+                _ScriptedResult(first_val=None),
+            ]
+        )
+        s3 = _ScriptedControlSession(
+            [
+                _ScriptedResult(
+                    one_val={
+                        "id": reg_id,
+                        "registration_token": "reg_no_otp_token_9876543210",
+                        "slug": "mustaqbal-uni",
+                        "status": "QUEUED",
+                        "progress_percent": 25,
+                        "current_step": "QUEUED_FOR_PROVISIONING",
+                    }
+                ),
+                _ScriptedResult(),  # platform_audit_logs
+            ]
+        )
+        s4 = _ScriptedControlSession([_ScriptedResult()])  # UPDATE celery_task_id
+
+        resp = Response()
+        with patch("app.modules.onboarding.router.ControlSessionLocal", _SessionFactory([s1, s2, s3, s4])), patch.object(
+            tenancy_settings, "ONBOARDING_REQUIRE_OTP", False
+        ), patch(
+            "app.modules.onboarding.router._enqueue_self_registration_provisioning_task",
+            return_value="celery-immediate-task-777",
+        ) as mock_enqueue:
+            out = asyncio.run(
+                register_public_school_tenant(
+                    payload=payload,
+                    request=_fake_request("203.0.113.55"),
+                    response=resp,
+                    idempotency_key=ikey,
+                )
+            )
+
+        self.assertFalse(out["otp_required"])
+        self.assertEqual(out["request_id"], reg_id)
+        self.assertEqual(out["registration_token"], "reg_no_otp_token_9876543210")
+        self.assertEqual(out["institution_type"], "COLLEGE_UNIVERSITY")
+        self.assertEqual(out["status"], "QUEUED")
+        self.assertEqual(out["celery_task_id"], "celery-immediate-task-777")
+        mock_enqueue.assert_called_once_with("reg_no_otp_token_9876543210")
+
+        # Ensure NO OTP email was inserted into notification_outbox and otp_code_hash was None
+        outbox_calls = [c for c in s3.executed if "INSERT INTO notification_outbox" in c[0]]
+        self.assertEqual(len(outbox_calls), 0)
+        insert_reg_call = [c for c in s3.executed if "INSERT INTO tenant_registrations" in c[0]][0]
+        self.assertIsNone(insert_reg_call[1]["otp_hash"])
+        self.assertIsNotNone(insert_reg_call[1]["verified_at"])
+        self.assertEqual(insert_reg_call[1]["init_status"], "QUEUED")
+        self.assertEqual(insert_reg_call[1]["inst_type"], "COLLEGE_UNIVERSITY")
+
+        # 4. Verify /api/v1/tenant/bootstrap includes institution_type
+        from app.main import tenant_bootstrap
+
+        uni_ctx = _fake_tenant_ctx(slug="mustaqbal-uni")
+        uni_ctx.institution_type = "COLLEGE_UNIVERSITY"
+        bootstrap_resp = asyncio.run(tenant_bootstrap(tenant=uni_ctx))
+        bootstrap_body = json.loads(bootstrap_resp.body.decode("utf-8"))
+        self.assertEqual(bootstrap_body["institution_type"], "COLLEGE_UNIVERSITY")
 
     def test_async_provisioning_worker_and_status_polling(self) -> None:
         reg_token = "reg_async_worker_test_001"

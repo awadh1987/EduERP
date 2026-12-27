@@ -12,6 +12,7 @@ export interface BrandThemeTokens {
 
 export interface SchoolBranding {
   slug: string;
+  institution_type?: string;
   brand_name_en: string;
   brand_name_ar: string;
   logo_light_url: string;
@@ -48,7 +49,7 @@ const DICTIONARY: Record<Locale, Record<string, string>> = {
     uploadTransferSlip: "رفع إيصال الحوالة البنكية",
     saveChanges: "حفظ التغييرات",
     triggerBackup: "إنشاء نسخة احتياطية مشفرة",
-    poweredBy: "مدعوم بواسطة EduERP Cloud",
+    poweredBy: "مدعوم بواسطة سحابة التعليم المؤسسي (EduCloud ERP)",
   },
   en: {
     onlineAdmission: "Online Admission",
@@ -70,7 +71,7 @@ const DICTIONARY: Record<Locale, Record<string, string>> = {
     uploadTransferSlip: "Upload Bank Transfer Slip",
     saveChanges: "Save Changes",
     triggerBackup: "Create Encrypted Backup",
-    poweredBy: "Powered by School Education Cloud",
+    poweredBy: "Powered by EduCloud ERP",
   },
 };
 

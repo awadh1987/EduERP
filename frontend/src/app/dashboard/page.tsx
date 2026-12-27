@@ -48,13 +48,13 @@ export async function generateMetadata(): Promise<Metadata> {
   const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
   if (isApexPlatformHost(host) && !hdrs.get("x-tenant-slug")) {
     return {
-      title: "سحابة التعليم المدرسي | School Education Cloud",
+      title: "سحابة التعليم المؤسسي | EduCloud ERP",
     };
   }
   const brand = await fetchTenantBranding();
   return {
     title: {
-      absolute: `${brand.brand_name_ar} — لوحة الإدارة المدرسية | ${brand.brand_name_en}`,
+      absolute: `${brand.brand_name_ar} — لوحة الإدارة | ${brand.brand_name_en}`,
     },
   };
 }

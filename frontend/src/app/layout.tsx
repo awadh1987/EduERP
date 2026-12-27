@@ -235,14 +235,14 @@ export async function generateMetadata(): Promise<Metadata> {
     const platBrand = await fetchPlatformBranding();
     const title = `${platBrand.brand_name_ar} | ${platBrand.brand_name_en}`;
     const description =
-      "منصة سحابية متعددة المدارس بقواعد بيانات PostgreSQL معزولة، تعليم إلكتروني متكامل، وفصول مباشرة — Multi-tenant School & University ERP Cloud with isolated databases, LMS, and AI Copilot.";
+      "منصة سحابية متعددة المنشآت التعليمية (المدارس، الجامعات، المعاهد، والمجموعات التعليمية) بقواعد بيانات PostgreSQL معزولة، تعليم إلكتروني متكامل، وفصول مباشرة — Multi-tenant Educational Institution ERP Cloud with isolated databases, LMS, and AI Copilot.";
     const ogImageUrl = toAbsoluteUrl("/media/platform/branding/og-image.jpg", origin);
 
     return {
       metadataBase,
       title: {
         default: title,
-        template: "%s — School Education Cloud",
+        template: "%s — EduCloud ERP",
       },
       description,
       alternates: {

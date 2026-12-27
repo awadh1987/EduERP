@@ -282,7 +282,7 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
               </div>
               {isPlatform ? (
                 <Link href="/register-school" className="font-semibold text-indigo-600 hover:underline">
-                  {isAr ? "تسجيل مدرسة جديدة" : "Register New School"}
+                  {isAr ? "تسجيل منشأة تعليمية جديدة" : "Register Educational Institution"}
                 </Link>
               ) : (
                 <Link href="/apply" className="font-medium text-slate-600 hover:underline">
@@ -296,7 +296,7 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
 
       {!brand.hide_platform_branding && (
         <footer className="py-4 text-center text-xs text-slate-400">
-          {isAr ? "مدعوم من سحابة التعليم المدرسي" : "Powered by School Education Cloud"}
+          {isAr ? "مدعوم من سحابة التعليم المؤسسي (EduCloud ERP)" : "Powered by EduCloud ERP"}
         </footer>
       )}
     </div>

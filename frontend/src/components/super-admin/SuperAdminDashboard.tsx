@@ -3,6 +3,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import {
+  INSTITUTION_TYPE_CATALOG,
+  getInstitutionTerms,
+  normalizeInstitutionType,
+  type InstitutionTypeCode,
+} from "@/lib/institutionTerms";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
 import {
   NextActionButton,
@@ -33,7 +39,7 @@ export interface SchoolTenantSummary {
   custom_domain: string | null;
   name_en: string;
   name_ar: string;
-  institution_type: "K12" | "COLLEGE" | "MULTI_CAMPUS";
+  institution_type: InstitutionTypeCode | string;
   institution_sector: "PRIVATE" | "PUBLIC";
   db_host: string;
   db_name: string;
@@ -106,7 +112,7 @@ export default function SuperAdminDashboard({
     name_en: "",
     name_ar: "",
     custom_domain: "",
-    institution_type: "K12",
+    institution_type: "K12_SCHOOL",
     institution_sector: "PRIVATE",
     currency_code: "USD",
     storage_quota_mb: 5120,
@@ -150,7 +156,7 @@ export default function SuperAdminDashboard({
     custom_domain: "",
     name_en: "",
     name_ar: "",
-    institution_type: "K12",
+    institution_type: "K12_SCHOOL",
     institution_sector: "PRIVATE",
     default_locale: "ar",
     currency_code: "USD",
@@ -252,7 +258,7 @@ export default function SuperAdminDashboard({
       name_en: school.name_en,
       name_ar: school.name_ar,
       custom_domain: school.custom_domain || "",
-      institution_type: school.institution_type,
+      institution_type: normalizeInstitutionType(school.institution_type),
       institution_sector: school.institution_sector,
       currency_code: school.currency_code || "USD",
       storage_quota_mb: school.storage_quota_mb || 5120,
@@ -604,10 +610,10 @@ export default function SuperAdminDashboard({
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <NextPersistentTopbar
-        titleAr="سحابة التعليم المدرسي — لوحة Super Admin"
-        titleEn="School Education Cloud — Super Admin"
-        subtitleAr="إدارة قواعد بيانات المدارس المعزولة، مشرفي المنصة، الفوترة، الهوية، الصحة، وسجل التدقيق"
-        subtitleEn="Isolated PostgreSQL DBs, Platform Admins, SaaS Billing, CMS, System Health & Audit Logs"
+        titleAr="سحابة التعليم المؤسسي — لوحة Super Admin"
+        titleEn="EduCloud ERP — Super Admin"
+        subtitleAr="إدارة قواعد بيانات المنشآت التعليمية المعزولة، مشرفي المنصة، الفوترة، الهوية، الصحة، وسجل التدقيق"
+        subtitleEn="Isolated Institutional PostgreSQL DBs, Platform Admins, SaaS Billing, CMS, Health & Audit Logs"
         hideTenantSelectors
         rightSlot={
           <button
@@ -616,7 +622,7 @@ export default function SuperAdminDashboard({
             style={{ backgroundColor: "var(--brand-primary)" }}
             className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90"
           >
-            {isAr ? "+ إنشاء مؤسسة جديدة" : "+ Provision New School"}
+            {isAr ? "+ إنشاء منشأة تعليمية جديدة" : "+ Provision New Institution"}
           </button>
         }
       />
@@ -625,7 +631,7 @@ export default function SuperAdminDashboard({
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 dark:border-white/10 dark:bg-slate-900/70">
           {(
             [
-              ["fleet", "Tenants & Fleet", "المدارس والأسطول"],
+              ["fleet", "Institutions & Fleet", "المنشآت والأسطول"],
               ["platform_users", "Platform Admins", "مشرفو المنصة"],
               ["billing_plans", "Billing, Plans & Gateways", "الفوترة والباقات وبوابات الدفع"],
               ["branding_cms", "Platform Branding & CMS", "هوية المنصة والموقع"],
@@ -955,8 +961,8 @@ export default function SuperAdminDashboard({
                 { value: "PROVISIONING", labelAr: "قيد التجهيز", labelEn: "Provisioning" },
                 { value: "ARCHIVED", labelAr: "مؤرشفة", labelEn: "Archived" },
               ]}
-              addLabelAr="إنشاء مؤسسة جديدة"
-              addLabelEn="Provision New School"
+              addLabelAr="إنشاء منشأة تعليمية جديدة"
+              addLabelEn="Provision New Institution"
               onAdd={() => setShowProvisionModal(true)}
               onRefresh={refreshTenants}
               extraActions={
@@ -1077,7 +1083,9 @@ export default function SuperAdminDashboard({
                         <td className="px-5 py-3.5 text-xs">
                           <span className="font-semibold">{school.institution_sector}</span>
                           <span className="mx-1.5 text-slate-400">·</span>
-                          <span className="text-slate-600">{school.institution_type}</span>
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {getInstitutionTerms(school.institution_type, locale).entityTypeLabel}
+                          </span>
                           <div className="mt-0.5 text-[11px] text-slate-400">
                             {school.storage_quota_mb} MB · {school.currency_code || "USD"}
                           </div>
@@ -1153,31 +1161,33 @@ export default function SuperAdminDashboard({
         )}
       </div>
 
-      {/* Provision New School Modal */}
+      {/* Provision New Institution Modal */}
       <CrudModal
         open={showProvisionModal}
         isAr={isAr}
-        title={isAr ? "تسجيل مؤسسة تعليمية جديدة" : "Provision New School Tenant"}
+        title={isAr ? "تسجيل منشأة تعليمية جديدة" : "Provision New Educational Institution"}
         onClose={() => setShowProvisionModal(false)}
         onSubmit={handleProvision}
-        submitLabelAr="إنشاء المؤسسة"
+        submitLabelAr="إنشاء المنشأة"
         submitLabelEn="Create Tenant"
         busy={submitting}
         error={errorMsg}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="school-slug" className="rounded-lg border px-3 py-2 font-mono" />
-          <input dir="ltr" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })} placeholder="erp.school.edu.ye (optional)" className="rounded-lg border px-3 py-2 font-mono" />
-          <input required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="School Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المدرسة (عربي)" className="rounded-lg border px-3 py-2" />
+          <input required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="institution-slug" className="rounded-lg border px-3 py-2 font-mono" />
+          <input dir="ltr" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })} placeholder="erp.institution.edu.ye (optional)" className="rounded-lg border px-3 py-2 font-mono" />
+          <input required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="Institution Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المنشأة التعليمية (عربي)" className="rounded-lg border px-3 py-2" />
           <select value={form.institution_sector} onChange={(e) => setForm({ ...form, institution_sector: e.target.value })} className="rounded-lg border px-3 py-2">
             <option value="PRIVATE">PRIVATE</option>
             <option value="PUBLIC">PUBLIC</option>
           </select>
           <select value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2">
-            <option value="K12">K12</option>
-            <option value="MULTI_CAMPUS">MULTI_CAMPUS</option>
-            <option value="COLLEGE">COLLEGE</option>
+            {INSTITUTION_TYPE_CATALOG.map((it) => (
+              <option key={it.code} value={it.code}>
+                {isAr ? it.label_ar : it.label_en}
+              </option>
+            ))}
           </select>
           <input value={form.currency_code} onChange={(e) => setForm({ ...form, currency_code: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} className="rounded-lg border px-3 py-2 font-mono" />
           <input type="number" value={form.storage_quota_mb} onChange={(e) => setForm({ ...form, storage_quota_mb: Number(e.target.value) || 5120 })} className="rounded-lg border px-3 py-2" />
@@ -1240,11 +1250,13 @@ export default function SuperAdminDashboard({
             </select>
           </label>
           <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "نوع المؤسسة" : "Type"}</span>
+            <span className="font-semibold text-slate-600">{isAr ? "نوع المنشأة التعليمية" : "Institution Type"}</span>
             <select value={editTenantForm.institution_type} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
-              <option value="K12">K12</option>
-              <option value="MULTI_CAMPUS">MULTI_CAMPUS</option>
-              <option value="COLLEGE">COLLEGE</option>
+              {INSTITUTION_TYPE_CATALOG.map((it) => (
+                <option key={it.code} value={it.code}>
+                  {isAr ? it.label_ar : it.label_en}
+                </option>
+              ))}
             </select>
           </label>
           <label className="space-y-1 sm:col-span-2">

@@ -34,8 +34,8 @@ export interface SchoolLandingData {
 
 export const PLATFORM_DEFAULT_BRANDING: SchoolBranding = {
   slug: "platform",
-  brand_name_en: "School Education Cloud",
-  brand_name_ar: "سحابة التعليم المدرسي",
+  brand_name_en: "EduCloud ERP",
+  brand_name_ar: "سحابة التعليم المؤسسي",
   logo_light_url: "/media/platform/branding/logo-light.svg",
   favicon_url: "/media/platform/branding/favicon.svg",
   apple_touch_icon_url: "/media/platform/branding/apple-touch-icon.png",
@@ -47,8 +47,8 @@ export const PLATFORM_DEFAULT_BRANDING: SchoolBranding = {
 
 export const DEFAULT_BRANDING: SchoolBranding = {
   slug: "",
-  brand_name_en: "School Education Cloud",
-  brand_name_ar: "سحابة التعليم المدرسي",
+  brand_name_en: "EduCloud ERP",
+  brand_name_ar: "سحابة التعليم المؤسسي",
   logo_light_url: "/assets/default-school-logo.svg",
   favicon_url: "/assets/default-school-logo.svg",
   apple_touch_icon_url: "/assets/apple-touch-icon.png",
