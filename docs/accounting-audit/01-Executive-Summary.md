@@ -1,100 +1,152 @@
-# 01 — Executive Summary: Enterprise Accounting & School ERP Audit
+# 01 — Executive Summary / الملخص التنفيذي
 
-**Audit Engagement:** Independent Principal Enterprise Accounting & Financial Systems Audit  
-**Target Platform:** `school-erp-saas` (Multi-Tenant Database-per-School Education ERP — Python 3.12 / FastAPI / SQLAlchemy 2.0 Async / PostgreSQL 16 / PgBouncer / Next.js App Router)  
-**Audit Charter:** `Comprehensive_Accounting_System_Audit_School_ERP_Platform_2.docx` & `School ERP Master Enterprise Specification v2.0`  
-**Audit Scope:** Strict Read-Only End-to-End Trace (`UI -> API -> Service/Domain -> PostgreSQL 16 -> Tests`) across Domains **A through P**  
-**Audit Committee Composition:** IFRS/IAS CPA, Double-Entry GL Architect, PostgreSQL 16 Integrity Engineer, RBAC/Internal Control Auditor, Campus Edge Sync Reliability Specialist  
-**Audit Mode:** Strict Read-Only (Zero code mutations, zero migrations executed, zero files deleted)
+**Engagement:** Independent, read-only Enterprise Accounting & ERP Audit of `/opt/school-erp` (branch `main`, HEAD `fafe1c2`)
+**Audit date:** 2026-12-27
+**Audit team roles:** ERP & Financial Accounting, Chartered Accountant (IFRS/IAS), GL / AR / AP, Cost Accounting, Financial Reporting, Financial Systems Architecture, DB Integrity, Security/RBAC, QA
+**Method:** Every workflow traced `Frontend UI → API endpoint → service/domain → SQL / Alembic migration → automated test`. A screen, an entity, or a passing build was **never** accepted as proof that a feature works or posts balanced GL entries.
+**Audit rules respected:** No application code, frontend, backend, config or database was modified. No migrations, seeds or deletes were executed. The only test run was the existing mock-based finance unit tests (`python -B -m unittest …`, 55 tests, **all pass**), with no database connection and no files written. Only `docs/accounting-audit/*.md` were created or overwritten.
+
+> [!NOTE]
+> This folder also holds an earlier generation of audit files (`02-Architecture-and-Data-Integrity-Review.md` … `11-Remediation-Roadmap-and-GoLive-Gates.md`) from commit `cc1e9de`. They were left untouched for history. The 12 files listed in §8 replace them, and wherever the two disagree, this audit wins.
 
 ---
 
-## 1. Overall Audit Verdict & Composite Score
+## 1. Overall Verdict / الحكم العام
 
-| Audit Metric | Result |
+| Metric | Result |
 |---|---|
-| **Overall Weighted Audit Score** | **40.29 / 100.00** |
-| **Go-Live Financial Readiness Verdict** | **HOLD GO-LIVE — NOT READY FOR LIVE FINANCIAL PRODUCTION** |
-| **Critical Findings (`CRITICAL`)** | **13** (including 10 live runtime SQL/GL/integrity/sync defects & 2 missing core modules) |
-| **High Findings (`HIGH`)** | **16** (IFRS/IAS non-compliance, broken Maker-Checker, FX loss on verify/webhook, UI-API contract mismatches) |
-| **Medium Findings (`MEDIUM`)** | **9** (float serialization, missing refunds/credit notes, cost-center granularity, transport/library GL gaps) |
-| **Low Findings (`LOW`)** | **4** (migration artifact hygiene, global-only audit query, raw endpoint text in UI) |
-| **Total Findings Logged** | **42** |
+| **Overall weighted score (16 domains A–P)** | **30.5 / 100** |
+| **Maturity band** | **Level 1 — Initial / Ad-hoc (0–39): NOT production-ready** |
+| **Cross-cutting technical quality gate (Domain Q)** | **42 / 100: FAIL** |
+| **Go-live recommendation** | **HOLD: do not run live school finances on this build** |
+| Findings | **52** (CRITICAL 7 · HIGH 19 · MEDIUM 17 · LOW 9) |
+| Go-live blockers | **17** (see §4) |
 
-### Verdict Justification
-While `school-erp-saas` demonstrates a well-structured architectural vision—physical **Database-per-Tenant** isolation, bilingual Arabic RTL / English LTR data modeling, `NUMERIC(14,2)` monetary schema columns, `FOR UPDATE` row-level concurrency locking on invoices, HMAC-SHA256 webhook replay protection, immutable `audit_logs` trigger design, and a clean 2026–2027 financial dataset (`36,000,000 YER` tuition budget, `39,538,000 YER` paid-in partner capital at `530.00 YER/USD`)—the codebase **cannot be cleared for live financial operations** in its current state.
-
-Forensic code inspection uncovered **10 production-breaking accounting, SQL schema, and access-control defects** that will either corrupt financial statements silently or crash endpoints immediately against a live PostgreSQL 16 database, compounded by **missing statutory accounting modules** (Accounts Payable, Fixed Assets Register/Depreciation, Fiscal Period Closing/Rollover, Balance Sheet, Cash Flow Statement, and Tax/Zakat engine). Crucially, these defects escaped detection because the current automated test suite executes **zero live PostgreSQL queries** and tests inline mock arithmetic and a detached in-memory simulator rather than the real application code.
+**بالعربية:** النظام المحاسبي يمتلك نواة قيد مزدوج سليمة على مستوى الإدخال: أرقام `Decimal`، وفحص توازن المدين والدائن داخل التطبيق وداخل قاعدة البيانات عبر Trigger مؤجل، ومنع تعديل القيود المرحّلة، وسجل تدقيق غير قابل للتعديل. لكن التقارير المالية الناتجة عنها **غير موثوقة** بسبب خلل في معالجة القيود العكسية. كما أن مسار صرف الرواتب يُرحَّل إلى حساب خاطئ (إيرادات رسوم مقدمة 2100). ومحرك الاعتمادات لا يرحّل أي قيد بعد الموافقة. والإيراد يُعترف به دفعة واحدة عند إصدار الفاتورة، خلافًا لمعيار IFRS 15. ولا توجد إدارة للبنوك ولا تسويات بنكية. **لا يُنصح بالتشغيل الحي.**
 
 ---
 
-## 2. Headline Strengths (Verified in Source)
+## 2. Weighted Domain Scorecard / بطاقة الأداء الموزونة
 
-1. **Physical Database-per-Tenant Isolation (`backend/app/core/tenancy.py`):** Control Plane (`erp_control_plane`) stores Fernet-encrypted tenant DB credentials and resolves each school into an isolated `AsyncEngine`, eliminating cross-tenant SQL data leakage at the storage layer.
-2. **Double-Entry Application Core (`backend/app/modules/finance/gl_service.py`):** `validate_balanced_lines()` enforces `SUM(debit) == SUM(credit)`, `>= 2` lines, and debit/credit mutual exclusion using `Decimal` arithmetic (`ROUND_HALF_UP`).
-3. **Public vs. Private Sector Separation (`finance/router.py`, `hr/router.py`, `operations/router.py`):** Clean structural support for `PARENT` vs. `MINISTRY_GRANT` funding sources, `CIVIL_SERVICE` payroll ministry export, and free Public `TEXTBOOK_LOAN` vs. Private commercial `STUDENT_SALE`.
-4. **Bank Transfer Proof Queue & Hardened Uploads (`finance/router.py:1337-1503`):** `BANK_TRANSFER` receipts enter `PENDING_VERIFICATION` without prematurely crediting AR or GL, and proof uploads enforce extension allowlists, 10 MB limits, path-traversal checks, and SHA-256 checksums.
-5. **Cryptographic Webhook & Edge Auth (`finance/router.py:1625-1655`, `cloud_sync_router.py:92-163`):** Constant-time HMAC-SHA256 + 300-second timestamp replay window on payment webhooks and constant-time SHA-256 Bearer token verification on Campus Edge nodes.
-6. **Append-Only Audit Log Immutability (`0001_init_tenant_schema.py:876-885`):** `trg_audit_logs_immutable` blocks `UPDATE` and `DELETE` on `audit_logs` via `RAISE EXCEPTION`, paired with parameterized transaction-local `set_config('app.current_user_id', ..., true)` in `security.py:232-253`.
+Scale per domain: 0 = absent, 50 = partially usable, 100 = enterprise-grade and verified by tests. Weights reflect materiality for a K-12 / multi-campus School ERP.
 
----
+| # | Domain | Weight | Raw /100 | Weighted | Classification | Main drivers |
+|---|---|---:|---:|---:|---|---|
+| A | Financial Foundation & Configuration | 6 | 35 | 2.10 | PARTIALLY IMPLEMENTED | CoA seeded only (no CoA API), hard-coded posting rules, header accounts postable on new tenants, random document numbers |
+| B | General Ledger | 10 | 40 | 4.00 | IMPLEMENTED BUT DEFECTIVE | Strong DR=CR + immutability triggers, but reversals corrupt TB/P&L; no draft/approval, recurring, accrual, ledger view |
+| C | Accounts Receivable & Tuition Billing | 14 | 42 | 5.88 | IMPLEMENTED BUT DEFECTIVE | Fee structures, installments, scholarships, receipts exist; revenue recognized up front, no credit notes/refunds/advances/write-off |
+| D | Accounts Payable | 7 | 35 | 2.45 | PARTIALLY IMPLEMENTED | PO/GRN/bill/pay + 3-way match; no duplicate detection, GRN re-billing, no tax/WHT, no notes, no UI |
+| E | Cash & Bank Management | 7 | 10 | 0.70 | MISSING | No bank master, reconciliation, PDC, petty cash, statement import |
+| F | Multi-Currency | 5 | 25 | 1.25 | IMPLEMENTED BUT DEFECTIVE | FX snapshot columns exist; silent 530 fallback, no realized/unrealized FX, no revaluation, rate 1.0 bugs |
+| G | Fixed Assets | 5 | 35 | 1.75 | PARTIALLY IMPLEMENTED | Capitalize / SL depreciation / dispose; gain/loss posted to FX accounts, no categories, transfer, impairment |
+| H | Cost & Management Accounting | 3 | 12 | 0.36 | MISSING (campus only) | No cost/profit centers, allocation or profitability; `program_grade_id` dimension never populated |
+| I | Budgeting & Planning | 4 | 30 | 1.20 | IMPLEMENTED BUT DEFECTIVE | BvA H1/H2 report works; ANNUAL lines crash, currency not converted, no approval/control |
+| J | Tax Management | 4 | 8 | 0.32 | MISSING | No tax engine; AP tax expensed; payroll deductions mis-booked to tax payable |
+| K | Closing & Fiscal Year | 7 | 30 | 2.10 | IMPLEMENTED BUT DEFECTIVE | Period lock exists; no period means open, closing entry pollutes P&L, cross-campus lock, no reopen |
+| L | Financial Statements & Reporting | 9 | 25 | 2.25 | PARTIALLY IMPLEMENTED | TB/IS/BS/AR/AP aging via API only; no Cash Flow, SoCE, notes, ledger, drill-down, export |
+| M | Consolidation / Multi-Campus | 3 | 15 | 0.45 | PARTIALLY IMPLEMENTED | Campus filter only; no multi-entity, inter-company or eliminations |
+| N | Internal Control & Governance | 7 | 45 | 3.15 | IMPLEMENTED BUT DEFECTIVE | Good SoD on some flows, audit triggers; manual JEs unapproved, approval engine non-executing, ABAC bypass |
+| O | Accounting Standards Compliance | 3 | 25 | 0.75 | PARTIALLY IMPLEMENTED | IFRS 15, IAS 21, IAS 7, IAS 1 gaps |
+| P | ERP Financial Integration | 6 | 30 | 1.80 | IMPLEMENTED BUT DEFECTIVE | Tuition/HR/inventory post; canteen, library, transport do not; payouts mis-posted |
+| | **Total** | **100** | | **30.51** | | |
 
-## 3. Top 10 Pre-Go-Live Financial Blockers (Immediate P0 Action)
+**Domain Q (cross-cutting technical integrity, UI/UX and testing): 42/100.** Reported separately as a quality gate and not included in the 16-domain total. Strengths: `NUMERIC(14,2)`, `Decimal` with `ROUND_HALF_UP`, deferred balance trigger, `FOR UPDATE` row locks, idempotency keys, database-per-tenant isolation. Weaknesses: float API contracts, schema/runtime CHECK mismatches, no DB-backed tests, finance UI covers about 25% of endpoints.
 
-| Finding ID | Severity | Defect Summary | Source Evidence | Financial / Operational Impact |
-|---|---|---|---|---|
-| **AUD-CRIT-01** | `CRITICAL` | **GL `2200` Account Collision:** Both `ACCOUNT_SALARIES_PAYABLE` and `ACCOUNT_TAXES_ZAKAT_PAYABLE` are hardcoded to `"2200"`. | `gl_service.py:51-52`, `seed_tenant.py:18-19` | Every accrued payroll run credits **Taxes & Zakat Payable (`2200`)** instead of **Payroll Liabilities (`2100`)**, materially misstating statutory tax and payroll liabilities. |
-| **AUD-CRIT-02** | `CRITICAL` | **Trial Balance `LEFT JOIN` Filter Bug:** `je.status = 'POSTED'`, `campus_id`, and `as_of_date` are placed in a `LEFT JOIN ... ON` clause while summing `jl.debit`/`jl.credit`. | `gl_service.py:507-513` | Trial Balance erroneously sums **all** `DRAFT`, `REVERSED`, future-dated, and other-campus journal lines. |
-| **AUD-CRIT-03** | `CRITICAL` | **Multi-Currency GL Aggregation Mixing:** Trial Balance, Income Statement, and BvA sum raw transaction-currency `jl.debit`/`jl.credit` instead of `base_currency_amount`. | `gl_service.py:505-506, 582-583, 740-741` | Mixing USD and YER journal entries adds `$100` directly to `53,000 YER` (off by `530x`), breaking Trial Balance parity and financial statements. |
-| **AUD-CRIT-04** | `CRITICAL` | **No DB-Level GL Balance or Immutability Triggers:** No `DEFERRABLE` trigger enforces `SUM(debit) == SUM(credit)` per entry, and no trigger blocks `UPDATE`/`DELETE` on `POSTED` `journal_entries` or `journal_lines`. | `0001_init_tenant_schema.py:444-467` | Direct SQL/migration/buggy code can write unbalanced journals or silently alter posted GL history. |
-| **AUD-CRIT-05** | `CRITICAL` | **Production Crash in BvA & Budget Importer:** Queries `academic_years.name` and `is_active`, whereas schema defines `name_en`, `name_ar`, and `is_current`. | `gl_service.py:654, 664-666`, `import_budget_xlsx.py:421-423` | `GET /api/v1/finance/reports/budget-vs-actual` and live budget seeding immediately crash on PostgreSQL 16 with `UndefinedColumnError`. |
-| **AUD-CRIT-06** | `CRITICAL` | **Production Crash on Verified Receipts:** `_enqueue_fee_receipt_notification()` queries `guardians.phone`, whereas schema defines `phone_primary` and `phone_whatsapp`. | `finance/router.py:386`, `0001:180-191` | Every `CASH`/`ONLINE_GATEWAY` receipt and every verified `BANK_TRANSFER` receipt crashes on commit with `UndefinedColumnError`. |
-| **AUD-CRIT-07** | `CRITICAL` | **`reference_type` CHECK Blocks Equity & Custodian GL:** `0001:448` omits `'EQUITY'` and `'CUSTODIAN'`; `0003` never altered the constraint. | `0001:448`, `gl_service.py:30-40`, `0003` | Any GL entry posted for Shareholders' Equity (`3100`) or Custodian Clearing (`1150`) fails with `CheckViolationError`. |
-| **AUD-CRIT-08** | `CRITICAL` | **Campus Edge Sync SQL Schema Mismatches:** `_apply_payment_receipt` uses `reference_no`/`received_at`, omits `student_id NOT NULL`, and sets invalid status `'PARTIALLY_PAID'`; `_apply_inventory_transaction` uses `quantity`/`stock_qty`. | `cloud_sync_router.py:220-260, 610-644` | 100% of offline Edge payment receipts and inventory sales pushed via `POST /api/v1/sync/push` fail with PostgreSQL errors and land in `rejected_events`. |
-| **AUD-CRIT-09** | `CRITICAL` | **Campus ABAC `UUID` vs. `str` Bug:** `assert_campus_access()` checks `UUID in list[str]`, which is always `False` in Python. | `security.py:108-112, 289`, `finance/router.py`, `hr/router.py`, `operations/router.py` | Every campus-restricted accountant, bursar, cashier, or HR officer receives `403 Forbidden` when accessing **their own assigned campus**. |
-| **AUD-CRIT-10** | `CRITICAL` | **PgBouncer Transaction Mode Prepared Statement Crash:** `create_async_engine` omits `statement_cache_size=0` while `docker-compose.prod.yml` runs PgBouncer in `POOL_MODE: transaction`. | `tenancy.py:72-77, 95-101`, `docker-compose.prod.yml:37` | Under multi-request concurrency, `asyncpg` fails with `InvalidSQLStatementNameError` across pooled connections. |
-
----
-
-## 4. Domain-by-Domain Executive Scorecard (Domains A–P)
-
-| Domain | Scope | Classification | Highest Severity | Key Summary |
-|---|---|---|---|---|
-| **A. Chart of Accounts** | GL `1000–5400+` | `IMPLEMENTED BUT DEFECTIVE` | `CRITICAL` | 20 bilingual accounts exist; `2200` collision; missing AP, Accum Depr, Depr Exp, COGS, FX Gain/Loss; no CoA CRUD API. |
-| **B. General Ledger** | Double-Entry Engine | `IMPLEMENTED BUT DEFECTIVE` | `CRITICAL` | Python check works; missing PG balance/immutability triggers; TB LEFT JOIN bug; currency mixing; no manual JE/reversal. |
-| **C. Accounts Receivable** | Tuition & Ministry Grants | `IMPLEMENTED BUT DEFECTIVE` | `CRITICAL` | Fee structures, installments, discounts & row locks built; broken by `guardians.phone` crash, cross-currency gap & missing credit notes/AR aging. |
-| **D. Accounts Payable** | Vendors & 3-Way Match | `MISSING` | `CRITICAL` | Zero tables, routers, or GL postings for Vendors, Purchase Orders, GRNs, Vendor Bills, or AP Payments. |
-| **E. Cash, Bank & Edge Sync** | Verification & Offline Sync | `IMPLEMENTED BUT DEFECTIVE` | `CRITICAL` | Verification queue & HMAC webhooks built; Edge sync SQL columns broken; `edge_agent.py` drops cloud deltas; no Maker-Checker. |
-| **F. Multi-Currency & FX** | `530 YER/USD` & IAS 21 | `IMPLEMENTED BUT DEFECTIVE` | `CRITICAL` | `fx_rates` locked snapshot exists; TB/P&L/BvA mix currencies; verify & webhook drop FX rate; no FX gain/loss revaluation. |
-| **G. Fixed Assets & CapEx** | GL `1500` & IAS 16 | `PARTIALLY IMPLEMENTED` | `HIGH` | GL `1500` & CapEx budget class exist; zero Fixed Asset Register, capitalization workflow, or depreciation engine. |
-| **H. Cost Centers** | Campus & 35 Grades | `PARTIALLY IMPLEMENTED` | `MEDIUM` | 35 grades (`PRE0`–`PG-PHD`) & `campus_id` exist; `journal_lines` lacks grade/program/department cost-center foreign keys. |
-| **I. Budgeting (BvA)** | H1/H2/Annual Variance | `IMPLEMENTED BUT DEFECTIVE` | `CRITICAL` | Canonical 2026–2027 budget dataset reconciles in dry-run; live BvA & importer crash on `academic_years.name`; GL actual double-counting bug. |
-| **J. Tax & Zakat** | GL `2200` / `5210` | `PARTIALLY IMPLEMENTED` | `CRITICAL` | Accounts exist (with `2200` collision); zero tax/VAT/Zakat calculation, rate engine, or filing/remittance workflow. |
-| **K. Closing & Rollover** | Period Locks & Year-End | `MISSING` | `CRITICAL` | Zero `fiscal_periods` table, posting date lock, year-end P&L closing entry to `3110`, or academic rollover engine. |
-| **L. Equity & Custodian** | GL `3100` / `1150` | `PARTIALLY IMPLEMENTED` | `CRITICAL` | Read endpoint & sub-ledger tables exist; `reference_type` CHECK blocks posting; zero write/settlement APIs; seeded without GL entries. |
-| **M. Financial Reporting** | Statutory Statements | `PARTIALLY IMPLEMENTED` | `CRITICAL` | TB, P&L & BvA endpoints exist (all with SQL/currency bugs); Balance Sheet, Cash Flow, Equity Statement & AR Aging missing. |
-| **N. Internal Controls** | RBAC, SoD & Audit Trail | `PARTIALLY IMPLEMENTED` | `CRITICAL` | Immutable `audit_logs` & JWT revocation strong; campus ABAC UUID bug; `approval_requests` dead table; `journal_lines` unaudited. |
-| **O. IFRS / IAS Compliance** | IAS 1/2/7/16/20/21, IFRS 15 | `PARTIALLY IMPLEMENTED` | `HIGH` | Material non-compliance across IAS 1, IAS 2 (no COGS), IAS 7, IAS 16, IAS 21, and IFRS 15 (100% upfront tuition revenue). |
-| **P. ERP & UI Integration** | HR, Ops, SIS & Next.js UI | `IMPLEMENTED BUT DEFECTIVE` | `HIGH` | HR/Ops routers exist with GL gaps; `ParentStudentPortal` hits 403/422; `SchoolAdminDashboard` sends wrong verify enum & renders mock BvA/Equity. |
+**Maturity bands:** 0–39 Initial · 40–59 Developing · 60–74 Defined · 75–89 Managed · 90–100 Optimized.
 
 ---
 
-## 5. Summary of Mandatory Weighted Scoring Matrix
+## 3. Verified Strengths / نقاط القوة المُتحقق منها
 
-| # | Weighted Audit Category | Weight | Score (/100) | Weighted Points |
-|---|---|---:|---:|---:|
-| 1 | General Ledger (GL) | 15% | 46 | 6.90 |
-| 2 | Accounts Receivable (AR) & Accounts Payable (AP) | 12% | 38 | 4.56 |
-| 3 | Chart of Accounts (CoA) | 10% | 64 | 6.40 |
-| 4 | Cash, Bank & Campus Edge Sync | 10% | 42 | 4.20 |
-| 5 | Internal Controls & Audit Trail | 10% | 50 | 5.00 |
-| 6 | Multi-Currency & FX | 8% | 44 | 3.52 |
-| 7 | Budgeting (BvA) | 8% | 45 | 3.60 |
-| 8 | Fixed Assets & CapEx | 6% | 18 | 1.08 |
-| 9 | Equity & Custodian Clearing | 6% | 48 | 2.88 |
-| 10 | Tax & Zakat | 5% | 16 | 0.80 |
-| 11 | Financial Closing & Academic Rollover | 5% | 5 | 0.25 |
-| 12 | Testing & Verification | 5% | 22 | 1.10 |
-| | **TOTAL COMPOSITE SCORE** | **100%** | — | **40.29 / 100.00** |
+1. **Double-entry invariants in two layers.** `validate_balanced_lines()` ([gl_service.py](../../backend/app/modules/finance/gl_service.py) L159–199) plus the deferred PostgreSQL constraint trigger `trg_gl_entry_balanced` (migration `0004` L120–181) check transaction-currency **and** base-currency balance, at least 2 lines, and no posting to non-posting accounts.
+2. **Posted-journal immutability.** Triggers `trg_prevent_posted_je_mutation` and `trg_prevent_posted_jl_mutation` block UPDATE/DELETE on posted entries, and `journal_lines` FK is `ON DELETE RESTRICT`.
+3. **Append-only audit trail.** `audit_logs` has an immutability trigger, and row-audit triggers are attached to more than 20 financial tables.
+4. **Concurrency and idempotency.** `SELECT … FOR UPDATE` on invoices, bills and assets. Idempotency keys are UNIQUE on invoices, receipts, AP payments and payroll batches. Webhooks use HMAC-SHA256 with a replay window.
+5. **Some real SoD controls.** The bank-transfer submitter cannot verify it. The AP bill creator cannot pay it. The payroll generator cannot post it. The DB CHECK `requested_by <> reviewed_by` on `approval_requests` blocks self-approval.
+6. **Database-per-tenant isolation** through the control plane, with Fernet-encrypted credentials.
 
-*Detailed evidence, SQL citations, remediation sprints, and objective Go-Live gates follow in Reports `02` through `12`.*
+---
+
+## 4. Go-Live Blockers / معوقات التشغيل الحي
+
+| # | ID | Blocker | Severity |
+|---|---|---|---|
+| 1 | ACC-C01 | Reversed journals are excluded from reports while their reversal entries are included, so every void or reversal **double-counts** and rewrites locked-period history | CRITICAL |
+| 2 | ACC-C02 | Payroll payout disbursement debits **2100 Unearned Tuition** instead of 2150 Salaries Payable | CRITICAL |
+| 3 | ACC-C03 | Approval engine "executes" finance approvals (manual JE, receipt void, discount, payroll) **without posting anything** | CRITICAL |
+| 4 | ACC-C04 | Tuition revenue, including all future installments, is recognized in full on the invoice issue date (IFRS 15) | CRITICAL |
+| 5 | ACC-C05 | Manual journals post instantly with no draft or maker-checker and can hit control accounts | CRITICAL |
+| 6 | ACC-C06 | Gateway webhooks pay VOIDED/DRAFT invoices and post foreign-currency amounts at rate 1.0 | CRITICAL |
+| 7 | ACC-C07 | No bank accounts, bank reconciliation, cheque/PDC or petty-cash control | CRITICAL |
+| 8 | ACC-H01 | Voiding a partially-paid invoice orphans the receipts and leaves a credit balance in AR | HIGH |
+| 9 | ACC-H02 | Canteen wallet money is booked to Salaries Payable (2150); POS spend is never posted | HIGH |
+| 10 | ACC-H05 | Year-end close pollutes the P&L, locks other campuses, and uses an account shared with contributions | HIGH |
+| 11 | ACC-H06 | Postings are accepted when no fiscal period exists | HIGH |
+| 12 | ACC-H08 | Campus-restricted users get all-campus TB/IS/BS/AR by omitting `campus_id` | HIGH |
+| 13 | ACC-H11 | Silent FX fallback (530) and no realized/unrealized FX | HIGH |
+| 14 | ACC-H12 | Absence deductions are credited to Taxes & Zakat Payable | HIGH |
+| 15 | ACC-H15 | No credit notes, refunds, advances or write-off in AR | HIGH |
+| 16 | ACC-H16 | No GL account ledger, drill-down, Cash Flow Statement or SoCE | HIGH |
+| 17 | ACC-H18 | No DB-backed tests. The 55 passing tests did not catch any of the above | HIGH |
+
+---
+
+## 5. Answers to the 15 Final Audit Questions / الإجابة على أسئلة التدقيق الختامية الخمسة عشر
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | Is the accounting system production-ready? | **No.** Score 30.5/100 (Initial). 7 CRITICAL and 17 go-live blockers. |
+| 2 | Does every financial transaction create a balanced, immutable GL entry? | **Balanced and immutable once posted: yes**, enforced by app and DB. **But not every transaction posts:** canteen top-ups and spend, library fines, approval-engine finance actions, shareholder CRUD, and wallet upserts never reach the GL. Some that do post use wrong accounts (C02, H02, H12, H13). |
+| 3 | Are the financial statements accurate and complete? | **No.** TB/IS/BS/BvA are distorted by reversal handling (C01) and closing entries (H05). Cash Flow, SoCE and Notes are missing (H16). There is no UI for TB/BS/IS. |
+| 4 | Is tuition billing correct end-to-end? | **Partially.** Per-grade fee structures, installment schedules, scholarships and sibling discounts, partial payments and bank-proof queue work. But late fees are never applied, single invoices ignore the fee structure, there are no invoice lines, payment allocation is per invoice only, and there are no credit notes, refunds or advances. |
+| 5 | Is revenue recognized under IFRS 15? | **No.** All revenue is recognized when the invoice is issued, and discounts are booked as expense (5100) instead of reducing the transaction price (4190). Unearned revenue 2100 is unused. |
+| 6 | Do the AR/AP subledgers reconcile to GL control accounts? | **Not verifiable.** There is no reconciliation report. Control accounts accept manual JEs (C05). The opening-balance script credits AR 1200 with no subledger (H19). Voids create mismatches (H01). |
+| 7 | Is multi-currency IAS 21-compliant? | **No.** Rate snapshots exist, but there is no rate-maintenance API, a silent 530 fallback, no realized or unrealized FX gain/loss, no revaluation, and a 1.0 rate on tenant webhooks. |
+| 8 | Are fiscal periods and year-end controlled? | **Weakly.** Locks exist, but a missing period means open, overlaps are allowed, there is no reopen workflow or close checklist, reversals change locked-period reports, and year-end close is defective. |
+| 9 | Are internal controls effective? | **Partially.** Good SoD on 3 flows. Manual JEs, reversals, budgets, fee structures and equity have no approval. Approval-engine limits are not enforced on the direct endpoints. The ACCOUNTANT role can lock periods and run year-end. Campus ABAC can be bypassed. |
+| 10 | Are ERP modules integrated into the GL correctly? | **No.** Of 11 source flows, 5 post correctly, 3 post with wrong accounts, and 3 do not post at all (see 06). |
+| 11 | Is the audit trail complete and tamper-proof? | **Mostly.** Append-only triggers are solid. The actor ID is bound per transaction (it may be lost after intermediate commits; NOT VERIFIED). Gaps: approval engine "executions" leave audit rows with no GL, and journal numbers are not sequential. |
+| 12 | Is there cash and bank control? | **No** (C07). Cash and bank are single GL accounts mapped by payment method. |
+| 13 | Is the test suite adequate? | **No.** 55 finance tests pass, all using mocks or static source scans. There is no PostgreSQL integration test. The equity endpoint, which always fails on a DB CHECK constraint, and the reversal double-count both pass the tests. |
+| 14 | What are the go-live blockers? | 17 items in §4: 7 CRITICAL and 10 HIGH. |
+| 15 | What is the minimum path to go-live? | Roadmap Phases 0–2 (file 11): about **10–12 engineering weeks** with 2–3 developers plus 1 accountant. Phase 0 (2 weeks) fixes C01–C06 data-corruption defects. Phase 1 (4 weeks) adds bank and cash, AR notes and refunds, IFRS 15 deferral, approvals and period controls. Phase 2 (4–6 weeks) delivers statements, ledger and drill-down, DB integration tests and UI. Then re-audit. |
+
+---
+
+## 6. Findings Summary by Severity
+
+| Severity | Count | IDs |
+|---|---:|---|
+| CRITICAL | 7 | C01–C07 |
+| HIGH | 19 | H01–H19 |
+| MEDIUM | 17 | M01–M17 |
+| LOW | 9 | L01–L09 |
+
+Details are in [05-Accounting-Defects-and-Risks.md](05-Accounting-Defects-and-Risks.md). Evidence is in [12-Evidence-and-Source-References.md](12-Evidence-and-Source-References.md).
+
+## 7. Classification Totals (Requirements Matrix, file 03)
+
+| Status | Count |
+|---|---:|
+| IMPLEMENTED | 55 |
+| PARTIALLY IMPLEMENTED | 24 |
+| IMPLEMENTED BUT DEFECTIVE | 51 |
+| MISSING | 101 |
+| NOT VERIFIED | 4 |
+| NOT APPLICABLE | 7 |
+| **Total requirements assessed** | **242** |
+
+## 8. Report Index
+
+1. 01-Executive-Summary.md (this file)
+2. [02-Accounting-Modules-Inventory.md](02-Accounting-Modules-Inventory.md)
+3. [03-Accounting-Requirements-Matrix.md](03-Accounting-Requirements-Matrix.md)
+4. [04-Missing-Features-Report.md](04-Missing-Features-Report.md)
+5. [05-Accounting-Defects-and-Risks.md](05-Accounting-Defects-and-Risks.md)
+6. [06-Financial-Integration-Audit.md](06-Financial-Integration-Audit.md)
+7. [07-Financial-Reports-Audit.md](07-Financial-Reports-Audit.md)
+8. [08-Security-and-Internal-Control-Audit.md](08-Security-and-Internal-Control-Audit.md)
+9. [09-Accounting-Standards-Compliance.md](09-Accounting-Standards-Compliance.md)
+10. [10-Accounting-Testing-Gaps.md](10-Accounting-Testing-Gaps.md)
+11. [11-Recommended-Implementation-Roadmap.md](11-Recommended-Implementation-Roadmap.md)
+12. [12-Evidence-and-Source-References.md](12-Evidence-and-Source-References.md)
