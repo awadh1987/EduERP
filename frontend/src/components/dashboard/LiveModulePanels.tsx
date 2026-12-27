@@ -2083,6 +2083,15 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
   // Staff Create / Edit-Amend Modal
   const [staffModal, setStaffModal] = useState(false);
   const [editingStaff, setEditingStaff] = useState<Record<string, unknown> | null>(null);
+  const [availableRoles, setAvailableRoles] = useState<Array<{ code: string; name_ar: string; name_en: string; description_ar?: string; description_en?: string }>>([]);
+  const [staffAvatarFile, setStaffAvatarFile] = useState<File | null>(null);
+  const [staffAvatarPreview, setStaffAvatarPreview] = useState<string | null>(null);
+  const [staffInviteShare, setStaffInviteShare] = useState<{
+    name: string;
+    reset_url: string;
+    whatsapp_url: string;
+    email_dispatched: boolean;
+  } | null>(null);
   const [staffForm, setStaffForm] = useState({
     email: "",
     full_name_en: "",
@@ -2106,6 +2115,10 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
     credit_hour_teaching_rate: 0,
     academic_rank: "",
     is_active: true,
+    role_codes: ["TEACHER"] as string[],
+    credential_mode: "invite_link" as "none" | "invite_link" | "temp_password",
+    initial_password: "",
+    must_change_password: true,
   });
 
   // Leave Create Modal
@@ -2126,15 +2139,17 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       const qs = new URLSearchParams();
       if (campusId) qs.set("campus_id", campusId);
       if (showInactive) qs.set("include_inactive", "true");
-      const [st, lv, pr] = await Promise.all([
+      const [st, lv, pr, rl] = await Promise.all([
         clientApiFetch<Array<Record<string, unknown>>>(`/api/v1/hr/staff${qs.toString() ? `?${qs.toString()}` : ""}`, { locale }).catch(() => []),
         clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/leaves", { locale }).catch(() => []),
         clientApiFetch<Array<Record<string, unknown>>>("/api/v1/hr/payroll/runs", { locale }).catch(() => []),
+        clientApiFetch<Array<{ code: string; name_ar: string; name_en: string; description_ar?: string; description_en?: string }>>("/api/v1/users/roles", { locale }).catch(() => []),
       ]);
       const stList = Array.isArray(st) ? st : [];
       setStaff(stList);
       setLeaves(Array.isArray(lv) ? lv : []);
       setRuns(Array.isArray(pr) ? pr : []);
+      setAvailableRoles(Array.isArray(rl) ? rl : []);
       if (stList[0]?.id) setLeaveForm((lf) => (lf.staff_id ? lf : { ...lf, staff_id: String(stList[0].id) }));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load HR & Payroll data.");
@@ -2166,6 +2181,8 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
   function openAddStaff() {
     setEditingStaff(null);
     setModalErr(null);
+    setStaffAvatarFile(null);
+    setStaffAvatarPreview(null);
     setStaffForm({
       email: "",
       full_name_en: "",
@@ -2189,6 +2206,10 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       credit_hour_teaching_rate: 0,
       academic_rank: isUniversity ? "ASST_PROFESSOR" : "TEACHER",
       is_active: true,
+      role_codes: ["TEACHER"],
+      credential_mode: "invite_link",
+      initial_password: "",
+      must_change_password: true,
     });
     setStaffModal(true);
   }
@@ -2196,6 +2217,9 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
   function openEditStaff(s: Record<string, unknown>) {
     setEditingStaff(s);
     setModalErr(null);
+    setStaffAvatarFile(null);
+    setStaffAvatarPreview(typeof s.avatar_url === "string" && s.avatar_url ? s.avatar_url : null);
+    const existingRoles = Array.isArray(s.role_codes) && s.role_codes.length > 0 ? s.role_codes.map(String) : ["TEACHER"];
     setStaffForm({
       email: String(s.email || ""),
       full_name_en: String(s.full_name_en || ""),
@@ -2219,16 +2243,44 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
       credit_hour_teaching_rate: Number(s.credit_hour_teaching_rate || 0),
       academic_rank: String(s.academic_rank || ""),
       is_active: s.is_active !== false,
+      role_codes: existingRoles,
+      credential_mode: "none",
+      initial_password: "",
+      must_change_password: Boolean(s.must_change_password),
     });
     setStaffModal(true);
+  }
+
+  function toggleStaffRole(code: string) {
+    setStaffForm((prev) => {
+      const exists = prev.role_codes.includes(code);
+      if (exists && prev.role_codes.length === 1) return prev;
+      return {
+        ...prev,
+        role_codes: exists ? prev.role_codes.filter((c) => c !== code) : [...prev.role_codes, code],
+      };
+    });
   }
 
   async function handleSaveStaff() {
     setBusy(true);
     setModalErr(null);
     try {
+      if (staffForm.credential_mode === "temp_password" && staffForm.initial_password.length < 8) {
+        setModalErr(
+          isAr
+            ? "كلمة المرور المؤقتة يجب أن لا تقل عن 8 أحرف وتشمل حرفاً كبيراً وصغيراً ورقماً ورمزاً."
+            : "Temporary password must be at least 8 chars with upper, lower, digit, and symbol.",
+        );
+        setBusy(false);
+        return;
+      }
+
       if (editingStaff) {
-        await clientApiFetch(`/api/v1/hr/staff/${String(editingStaff.id)}`, {
+        const updated = await clientApiFetch<{
+          user_id?: string;
+          invite?: { reset_url: string; whatsapp_url: string; email_dispatched: boolean };
+        }>(`/api/v1/hr/staff/${String(editingStaff.id)}`, {
           method: "PATCH",
           locale,
           body: JSON.stringify({
@@ -2252,11 +2304,34 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             credit_hour_teaching_rate: Number(staffForm.credit_hour_teaching_rate),
             academic_rank: staffForm.academic_rank || null,
             is_active: staffForm.is_active,
+            role_codes: staffForm.role_codes,
+            initial_password:
+              staffForm.credential_mode === "temp_password" ? staffForm.initial_password : undefined,
+            must_change_password:
+              staffForm.credential_mode === "temp_password" ? staffForm.must_change_password : undefined,
+            generate_invite_link: staffForm.credential_mode === "invite_link",
           }),
         });
-        setNotice(isAr ? "تم تعديل بيانات وعقد الموظف بنجاح." : "Employee profile & contract amended.");
+        const targetUid = updated.user_id || (editingStaff.user_id ? String(editingStaff.user_id) : "");
+        if (staffAvatarFile && targetUid) {
+          const fd = new FormData();
+          fd.append("file", staffAvatarFile);
+          await clientApiFetch(`/api/v1/users/${targetUid}/avatar`, { method: "POST", locale, body: fd }).catch(() => {});
+        }
+        if (updated.invite) {
+          setStaffInviteShare({
+            name: isAr ? staffForm.full_name_ar : staffForm.full_name_en,
+            reset_url: updated.invite.reset_url,
+            whatsapp_url: updated.invite.whatsapp_url,
+            email_dispatched: updated.invite.email_dispatched,
+          });
+        }
+        setNotice(isAr ? "تم تعديل بيانات وعقد وصلاحيات الموظف بنجاح." : "Employee profile, contract & roles amended.");
       } else {
-        await clientApiFetch("/api/v1/hr/staff", {
+        const created = await clientApiFetch<{
+          user_id?: string;
+          invite?: { reset_url: string; whatsapp_url: string; email_dispatched: boolean };
+        }>("/api/v1/hr/staff", {
           method: "POST",
           locale,
           body: JSON.stringify({
@@ -2282,9 +2357,27 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             hourly_overtime_rate: Number(staffForm.hourly_overtime_rate),
             credit_hour_teaching_rate: Number(staffForm.credit_hour_teaching_rate),
             academic_rank: staffForm.academic_rank || undefined,
+            role_codes: staffForm.role_codes,
+            initial_password:
+              staffForm.credential_mode === "temp_password" ? staffForm.initial_password : undefined,
+            must_change_password: staffForm.must_change_password,
+            generate_invite_link: staffForm.credential_mode === "invite_link",
           }),
         });
-        setNotice(isAr ? "تم إضافة الموظف وحفظه في قاعدة البيانات." : "Employee created and persisted.");
+        if (staffAvatarFile && created.user_id) {
+          const fd = new FormData();
+          fd.append("file", staffAvatarFile);
+          await clientApiFetch(`/api/v1/users/${created.user_id}/avatar`, { method: "POST", locale, body: fd }).catch(() => {});
+        }
+        if (created.invite) {
+          setStaffInviteShare({
+            name: isAr ? staffForm.full_name_ar || staffForm.full_name_en : staffForm.full_name_en,
+            reset_url: created.invite.reset_url,
+            whatsapp_url: created.invite.whatsapp_url,
+            email_dispatched: created.invite.email_dispatched,
+          });
+        }
+        setNotice(isAr ? "تم إضافة الموظف وحفظ حسابه وصلاحياته في قاعدة البيانات." : "Employee created with user account & roles.");
       }
       setStaffModal(false);
       await load();
@@ -2608,8 +2701,26 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                       </td>
                       <td className="px-4 py-3 font-mono font-bold">{String(st.employee_code || "")}</td>
                       <td className="px-4 py-3">
-                        <div className="font-bold">{String(isAr ? st.full_name_ar : st.full_name_en)}</div>
-                        <div className="font-mono text-[11px] text-slate-500">{String(st.email || "")} {st.phone ? `· ${String(st.phone)}` : ""}</div>
+                        <div className="flex items-center gap-2.5">
+                          {typeof st.avatar_url === "string" && st.avatar_url ? (
+                            <img src={st.avatar_url} alt="" className="h-9 w-9 shrink-0 rounded-full border object-cover" />
+                          ) : (
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[11px] font-extrabold text-indigo-700">
+                              {String(isAr ? st.full_name_ar : st.full_name_en).slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <div>
+                            <div className="font-bold">{String(isAr ? st.full_name_ar : st.full_name_en)}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{String(st.email || "")} {st.phone ? `· ${String(st.phone)}` : ""}</div>
+                            {Array.isArray(st.role_codes) && st.role_codes.length > 0 && (
+                              <div className="mt-0.5 flex flex-wrap gap-1">
+                                {(st.role_codes as string[]).map((rc) => (
+                                  <span key={rc} className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">{rc}</span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-semibold">{String(isAr ? st.designation_ar : st.designation_en)}</div>
@@ -2795,6 +2906,39 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
         maxWidthClass="max-w-2xl"
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
+          {/* Phase P4: Staff Avatar Upload */}
+          <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:col-span-2 dark:border-white/10 dark:bg-slate-800/50">
+            {staffAvatarPreview ? (
+              <img src={staffAvatarPreview} alt="Avatar" className="h-12 w-12 rounded-full border object-cover" />
+            ) : (
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-100 text-sm font-extrabold text-indigo-700">
+                {(staffForm.full_name_ar || staffForm.full_name_en || "ST").slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="flex-1">
+              <div className="font-bold">{isAr ? "📷 الصورة الشخصية (Avatar)" : "📷 Profile Picture (Avatar)"}</div>
+              <label className="mt-1 inline-block cursor-pointer rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50">
+                {isAr ? "رفع / تغيير الصورة (PNG/JPG/WEBP ≤ 2MB)" : "Upload / Change Photo (PNG/JPG/WEBP ≤ 2MB)"}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!f) return;
+                    if (f.size > 2 * 1024 * 1024) {
+                      setModalErr(isAr ? "الحد الأقصى لحجم الصورة 2 ميجابايت." : "Max avatar size is 2 MB.");
+                      return;
+                    }
+                    setStaffAvatarFile(f);
+                    setStaffAvatarPreview(URL.createObjectURL(f));
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
           <label className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "البريد الإلكتروني" : "Email"}</span>
             <input required type="email" dir="ltr" disabled={Boolean(editingStaff)} value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder={isUniversity ? "faculty@university.edu" : isInstitute ? "trainer@institute.edu" : "teacher@school.edu"} className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
@@ -2936,6 +3080,98 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
               </label>
             </div>
           </div>
+
+          {/* Phase P4: System Login Roles & Password / WhatsApp Activation Link */}
+          <div className="mt-1 space-y-3 border-t pt-3 sm:col-span-2">
+            <div>
+              <div className="mb-1.5 text-[11px] font-extrabold text-indigo-700">
+                {isAr ? "🛡️ صلاحيات الدخول للنظام (Role Selector)" : "🛡️ System Login Roles"}
+              </div>
+              <div className="grid gap-1.5 sm:grid-cols-2">
+                {(availableRoles.length > 0
+                  ? availableRoles.filter((r) => r.code !== "STUDENT" && r.code !== "PARENT")
+                  : [
+                      { code: "TEACHER", name_ar: "معلم / عضو هيئة تدريس", name_en: "Teacher / Faculty" },
+                      { code: "PRINCIPAL", name_ar: "مدير / عميد", name_en: "Principal / Dean" },
+                      { code: "REGISTRAR", name_ar: "قبول وتسجيل", name_en: "Registrar" },
+                      { code: "FINANCE_MANAGER", name_ar: "المدير المالي", name_en: "Finance Manager" },
+                      { code: "ACCOUNTANT", name_ar: "محاسب", name_en: "Accountant" },
+                      { code: "HR_MANAGER", name_ar: "مدير الموارد البشرية", name_en: "HR Manager" },
+                    ]
+                ).map((r) => {
+                  const checked = staffForm.role_codes.includes(r.code);
+                  return (
+                    <label
+                      key={r.code}
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
+                        checked ? "border-indigo-500 bg-indigo-50/70" : "border-slate-200"
+                      }`}
+                    >
+                      <input type="checkbox" checked={checked} onChange={() => toggleStaffRole(r.code)} />
+                      <span className="font-semibold">{isAr ? r.name_ar : r.name_en}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+              <div className="text-[11px] font-extrabold text-emerald-800">
+                {isAr ? "🔑 تهيئة كلمة المرور (كلمة مرور مؤقتة / رابط تفعيل عبر واتساب أو البريد)" : "🔑 Password Setup (Temporary Password / WhatsApp & Email Activation Link)"}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {editingStaff && (
+                  <button
+                    type="button"
+                    onClick={() => setStaffForm({ ...staffForm, credential_mode: "none" })}
+                    className={`rounded-lg border px-2.5 py-1.5 font-bold ${
+                      staffForm.credential_mode === "none" ? "border-slate-700 bg-slate-700 text-white" : "bg-white text-slate-700"
+                    }`}
+                  >
+                    {isAr ? "الإبقاء على كلمة المرور الحالية" : "Keep Current Password"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStaffForm({ ...staffForm, credential_mode: "invite_link" })}
+                  className={`flex-1 rounded-lg border px-2.5 py-1.5 font-bold ${
+                    staffForm.credential_mode === "invite_link" ? "border-emerald-600 bg-emerald-600 text-white" : "bg-white text-slate-700"
+                  }`}
+                >
+                  🔗 {isAr ? "توليد رابط تفعيل (واتساب / بريد)" : "Generate Activation Link (WhatsApp / Email)"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStaffForm({ ...staffForm, credential_mode: "temp_password" })}
+                  className={`flex-1 rounded-lg border px-2.5 py-1.5 font-bold ${
+                    staffForm.credential_mode === "temp_password" ? "border-indigo-600 bg-indigo-600 text-white" : "bg-white text-slate-700"
+                  }`}
+                >
+                  🔒 {isAr ? "كلمة مرور مؤقتة" : "Temporary Password"}
+                </button>
+              </div>
+              {staffForm.credential_mode === "temp_password" && (
+                <div className="space-y-1.5">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={staffForm.initial_password}
+                    onChange={(e) => setStaffForm({ ...staffForm, initial_password: e.target.value })}
+                    placeholder="Faculty#2026!"
+                    className="w-full rounded-lg border bg-white px-3 py-2 font-mono"
+                  />
+                  <label className="flex items-center gap-2 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={staffForm.must_change_password}
+                      onChange={(e) => setStaffForm({ ...staffForm, must_change_password: e.target.checked })}
+                    />
+                    <span>{isAr ? "إلزام الموظف بتغيير كلمة المرور عند أول دخول" : "Require password change on first login"}</span>
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
         {editingStaff && (
           <label className="flex items-center gap-2 text-xs">
@@ -2944,6 +3180,45 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
           </label>
         )}
       </CrudModal>
+
+      {staffInviteShare && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => setStaffInviteShare(null)}
+        >
+          <div
+            className="w-full max-w-lg space-y-3 rounded-2xl border border-emerald-200 bg-white p-5 text-xs shadow-2xl dark:border-emerald-500/30 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b pb-2.5">
+              <div className="text-sm font-extrabold text-emerald-800">
+                🔑 {isAr ? `رابط تفعيل حساب الموظف — ${staffInviteShare.name}` : `Employee Activation Link — ${staffInviteShare.name}`}
+              </div>
+              <button type="button" onClick={() => setStaffInviteShare(null)} className="text-slate-500">✕</button>
+            </div>
+            <div className="rounded-xl border bg-slate-50 p-3 font-mono text-[11px] break-all dark:bg-slate-950">
+              {staffInviteShare.reset_url}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void navigator.clipboard.writeText(staffInviteShare.reset_url).catch(() => {})}
+                className="flex-1 rounded-xl bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-700"
+              >
+                📋 {isAr ? "نسخ الرابط" : "Copy Link"}
+              </button>
+              <a
+                href={staffInviteShare.whatsapp_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 rounded-xl bg-emerald-600 px-3 py-2 text-center font-bold text-white hover:bg-emerald-700"
+              >
+                💬 {isAr ? "إرسال عبر واتساب" : "Send via WhatsApp"}
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
 
       <CrudModal open={leaveModal} isAr={isAr} title={isAr ? "تسجيل طلب إجازة" : "Record Staff Leave"} onClose={() => setLeaveModal(false)} onSubmit={handleSaveLeave} busy={busy} error={modalErr}>
         <div className="grid gap-3 text-xs sm:grid-cols-2">

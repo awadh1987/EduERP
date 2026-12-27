@@ -11,7 +11,7 @@ function ResetPasswordInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { locale, dir, isAr, brand, toggleLocale } = useLocale();
-  const initialToken = searchParams.get("reset_token") || "";
+  const initialToken = searchParams.get("token") || searchParams.get("reset_token") || "";
 
   const [mode, setMode] = useState<"token" | "otp">(initialToken ? "token" : "token");
   const [resetToken, setResetToken] = useState(initialToken);

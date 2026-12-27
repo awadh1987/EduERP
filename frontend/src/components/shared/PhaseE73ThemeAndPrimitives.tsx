@@ -702,12 +702,14 @@ export function NextMyProfileDrawer({
     const form = new FormData();
     form.append("file", file);
     try {
-      const res = await clientApiFetch<{ avatar_url?: string }>("/api/v1/auth/me/avatar", {
+      const endpoint = brand.slug === "platform" ? "/api/v1/auth/me/avatar" : "/api/v1/users/me/avatar";
+      const res = await clientApiFetch<{ avatar_url?: string }>(endpoint, {
         method: "POST",
         locale,
         body: form,
       });
       if (res.avatar_url) setAvatarUrl(res.avatar_url);
+      window.dispatchEvent(new Event("erp:profile-updated"));
       setNotice(isAr ? "تم رفع الصورة الشخصية وحفظها بنجاح." : "Avatar uploaded and saved.");
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Avatar upload failed.");
@@ -729,6 +731,7 @@ export function NextMyProfileDrawer({
           preferred_locale: locale,
         }),
       });
+      window.dispatchEvent(new Event("erp:profile-updated"));
       setNotice(isAr ? "تم حفظ بيانات الحساب بنجاح." : "Profile updated and persisted.");
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Profile update failed.");
@@ -961,7 +964,14 @@ export function NextMyProfileDrawer({
           </div>
         )}
 
-        <div className="mt-auto border-t border-slate-200 pt-4 dark:border-slate-800">
+        <div className="mt-auto space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+          <Link
+            href="/profile"
+            onClick={onClose}
+            className="block w-full rounded-full border border-indigo-300 bg-indigo-50 py-2 text-center text-xs font-bold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200"
+          >
+            🔑 {isAr ? "صفحة الملف الشخصي ومفتاح الاستعادة (/profile)" : "Full Profile & Recovery Key (/profile)"}
+          </Link>
           <NextActionButton variant="danger" pill onAction={handleLogout} className="w-full">
             {isAr ? "تسجيل الخروج" : "Sign Out"}
           </NextActionButton>

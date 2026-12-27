@@ -93,6 +93,7 @@ from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
 from app.modules.sync.cloud_sync_router import cloud_sync_router
 from app.modules.teams.router import teams_router
+from app.modules.users.router import users_router
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
 ALLOWED_ORIGINS = [
@@ -262,6 +263,7 @@ app.include_router(school_backup_router)
 app.include_router(super_admin_backup_router)
 app.include_router(super_admin_backup_v1_router)
 app.include_router(auth_router)
+app.include_router(users_router)
 app.include_router(sis_router)
 app.include_router(academics_router)
 app.include_router(attendance_matrix_router)

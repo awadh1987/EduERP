@@ -40,7 +40,7 @@ external_db_router = APIRouter(
     tags=["Super Admin External DB & Custom Domains"],
 )
 
-LATEST_TENANT_SCHEMA_VERSION = "0035_biometrics_attendance_deprivation_and_payroll_sync"
+LATEST_TENANT_SCHEMA_VERSION = "0036_user_profiles_avatars_and_password_recovery"
 ALLOWED_EXTERNAL_SSL_MODES: frozenset[str] = frozenset({"require", "verify-full"})
 _DB_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{1,99}$")
 _HOSTNAME_RE = re.compile(

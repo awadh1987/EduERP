@@ -63,6 +63,13 @@ from app.modules.branding.asset_security import (
     MAX_AVATAR_BYTES,
     store_confined_media_asset,
 )
+from app.modules.users.service import (
+    build_whatsapp_share_url,
+    generate_personal_recovery_key,
+    get_effective_smtp_config,
+    send_smtp_email_best_effort,
+    verify_personal_recovery_key,
+)
 
 auth_router = APIRouter(prefix="/api/v1/auth", tags=["Authentication & Profile"])
 
@@ -137,9 +144,26 @@ class ChangePasswordPayload(BaseModel):
 
 
 class ResetPasswordPayload(BaseModel):
-    reset_token: str | None = Field(default=None, min_length=6, max_length=256)
+    reset_token: str | None = Field(
+        default=None,
+        min_length=6,
+        max_length=256,
+        validation_alias=AliasChoices("reset_token", "token"),
+    )
     otp_code: str | None = Field(default=None, min_length=6, max_length=12)
+    recovery_code: str | None = Field(default=None, min_length=8, max_length=64)
     identifier: str | None = Field(default=None, min_length=3, max_length=255)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class RecoveryCodeResetPayload(BaseModel):
+    identifier: str = Field(
+        ...,
+        min_length=3,
+        max_length=255,
+        validation_alias=AliasChoices("identifier", "email"),
+    )
+    recovery_code: str = Field(..., min_length=8, max_length=64)
     new_password: str = Field(..., min_length=8, max_length=128)
 
 
@@ -1409,6 +1433,7 @@ async def change_password(
             """
             UPDATE users
             SET password_hash = :password_hash,
+                must_change_password = FALSE,
                 password_changed_at = NOW(),
                 updated_at = NOW()
             WHERE id = CAST(:uid AS uuid)
@@ -1436,7 +1461,7 @@ async def change_password(
         text(
             """
             INSERT INTO audit_logs (
-                actor_user_id, action, table_name, record_id, new_values
+                actor_user_id, action, entity_table, entity_id, new_values
             )
             VALUES (
                 CAST(:uid AS uuid), 'PASSWORD_CHANGED', 'users', CAST(:uid AS uuid),
@@ -1449,7 +1474,7 @@ async def change_password(
             "meta": json.dumps({"refresh_tokens_invalidated": True, "ip": client_ip}),
         },
     )
-    return {"status": "password_changed", "refresh_tokens_invalidated": True}
+    return {"status": "password_changed", "must_change_password": False, "refresh_tokens_invalidated": True}
 
 
 # ------------------------------------------------------------------
@@ -1611,11 +1636,11 @@ async def forgot_password(
                 await db.execute(
                     text(
                         """
-                        INSERT INTO password_reset_tokens (
-                            user_id, token_hash, otp_hash, channel, requested_ip, expires_at
+                        INSERT INTO user_password_reset_tokens (
+                            user_id, token_hash, otp_hash, purpose, channel, requested_ip, expires_at
                         )
                         VALUES (
-                            CAST(:uid AS uuid), :token_hash, :otp_hash, :channel, :ip, :expires_at
+                            CAST(:uid AS uuid), :token_hash, :otp_hash, 'SELF_RESET', :channel, :ip, :expires_at
                         )
                         """
                     ),
@@ -1642,20 +1667,32 @@ async def forgot_password(
 
                 if recipient:
                     host_base = _tenant_public_base_url(tenant.slug, tenant.custom_domain)
-                    subject, body = build_bilingual_reset_notification(
-                        locale=locale,
-                        full_name_en=user_row["full_name_en"],
-                        full_name_ar=user_row["full_name_ar"],
-                        raw_token=raw_token,
-                        raw_otp=raw_otp,
-                        host_base_url=host_base,
-                        expires_minutes=PASSWORD_RESET_TTL_MINUTES,
-                    )
+                    reset_link = f"{host_base.rstrip('/')}/reset-password?token={raw_token}"
+                    if (locale or "ar").lower().startswith("en"):
+                        subject = "Password Reset Instructions"
+                        body = (
+                            f"Hello {user_row['full_name_en']}, use the one-time verification code {raw_otp} "
+                            f"or open {reset_link} within {PASSWORD_RESET_TTL_MINUTES} minutes to reset your password."
+                        )
+                    else:
+                        subject = "تعليمات إعادة تعيين كلمة المرور"
+                        body = (
+                            f"مرحباً {user_row['full_name_ar']}، استخدم رمز التحقق لمرة واحدة {raw_otp} "
+                            f"أو افتح الرابط {reset_link} خلال {PASSWORD_RESET_TTL_MINUTES} دقيقة لإعادة تعيين كلمة المرور."
+                        )
+                    dispatched = False
+                    if channel == "EMAIL":
+                        _smtp_cfg, dispatched, _err = await send_smtp_email_best_effort(
+                            db,
+                            recipient=recipient,
+                            subject=subject,
+                            body=body,
+                        )
                     await db.execute(
                         text(
                             """
                             INSERT INTO notification_outbox (channel, recipient, subject, body, status)
-                            VALUES (:channel, :recipient, :subject, :body, 'QUEUED')
+                            VALUES (:channel, :recipient, :subject, :body, :st)
                             """
                         ),
                         {
@@ -1663,6 +1700,7 @@ async def forgot_password(
                             "recipient": recipient,
                             "subject": subject if channel == "EMAIL" else None,
                             "body": body,
+                            "st": "SENT" if dispatched else "QUEUED",
                         },
                     )
                 await db.commit()
@@ -1670,12 +1708,188 @@ async def forgot_password(
     return build_generic_forgot_password_response(locale=req_locale)
 
 
+@auth_router.get("/recovery-options")
+async def get_password_recovery_options(
+    request: Request,
+) -> dict[str, Any]:
+    """Returns tenant-safe recovery channel availability (Email SMTP vs Personal Recovery Key vs WhatsApp Admin)."""
+    tenant = await _try_resolve_tenant(request)
+    if tenant is None:
+        return {
+            "scope": "platform",
+            "smtp_configured": bool((os.getenv("SMTP_HOST") or settings.SMTP_HOST or "").strip()),
+            "supports_recovery_code": False,
+            "support_phone": None,
+            "support_email": None,
+            "support_whatsapp_url": None,
+        }
+
+    brand_cfg = tenant.branding_config if isinstance(tenant.branding_config, dict) else {}
+    brand_ar = str(brand_cfg.get("brand_name_ar") or tenant.slug)
+    brand_en = str(brand_cfg.get("brand_name_en") or tenant.slug)
+    support_phone: str | None = None
+    support_email: str | None = None
+
+    maker = get_tenant_sessionmaker(tenant)
+    async with maker() as db:
+        smtp_cfg = await get_effective_smtp_config(db)
+        landing_row = (
+            await db.execute(
+                text("SELECT contact_json FROM school_landing_pages LIMIT 1")
+            )
+        ).mappings().first()
+        if landing_row and isinstance(landing_row.get("contact_json"), dict):
+            support_phone = landing_row["contact_json"].get("phone") or None
+            support_email = landing_row["contact_json"].get("email") or None
+        if not support_phone:
+            c_row = (
+                await db.execute(
+                    text("SELECT phone FROM campuses WHERE is_active = TRUE AND phone IS NOT NULL ORDER BY code LIMIT 1")
+                )
+            ).first()
+            if c_row and c_row[0]:
+                support_phone = str(c_row[0])
+
+    wa_msg = (
+        f"مرحباً إدارة {brand_ar}، أرجو إرسال رابط إعادة تعيين كلمة المرور لحسابي على المنصة."
+    )
+    return {
+        "scope": "tenant",
+        "tenant_slug": tenant.slug,
+        "brand_name_ar": brand_ar,
+        "brand_name_en": brand_en,
+        "smtp_configured": smtp_cfg is not None,
+        "supports_recovery_code": True,
+        "support_phone": support_phone,
+        "support_email": support_email,
+        "support_whatsapp_url": build_whatsapp_share_url(phone=support_phone, message=wa_msg),
+    }
+
+
+async def _execute_recovery_code_reset(
+    *,
+    db: AsyncSession,
+    tenant: TenantContext,
+    identifier: str,
+    recovery_code: str,
+    new_password: str,
+    client_ip: str,
+) -> dict[str, Any]:
+    rate_key = f"recovery:{tenant.tenant_id}:{client_ip}:{identifier.lower()}"
+    allowed, _remaining = _forgot_password_limiter.check_and_record(rate_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many recovery attempts. Please wait 15 minutes before trying again.",
+        )
+
+    try:
+        validate_strong_password(new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    user_row = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, recovery_code_hash
+                FROM users
+                WHERE is_active = TRUE
+                  AND (LOWER(username) = LOWER(:ident)
+                       OR LOWER(email) = LOWER(:ident)
+                       OR phone = :ident)
+                LIMIT 1
+                """
+            ),
+            {"ident": identifier.strip()},
+        )
+    ).mappings().first()
+
+    if not user_row or not verify_personal_recovery_key(recovery_code, user_row["recovery_code_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid account identifier or personal recovery key.",
+        )
+
+    user_id = str(user_row["id"])
+    await set_pg_audit_actor(db, user_id, client_ip=client_ip)
+
+    # Rotate recovery key immediately so the used key can NEVER be replayed
+    fresh_recovery_key, fresh_recovery_hash = generate_personal_recovery_key(tenant.slug)
+
+    await db.execute(
+        text(
+            """
+            UPDATE users
+            SET password_hash = :ph,
+                must_change_password = FALSE,
+                password_changed_at = NOW(),
+                recovery_code_hash = :new_rc_hash,
+                recovery_code_updated_at = NOW(),
+                updated_at = NOW()
+            WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
+            """
+        ),
+        {
+            "ph": hash_password(new_password),
+            "new_rc_hash": fresh_recovery_hash,
+            "uid": user_id,
+        },
+    )
+    await db.execute(
+        text(
+            """
+            INSERT INTO audit_logs (actor_user_id, action, entity_table, entity_id, new_values)
+            VALUES (
+                CAST(:uid AS uuid), 'PASSWORD_RESET_RECOVERY', 'users', CAST(:uid AS uuid),
+                CAST(:meta AS jsonb)
+            )
+            """
+        ),
+        {
+            "uid": user_id,
+            "meta": json.dumps({"method": "PERSONAL_RECOVERY_KEY", "recovery_key_rotated": True, "ip": client_ip}),
+        },
+    )
+    await db.commit()
+    await revoke_all_user_refresh_tokens(tenant.tenant_id, user_id)
+
+    return {
+        "status": "password_reset_completed",
+        "method": "PERSONAL_RECOVERY_KEY",
+        "refresh_tokens_invalidated": True,
+        "new_recovery_code": fresh_recovery_key,
+    }
+
+
+@auth_router.post("/reset-password-with-recovery-code")
+async def reset_password_with_recovery_code(
+    payload: RecoveryCodeResetPayload,
+    request: Request,
+    tenant: TenantContext = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Zero-SMTP instant password reset using Email/Phone/Username + Personal Recovery Key."""
+    client_ip = (
+        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    return await _execute_recovery_code_reset(
+        db=db,
+        tenant=tenant,
+        identifier=payload.identifier,
+        recovery_code=payload.recovery_code,
+        new_password=payload.new_password,
+        client_ip=client_ip,
+    )
+
+
 @auth_router.post("/reset-password")
 async def reset_password(
     payload: ResetPasswordPayload,
     request: Request,
 ) -> dict[str, Any]:
-    """Consumes a hashed single-use reset token or OTP (tenant or platform) and rotates password."""
+    """Consumes a hashed single-use reset/invite token, OTP, or Personal Recovery Key and rotates password."""
     try:
         validate_strong_password(payload.new_password)
     except ValueError as exc:
@@ -1740,33 +1954,64 @@ async def reset_password(
             await revoke_all_user_refresh_tokens("platform", str(token_row["user_id"]))
             return {"status": "password_reset_completed", "refresh_tokens_invalidated": True}
 
+    client_ip = (
+        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
     maker = get_tenant_sessionmaker(tenant)
     async with maker() as db:
+        if payload.recovery_code and payload.identifier:
+            return await _execute_recovery_code_reset(
+                db=db,
+                tenant=tenant,
+                identifier=payload.identifier,
+                recovery_code=payload.recovery_code,
+                new_password=payload.new_password,
+                client_ip=client_ip,
+            )
+
         token_row = None
         if payload.reset_token:
             token_hash = hash_reset_secret(payload.reset_token)
+            # Check audited P4 table first, then fallback to legacy table
             token_row = (
                 await db.execute(
                     text(
                         """
-                        UPDATE password_reset_tokens
+                        UPDATE user_password_reset_tokens
                         SET used_at = NOW()
                         WHERE token_hash = :th
                           AND used_at IS NULL
                           AND expires_at > NOW()
-                        RETURNING id::text AS id, user_id::text AS user_id
+                        RETURNING id::text AS id, user_id::text AS user_id, purpose
                         """
                     ),
                     {"th": token_hash},
                 )
             ).mappings().first()
+            if not token_row:
+                token_row = (
+                    await db.execute(
+                        text(
+                            """
+                            UPDATE password_reset_tokens
+                            SET used_at = NOW()
+                            WHERE token_hash = :th
+                              AND used_at IS NULL
+                              AND expires_at > NOW()
+                            RETURNING id::text AS id, user_id::text AS user_id
+                            """
+                        ),
+                        {"th": token_hash},
+                    )
+                ).mappings().first()
         elif payload.otp_code and payload.identifier:
             otp_hash = hash_reset_secret(payload.otp_code)
             token_row = (
                 await db.execute(
                     text(
                         """
-                        UPDATE password_reset_tokens prt
+                        UPDATE user_password_reset_tokens prt
                         SET used_at = NOW()
                         FROM users u
                         WHERE prt.user_id = u.id
@@ -1776,12 +2021,33 @@ async def reset_password(
                           AND (LOWER(u.username) = LOWER(:ident)
                                OR LOWER(u.email) = LOWER(:ident)
                                OR u.phone = :ident)
-                        RETURNING prt.id::text AS id, prt.user_id::text AS user_id
+                        RETURNING prt.id::text AS id, prt.user_id::text AS user_id, prt.purpose
                         """
                     ),
                     {"oh": otp_hash, "ident": payload.identifier.strip()},
                 )
             ).mappings().first()
+            if not token_row:
+                token_row = (
+                    await db.execute(
+                        text(
+                            """
+                            UPDATE password_reset_tokens prt
+                            SET used_at = NOW()
+                            FROM users u
+                            WHERE prt.user_id = u.id
+                              AND prt.otp_hash = :oh
+                              AND prt.used_at IS NULL
+                              AND prt.expires_at > NOW()
+                              AND (LOWER(u.username) = LOWER(:ident)
+                                   OR LOWER(u.email) = LOWER(:ident)
+                                   OR u.phone = :ident)
+                            RETURNING prt.id::text AS id, prt.user_id::text AS user_id
+                            """
+                        ),
+                        {"oh": otp_hash, "ident": payload.identifier.strip()},
+                    )
+                ).mappings().first()
 
         if not token_row:
             raise HTTPException(
@@ -1790,10 +2056,6 @@ async def reset_password(
             )
 
         user_id = str(token_row["user_id"])
-        client_ip = (
-            request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            or (request.client.host if request.client else None)
-        )
         await set_pg_audit_actor(db, user_id, client_ip=client_ip)
 
         await db.execute(
@@ -1801,6 +2063,7 @@ async def reset_password(
                 """
                 UPDATE users
                 SET password_hash = :password_hash,
+                    must_change_password = FALSE,
                     password_changed_at = NOW(),
                     updated_at = NOW()
                 WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
@@ -1814,7 +2077,7 @@ async def reset_password(
             text(
                 """
                 INSERT INTO audit_logs (
-                    actor_user_id, action, table_name, record_id, new_values
+                    actor_user_id, action, entity_table, entity_id, new_values
                 )
                 VALUES (
                     CAST(:uid AS uuid), 'PASSWORD_RESET_COMPLETED', 'users', CAST(:uid AS uuid),
@@ -1824,7 +2087,13 @@ async def reset_password(
             ),
             {
                 "uid": user_id,
-                "meta": json.dumps({"token_id": token_row["id"], "refresh_tokens_invalidated": True}),
+                "meta": json.dumps(
+                    {
+                        "token_id": token_row["id"],
+                        "purpose": token_row.get("purpose", "SELF_RESET"),
+                        "refresh_tokens_invalidated": True,
+                    }
+                ),
             },
         )
         await db.commit()

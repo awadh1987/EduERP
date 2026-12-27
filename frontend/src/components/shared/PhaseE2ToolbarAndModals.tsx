@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { NextAICopilotDrawer } from "@/components/shared/NextAICopilotDrawer";
@@ -90,6 +91,63 @@ export function NextPersistentTopbar({
   const [chatOpen, setChatOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [meAvatarUrl, setMeAvatarUrl] = useState<string | null>(null);
+  const [meDisplayName, setMeDisplayName] = useState<string>("");
+  const [mustChangePassword, setMustChangePassword] = useState(false);
+  const [forcePwdModalOpen, setForcePwdModalOpen] = useState(false);
+  const [forceNewPwd, setForceNewPwd] = useState("");
+  const [forceConfirmPwd, setForceConfirmPwd] = useState("");
+  const [forcePwdErr, setForcePwdErr] = useState<string | null>(null);
+  const [forcePwdBusy, setForcePwdBusy] = useState(false);
+
+  const refreshMeHeader = useCallback(() => {
+    const endpoint = hideTenantSelectors ? "/api/v1/auth/me/profile" : "/api/v1/users/me/profile";
+    clientApiFetch<{
+      avatar_url?: string | null;
+      full_name_ar?: string;
+      full_name_en?: string;
+      must_change_password?: boolean;
+    }>(endpoint, { locale })
+      .then((me) => {
+        setMeAvatarUrl(me.avatar_url || null);
+        setMeDisplayName((isAr ? me.full_name_ar || me.full_name_en : me.full_name_en || me.full_name_ar) || "");
+        setMustChangePassword(Boolean(me.must_change_password));
+      })
+      .catch(() => {});
+  }, [hideTenantSelectors, locale, isAr]);
+
+  useEffect(() => {
+    refreshMeHeader();
+    const handler = () => refreshMeHeader();
+    window.addEventListener("erp:profile-updated", handler);
+    return () => window.removeEventListener("erp:profile-updated", handler);
+  }, [refreshMeHeader]);
+
+  async function handleCompleteForcedPassword(e: React.FormEvent) {
+    e.preventDefault();
+    setForcePwdErr(null);
+    if (forceNewPwd !== forceConfirmPwd) {
+      setForcePwdErr(isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match.");
+      return;
+    }
+    setForcePwdBusy(true);
+    try {
+      await clientApiFetch("/api/v1/auth/complete-first-login-password", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ new_password: forceNewPwd }),
+      });
+      setMustChangePassword(false);
+      setForcePwdModalOpen(false);
+      setForceNewPwd("");
+      setForceConfirmPwd("");
+      window.dispatchEvent(new Event("erp:profile-updated"));
+    } catch (err: unknown) {
+      setForcePwdErr(err instanceof Error ? err.message : "Failed to update password.");
+    } finally {
+      setForcePwdBusy(false);
+    }
+  }
 
   const [chatThreads, setChatThreads] = useState<Array<{ id: string; subject?: string; title?: string }>>([]);
   const [activeThreadId, setActiveThreadId] = useState("");
@@ -345,15 +403,93 @@ export function NextPersistentTopbar({
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-800 hover:bg-slate-100 dark:border-white/10 dark:bg-slate-800 dark:text-slate-100"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-800 hover:bg-slate-100 dark:border-white/10 dark:bg-slate-800 dark:text-slate-100"
             >
-              {isAr ? "حسابي" : "My Account"}
+              {meAvatarUrl ? (
+                <img
+                  src={meAvatarUrl}
+                  alt={meDisplayName || "Avatar"}
+                  className="h-5 w-5 rounded-full border border-slate-300 object-cover"
+                />
+              ) : (
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-extrabold text-indigo-700 dark:bg-indigo-500/30 dark:text-indigo-200">
+                  {(meDisplayName || "U").slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <span>{isAr ? "حسابي" : "My Account"}</span>
             </button>
 
             {rightSlot}
           </div>
         </div>
+        {mustChangePassword && !hideTenantSelectors && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/60 dark:text-amber-100">
+            <span className="font-semibold">
+              ⚠️{" "}
+              {isAr
+                ? "تم تسجيل دخولك بكلمة مرور مؤقتة. يرجى تعيين كلمة مرورك الخاصة الآن لتأمين حسابك."
+                : "You signed in with a temporary password. Please set your personal password now to secure your account."}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setForcePwdModalOpen(true)}
+                className="rounded-lg bg-amber-600 px-3 py-1 font-bold text-white hover:bg-amber-700"
+              >
+                {isAr ? "تحديث كلمة المرور الآن" : "Update Password Now"}
+              </button>
+              <Link href="/profile" className="font-bold underline">
+                {isAr ? "فتح حسابي" : "Open Profile"}
+              </Link>
+            </div>
+          </div>
+        )}
       </header>
+
+      {forcePwdModalOpen && (
+        <div
+          dir={dir}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => setForcePwdModalOpen(false)}
+        >
+          <form
+            onSubmit={handleCompleteForcedPassword}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between border-b pb-2.5 dark:border-slate-800">
+              <h3 className="text-sm font-extrabold">{isAr ? "تعيين كلمة مرورك الجديدة" : "Set Your Personal Password"}</h3>
+              <button type="button" onClick={() => setForcePwdModalOpen(false)} className="text-slate-500">✕</button>
+            </div>
+            {forcePwdErr && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700">{forcePwdErr}</div>
+            )}
+            <input
+              required
+              type="password"
+              value={forceNewPwd}
+              onChange={(e) => setForceNewPwd(e.target.value)}
+              placeholder={isAr ? "كلمة المرور الجديدة (8+ أحرف، كبير، صغير، رقم، رمز)" : "New password (8+ chars, Upper, lower, digit, symbol)"}
+              className="w-full rounded-lg border px-3 py-2 dark:border-white/15 dark:bg-slate-950"
+            />
+            <input
+              required
+              type="password"
+              value={forceConfirmPwd}
+              onChange={(e) => setForceConfirmPwd(e.target.value)}
+              placeholder={isAr ? "تأكيد كلمة المرور الجديدة" : "Confirm new password"}
+              className="w-full rounded-lg border px-3 py-2 dark:border-white/15 dark:bg-slate-950"
+            />
+            <button
+              type="submit"
+              disabled={forcePwdBusy}
+              className="w-full rounded-xl bg-indigo-600 py-2.5 font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+            >
+              {forcePwdBusy ? (isAr ? "جاري الحفظ..." : "Saving...") : isAr ? "حفظ كلمة المرور" : "Save Password"}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Command Palette & Live Search (Ctrl+K) */}
       {paletteOpen && (

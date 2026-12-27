@@ -29,6 +29,12 @@ from app.core.security import (
     require_permission,
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
+from app.modules.auth.password_policy import validate_strong_password
+from app.modules.users.service import (
+    issue_user_password_token,
+    register_global_user_directory_best_effort,
+    validate_avatar_url_for_tenant,
+)
 from app.modules.finance.gl_service import (
     post_payroll_disbursement_journal,
     post_payroll_journal,
@@ -89,6 +95,12 @@ class StaffProfileCreate(BaseModel):
         "TEACHER",
         "ADMIN_STAFF",
     ] | None = None
+    # Phase P4: Integrated User Account Provisioning (Roles, Avatar, Password / 1-Click Invite)
+    role_codes: list[str] | None = None
+    avatar_url: str | None = Field(default=None, max_length=512)
+    initial_password: str | None = Field(default=None, min_length=8, max_length=128)
+    must_change_password: bool = True
+    generate_invite_link: bool = False
 
 
 class StaffAttendanceEntry(BaseModel):
@@ -158,7 +170,41 @@ async def create_staff_profile(
             detail="civil_service_grade is required for CIVIL_SERVICE staff contracts.",
         )
 
+    safe_avatar_url: str | None = None
+    if payload.avatar_url is not None and payload.avatar_url.strip():
+        try:
+            safe_avatar_url = validate_avatar_url_for_tenant(payload.avatar_url, tenant.slug)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    if payload.initial_password:
+        try:
+            validate_strong_password(payload.initial_password)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    eff_role_codes = [
+        c.strip().upper()
+        for c in (payload.role_codes or ["TEACHER"])
+        if c and c.strip()
+    ] or ["TEACHER"]
+
+    role_rows = (
+        await db.execute(
+            text("SELECT id, code FROM roles WHERE code = ANY(:codes)"),
+            {"codes": eff_role_codes},
+        )
+    ).mappings().all()
+    code_to_role_id = {r["code"]: r["id"] for r in role_rows}
+    missing_roles = [c for c in eff_role_codes if c not in code_to_role_id]
+    if missing_roles:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown role code(s): {', '.join(missing_roles)}",
+        )
+
     eff_user_id = payload.user_id
+    eff_must_change = bool(payload.must_change_password) if (payload.initial_password or payload.generate_invite_link) else False
     if eff_user_id is None:
         if not payload.email or not payload.full_name_en:
             raise HTTPException(
@@ -171,14 +217,35 @@ async def create_staff_profile(
         ).scalar_one_or_none()
         if existing_u:
             eff_user_id = existing_u
+            if safe_avatar_url:
+                await db.execute(
+                    text("UPDATE users SET avatar_url = :av, updated_at = NOW() WHERE id = :uid"),
+                    {"av": safe_avatar_url, "uid": eff_user_id},
+                )
+            if payload.initial_password:
+                await db.execute(
+                    text("UPDATE users SET password_hash = :pw, must_change_password = :mcp, updated_at = NOW() WHERE id = :uid"),
+                    {"pw": hash_password(payload.initial_password), "mcp": eff_must_change, "uid": eff_user_id},
+                )
         else:
             uname = f"{email_clean.split('@')[0][:24]}_{secrets.token_hex(2)}"
+            raw_pwd = payload.initial_password or f"Staff#{secrets.token_hex(6)}1A!"
             new_u = (
                 await db.execute(
                     text(
                         """
-                        INSERT INTO users (username, email, phone, password_hash, full_name_en, full_name_ar, is_active)
-                        VALUES (:un, :em, :ph, :pw, :fen, :far, TRUE)
+                        INSERT INTO users (
+                            username, email, phone, password_hash,
+                            full_name_en, full_name_ar, avatar_url,
+                            job_title_en, job_title_ar,
+                            must_change_password, is_active
+                        )
+                        VALUES (
+                            :un, :em, :ph, :pw,
+                            :fen, :far, :av,
+                            :jten, :jtar,
+                            :mcp, TRUE
+                        )
                         RETURNING id
                         """
                     ),
@@ -186,17 +253,18 @@ async def create_staff_profile(
                         "un": uname,
                         "em": email_clean,
                         "ph": payload.phone.strip() if payload.phone else None,
-                        "pw": hash_password(f"Staff#{secrets.token_hex(6)}1A!"),
+                        "pw": hash_password(raw_pwd),
                         "fen": payload.full_name_en.strip(),
                         "far": (payload.full_name_ar or payload.full_name_en).strip(),
+                        "av": safe_avatar_url,
+                        "jten": payload.designation_en.strip(),
+                        "jtar": payload.designation_ar.strip(),
+                        "mcp": eff_must_change,
                     },
                 )
             ).scalar_one()
             eff_user_id = new_u
-            role_id = (
-                await db.execute(text("SELECT id FROM roles WHERE code = 'TEACHER' LIMIT 1"))
-            ).scalar_one_or_none()
-            if role_id:
+            for rc in eff_role_codes:
                 await db.execute(
                     text(
                         """
@@ -205,8 +273,21 @@ async def create_staff_profile(
                         ON CONFLICT DO NOTHING
                         """
                     ),
-                    {"uid": eff_user_id, "rid": role_id, "cid": eff_campus_id},
+                    {"uid": eff_user_id, "rid": code_to_role_id[rc], "cid": eff_campus_id},
                 )
+    elif payload.role_codes is not None:
+        await db.execute(text("DELETE FROM user_role_assignments WHERE user_id = :uid"), {"uid": eff_user_id})
+        for rc in eff_role_codes:
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO user_role_assignments (user_id, role_id, campus_id)
+                    VALUES (:uid, :rid, :cid)
+                    ON CONFLICT DO NOTHING
+                    """
+                ),
+                {"uid": eff_user_id, "rid": code_to_role_id[rc], "cid": eff_campus_id},
+            )
 
     eff_code = (
         payload.employee_code.strip().upper()
@@ -271,8 +352,39 @@ async def create_staff_profile(
             },
         )
     ).mappings().one()
+    invite_info: dict[str, Any] | None = None
+    if payload.generate_invite_link and not payload.initial_password:
+        u_meta = (
+            await db.execute(
+                text("SELECT full_name_ar, full_name_en, email, phone, preferred_locale FROM users WHERE id = :uid"),
+                {"uid": eff_user_id},
+            )
+        ).mappings().first()
+        if u_meta:
+            invite_info = await issue_user_password_token(
+                db,
+                tenant,
+                user_id=str(eff_user_id),
+                full_name_ar=u_meta["full_name_ar"],
+                full_name_en=u_meta["full_name_en"],
+                email=u_meta["email"],
+                phone=u_meta["phone"],
+                preferred_locale=u_meta["preferred_locale"],
+                purpose="ADMIN_INVITE",
+                ttl_minutes=72 * 60,
+                created_by_user_id=current_user.user_id,
+                channel="LINK",
+                dispatch_email=True,
+            )
+
     await db.commit()
-    return {
+    if payload.email or payload.phone:
+        await register_global_user_directory_best_effort(
+            tenant_id=tenant.tenant_id,
+            identifiers=[payload.email, payload.phone],
+        )
+
+    result_payload: dict[str, Any] = {
         "id": str(row["id"]),
         "user_id": str(row["user_id"]),
         "campus_id": str(row["campus_id"]),
@@ -292,8 +404,23 @@ async def create_staff_profile(
         "hourly_overtime_rate": float(row["hourly_overtime_rate"] or 0),
         "credit_hour_teaching_rate": float(row["credit_hour_teaching_rate"] or 0),
         "academic_rank": row["academic_rank"],
+        "role_codes": eff_role_codes,
+        "avatar_url": safe_avatar_url,
+        "must_change_password": eff_must_change,
         "institution_sector": tenant.institution_sector,
     }
+    if invite_info:
+        result_payload["invite"] = {
+            "reset_url": invite_info["reset_url"],
+            "whatsapp_url": invite_info["whatsapp_url"],
+            "expires_at": invite_info["expires_at"],
+            "expires_in_minutes": invite_info["expires_in_minutes"],
+            "smtp_configured": invite_info["smtp_configured"],
+            "email_dispatched": invite_info["email_dispatched"],
+        }
+        result_payload["invite_url"] = invite_info["reset_url"]
+        result_payload["whatsapp_url"] = invite_info["whatsapp_url"]
+    return result_payload
 
 
 @hr_router.get("/staff")
@@ -325,6 +452,16 @@ async def list_staff_profiles(
                 f"""
                 SELECT sp.id, sp.user_id, sp.campus_id, sp.employee_code,
                        u.full_name_en, u.full_name_ar, u.email, u.phone,
+                       u.avatar_url, COALESCE(u.must_change_password, FALSE) AS must_change_password,
+                       COALESCE(
+                           (
+                               SELECT ARRAY_REMOVE(ARRAY_AGG(DISTINCT r.code), NULL)
+                               FROM user_role_assignments ura
+                               JOIN roles r ON r.id = ura.role_id
+                               WHERE ura.user_id = u.id
+                           ),
+                           ARRAY[]::varchar[]
+                       ) AS role_codes,
                        sp.designation_en, sp.designation_ar, sp.contract_type,
                        sp.civil_service_grade, sp.basic_salary, sp.allowances_json,
                        sp.bank_iban, sp.max_weekly_periods, sp.hire_date, sp.is_active,
@@ -352,6 +489,9 @@ async def list_staff_profiles(
             "full_name_ar": r["full_name_ar"],
             "email": r["email"],
             "phone": r["phone"],
+            "avatar_url": r["avatar_url"],
+            "must_change_password": bool(r["must_change_password"]),
+            "role_codes": sorted(list(r["role_codes"] or [])),
             "designation_en": r["designation_en"],
             "designation_ar": r["designation_ar"],
             "contract_type": r["contract_type"],
@@ -1610,12 +1750,18 @@ class StaffAmendPayload(BaseModel):
         "TEACHER",
         "ADMIN_STAFF",
     ] | None = None
+    role_codes: list[str] | None = None
+    avatar_url: str | None = Field(default=None, max_length=512)
+    initial_password: str | None = Field(default=None, min_length=8, max_length=128)
+    must_change_password: bool | None = None
+    generate_invite_link: bool = False
 
 
 @hr_router.patch("/staff/{staff_id}")
 async def amend_staff_contract_and_profile(
     staff_id: UUID,
     payload: StaffAmendPayload,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(require_permission("hr.staff.write")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
@@ -1674,15 +1820,83 @@ async def amend_staff_contract_and_profile(
     if payload.phone is not None:
         u_sets.append("phone = :ph")
         u_params["ph"] = payload.phone.strip() or None
+    if payload.avatar_url is not None:
+        try:
+            safe_av = validate_avatar_url_for_tenant(payload.avatar_url, tenant.slug)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        u_sets.append("avatar_url = :av")
+        u_params["av"] = safe_av
+    if payload.initial_password is not None:
+        try:
+            validate_strong_password(payload.initial_password)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        u_sets.append("password_hash = :pw")
+        u_params["pw"] = hash_password(payload.initial_password)
+        u_sets.append("must_change_password = :mcp")
+        u_params["mcp"] = True if payload.must_change_password is None else bool(payload.must_change_password)
+    elif payload.must_change_password is not None:
+        u_sets.append("must_change_password = :mcp")
+        u_params["mcp"] = bool(payload.must_change_password)
     if u_sets and existing["user_id"]:
         u_sets.append("updated_at = NOW()")
         await db.execute(text(f"UPDATE users SET {', '.join(u_sets)} WHERE id = CAST(:uid AS uuid)"), u_params)
+
+    if payload.role_codes is not None and existing["user_id"]:
+        clean_codes = [c.strip().upper() for c in payload.role_codes if c and c.strip()]
+        if not clean_codes:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="At least one role is required.")
+        r_rows = (
+            await db.execute(text("SELECT id, code FROM roles WHERE code = ANY(:codes)"), {"codes": clean_codes})
+        ).mappings().all()
+        cmap = {r["code"]: r["id"] for r in r_rows}
+        miss = [c for c in clean_codes if c not in cmap]
+        if miss:
+            raise HTTPException(status_code=422, detail=f"Unknown role code(s): {', '.join(miss)}")
+        await db.execute(text("DELETE FROM user_role_assignments WHERE user_id = CAST(:uid AS uuid)"), {"uid": existing["user_id"]})
+        for c in clean_codes:
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO user_role_assignments (user_id, role_id, campus_id)
+                    VALUES (CAST(:uid AS uuid), :rid, :cid)
+                    ON CONFLICT DO NOTHING
+                    """
+                ),
+                {"uid": existing["user_id"], "rid": cmap[c], "cid": existing["campus_id"]},
+            )
+
+    invite_info: dict[str, Any] | None = None
+    if payload.generate_invite_link and existing["user_id"] and not payload.initial_password:
+        u_meta = (
+            await db.execute(
+                text("SELECT full_name_ar, full_name_en, email, phone, preferred_locale FROM users WHERE id = CAST(:uid AS uuid)"),
+                {"uid": existing["user_id"]},
+            )
+        ).mappings().first()
+        if u_meta:
+            invite_info = await issue_user_password_token(
+                db,
+                tenant,
+                user_id=existing["user_id"],
+                full_name_ar=u_meta["full_name_ar"],
+                full_name_en=u_meta["full_name_en"],
+                email=u_meta["email"],
+                phone=u_meta["phone"],
+                preferred_locale=u_meta["preferred_locale"],
+                purpose="ADMIN_RESET",
+                ttl_minutes=60,
+                created_by_user_id=current_user.user_id,
+                channel="LINK",
+                dispatch_email=True,
+            )
 
     row = (
         await db.execute(
             text(
                 """
-                SELECT sp.id::text AS id, sp.employee_code, sp.designation_en, sp.designation_ar,
+                SELECT sp.id::text AS id, sp.user_id::text AS user_id, sp.employee_code, sp.designation_en, sp.designation_ar,
                        sp.contract_type, sp.civil_service_grade, sp.basic_salary::float AS basic_salary,
                        sp.bank_iban, sp.max_weekly_periods, sp.is_active,
                        sp.biometric_enroll_id, sp.rfid_card_uid,
@@ -1692,7 +1906,17 @@ async def amend_staff_contract_and_profile(
                        sp.hourly_overtime_rate::float AS hourly_overtime_rate,
                        sp.credit_hour_teaching_rate::float AS credit_hour_teaching_rate,
                        sp.academic_rank,
-                       u.full_name_en, u.full_name_ar, u.email, u.phone
+                       u.full_name_en, u.full_name_ar, u.email, u.phone, u.avatar_url,
+                       COALESCE(u.must_change_password, FALSE) AS must_change_password,
+                       COALESCE(
+                           (
+                               SELECT ARRAY_REMOVE(ARRAY_AGG(DISTINCT r.code), NULL)
+                               FROM user_role_assignments ura
+                               JOIN roles r ON r.id = ura.role_id
+                               WHERE ura.user_id = u.id
+                           ),
+                           ARRAY[]::varchar[]
+                       ) AS role_codes
                 FROM staff_profiles sp
                 LEFT JOIN users u ON u.id = sp.user_id
                 WHERE sp.id = CAST(:sid AS uuid)
@@ -1702,7 +1926,20 @@ async def amend_staff_contract_and_profile(
         )
     ).mappings().one()
     await db.commit()
-    return dict(row)
+    out = dict(row)
+    out["role_codes"] = sorted(list(out.get("role_codes") or []))
+    if invite_info:
+        out["invite"] = {
+            "reset_url": invite_info["reset_url"],
+            "whatsapp_url": invite_info["whatsapp_url"],
+            "expires_at": invite_info["expires_at"],
+            "expires_in_minutes": invite_info["expires_in_minutes"],
+            "smtp_configured": invite_info["smtp_configured"],
+            "email_dispatched": invite_info["email_dispatched"],
+        }
+        out["invite_url"] = invite_info["reset_url"]
+        out["whatsapp_url"] = invite_info["whatsapp_url"]
+    return out
 
 
 @hr_router.delete("/staff/{staff_id}")

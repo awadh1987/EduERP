@@ -383,6 +383,11 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.payroll_biometrics.read",
             "hr.payroll_biometrics.write",
             "hr.payroll_biometrics.post",
+            "users.read",
+            "users.create",
+            "users.update",
+            "users.reset_password",
+            "roles.assign",
         ],
     ),
     "REGISTRAR": (
@@ -422,6 +427,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "biometrics.punches.read",
             "attendance.lectures.read",
             "attendance.lectures.write",
+            "users.read",
+            "users.create",
+            "users.reset_password",
         ],
     ),
     "FINANCE_MANAGER": (
@@ -446,6 +454,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "teams.licenses.read",
             "teams.licenses.write",
             "teams.seats.read",
+            "users.read",
         ],
     ),
     "ACCOUNTANT": (
@@ -496,6 +505,11 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "documents.*",
             "approvals.read",
             "approvals.decide",
+            "users.read",
+            "users.create",
+            "users.update",
+            "users.reset_password",
+            "roles.assign",
         ],
     ),
     "TEACHER": (

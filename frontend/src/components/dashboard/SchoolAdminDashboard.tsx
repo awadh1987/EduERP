@@ -27,6 +27,7 @@ import TenantBillingInfraHub, {
   NextTenantBillingStatusBanner,
 } from "@/components/dashboard/TenantBillingInfraHub";
 import InstitutionPolicySettingsPanel from "@/components/dashboard/InstitutionPolicySettingsPanel";
+import TenantUsersAndRolesPanel from "@/components/dashboard/TenantUsersAndRolesPanel";
 import InstitutionSetupGuideBanner from "@/components/dashboard/InstitutionSetupGuideBanner";
 import FinanceTuitionHub from "@/components/dashboard/FinanceTuitionHub";
 import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedgerHub";
@@ -104,6 +105,7 @@ type ModuleId =
   | "health_counseling"
   | "canteen_wallet"
   | "campus_life_hub"
+  | "users_roles"
   | "institution_policy"
   | "billing_infra"
   | "branding"
@@ -154,6 +156,7 @@ const MODULE_NAV: Array<{
   { id: "health_counseling", group: "finance_ops", label_en: "Clinic & Counseling", label_ar: "العيادة والإرشاد" },
   { id: "canteen_wallet", group: "finance_ops", label_en: "Wallet & Canteen POS", label_ar: "المحفظة والمقصف", moduleKey: "canteen_wallet" },
   { id: "campus_life_hub", group: "finance_ops", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
+  { id: "users_roles", group: "platform", label_en: "Users & Roles", label_ar: "المستخدمون والصلاحيات" },
   { id: "institution_policy", group: "platform", label_en: "Institution, Sector & Modules", label_ar: "إعدادات المنشأة والقطاع والوحدات" },
   { id: "billing_infra", group: "platform", label_en: "Billing & Infrastructure", label_ar: "الفوترة والبنية التحتية" },
   { id: "branding", group: "platform", label_en: "Branding & Colors", label_ar: "الهوية والألوان" },
@@ -915,8 +918,8 @@ export default function SchoolAdminDashboard({
 
   const visibleModuleNav = useMemo(() => {
     return MODULE_NAV.filter((m) => {
-      // Always keep Institution, Sector & Modules settings accessible so Tenant Admins can re-enable modules
-      if (m.id === "institution_policy") return true;
+      // Always keep Users & Roles and Institution, Sector & Modules settings accessible
+      if (m.id === "users_roles" || m.id === "institution_policy") return true;
       if (m.id === "university_admissions") {
         const instNorm = (institutionType || "").toUpperCase();
         const isAllowedInst =
@@ -1791,6 +1794,9 @@ export default function SchoolAdminDashboard({
               <TenantTemplatePacksCard onApplied={() => setReadinessRefresh((n) => n + 1)} />
             </div>
           )}
+
+          {/* 23b. Tenant Users & Roles Provisioning Hub (Phase P4) */}
+          {activeModule === "users_roles" && <TenantUsersAndRolesPanel />}
 
           {/* 24. Institution, Sector & Workspace Module Policy Control Panel (Phase S1/S2) */}
           {activeModule === "institution_policy" && (

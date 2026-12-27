@@ -332,7 +332,13 @@ class BiometricsAttendancePayrollP3IntegrationTest(unittest.IsolatedAsyncioTestC
         try:
             async with uni_eng.begin() as conn:
                 ver = (await conn.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                self.assertEqual(ver, "0035_biometrics_attendance_deprivation_and_payroll_sync")
+                self.assertIn(
+                    ver,
+                    {
+                        "0035_biometrics_attendance_deprivation_and_payroll_sync",
+                        "0036_user_profiles_avatars_and_password_recovery",
+                    },
+                )
                 for tbl in (
                     "biometric_devices",
                     "biometric_raw_punches",

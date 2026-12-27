@@ -18,6 +18,15 @@ class Settings(BaseSettings):
     EDGE_MODE: bool = False
     EDGE_TENANT_DB_URL: str | None = None
     ONBOARDING_REQUIRE_OTP: bool = False
+    # Optional Platform-Wide SMTP Fallback (used if tenant_smtp_settings is not enabled)
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "EduCloud ERP"
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
 
     class Config:
         env_file = ".env"
