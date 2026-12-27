@@ -320,14 +320,21 @@ export async function patchPlatformLandingMotionApi(
   config: NextLandingMotionConfig,
   idempotencyKey?: string,
 ) {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Requested-With": "school-erp-web",
+  };
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   const res = await fetch("/api/v1/super-admin/platform-landing-motion", {
     method: "PATCH",
+    credentials: "include",
     headers,
     body: JSON.stringify(config),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(typeof err?.detail === "string" ? err.detail : `HTTP ${res.status}`);
+  }
   return res.json();
 }
 
@@ -336,9 +343,14 @@ export async function uploadPlatformLandingMediaApi(file: File) {
   fd.append("file", file);
   const res = await fetch("/api/v1/super-admin/platform-landing-motion/media", {
     method: "POST",
+    credentials: "include",
+    headers: { "X-Requested-With": "school-erp-web" },
     body: fd,
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(typeof err?.detail === "string" ? err.detail : `HTTP ${res.status}`);
+  }
   return res.json() as Promise<{ public_url: string; media_type: "PANORAMA_IMAGE" | "VIDEO_LOOP" }>;
 }
 
@@ -346,14 +358,21 @@ export async function patchTenantLandingMotionApi(
   config: NextLandingMotionConfig,
   idempotencyKey?: string,
 ) {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Requested-With": "school-erp-web",
+  };
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   const res = await fetch("/api/v1/cms/landing-motion", {
     method: "PATCH",
+    credentials: "include",
     headers,
     body: JSON.stringify(config),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(typeof err?.detail === "string" ? err.detail : `HTTP ${res.status}`);
+  }
   return res.json();
 }
 
@@ -362,8 +381,13 @@ export async function uploadTenantLandingMediaApi(file: File) {
   fd.append("file", file);
   const res = await fetch("/api/v1/cms/landing-motion/media", {
     method: "POST",
+    credentials: "include",
+    headers: { "X-Requested-With": "school-erp-web" },
     body: fd,
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(typeof err?.detail === "string" ? err.detail : `HTTP ${res.status}`);
+  }
   return res.json() as Promise<{ public_url: string; media_type: "PANORAMA_IMAGE" | "VIDEO_LOOP" }>;
 }

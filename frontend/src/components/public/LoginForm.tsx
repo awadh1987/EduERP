@@ -33,6 +33,14 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [resetRequested, setResetRequested] = useState(false);
 
+  // Forward ?reset_token=... links directly to /reset-password
+  useEffect(() => {
+    const resetTok = searchParams.get("reset_token");
+    if (resetTok) {
+      router.replace(`/reset-password?reset_token=${encodeURIComponent(resetTok)}`);
+    }
+  }, [searchParams, router]);
+
   // Handle cross-subdomain session handoff (?handoff=<token>&next=/dashboard)
   useEffect(() => {
     const handoffToken = searchParams.get("handoff");
@@ -124,23 +132,20 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
   }
 
   async function handlePasswordReset() {
+    setErrorMsg(null);
     if (!identifier.trim()) {
-      setErrorMsg(
-        isAr
-          ? "أدخل بريدك الإلكتروني أولاً لطلب إعادة تعيين كلمة المرور."
-          : "Enter your email first to request a password reset.",
-      );
+      router.push("/forgot-password");
       return;
     }
     try {
       await clientApiFetch("/api/v1/auth/forgot-password", {
         method: "POST",
         locale,
-        body: JSON.stringify({ email: identifier.trim() }),
+        body: JSON.stringify({ identifier: identifier.trim() }),
       });
       setResetRequested(true);
-    } catch {
-      setResetRequested(true);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : isAr ? "تعذر إرسال طلب الاستعادة." : "Password reset request failed.");
     }
   }
 
@@ -263,13 +268,18 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
             </NextActionButton>
 
             <div className="flex items-center justify-between pt-2 text-xs">
-              <button
-                type="button"
-                onClick={handlePasswordReset}
-                className="font-medium text-slate-600 hover:underline"
-              >
-                {isAr ? "نسيت كلمة المرور؟" : "Forgot password?"}
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handlePasswordReset}
+                  className="font-medium text-slate-600 hover:underline"
+                >
+                  {isAr ? "نسيت كلمة المرور؟" : "Forgot password?"}
+                </button>
+                <Link href="/forgot-password" className="text-indigo-600 hover:underline">
+                  {isAr ? "صفحة الاستعادة" : "Reset page"}
+                </Link>
+              </div>
               {isPlatform ? (
                 <Link href="/register-school" className="font-semibold text-indigo-600 hover:underline">
                   {isAr ? "تسجيل مدرسة جديدة" : "Register New School"}

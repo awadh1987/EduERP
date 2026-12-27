@@ -5,18 +5,31 @@ const INTERNAL_API_URL =
   process.env.INTERNAL_API_BASE_URL ||
   "http://127.0.0.1:8120";
 
-function getAdminKey(): string {
-  const key = process.env.PLATFORM_ADMIN_API_KEY;
-  if (!key) {
-    throw new Error("PLATFORM_ADMIN_API_KEY is not configured on the server.");
+function buildAuthHeaders(request: NextRequest): Record<string, string> | null {
+  const cookieToken = request.cookies.get("erp_access_token")?.value;
+  const authHdr = request.headers.get("authorization");
+  const adminKey = request.headers.get("x-platform-admin-key");
+
+  if (authHdr) {
+    return { Authorization: authHdr };
   }
-  return key;
+  if (cookieToken) {
+    return { Authorization: `Bearer ${cookieToken}` };
+  }
+  if (adminKey) {
+    return { "X-Platform-Admin-Key": adminKey };
+  }
+  return null;
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const headers = buildAuthHeaders(request);
+  if (!headers) {
+    return NextResponse.json({ detail: "Platform Super Admin authentication required." }, { status: 401 });
+  }
   try {
-    const res = await fetch(`${INTERNAL_API_URL}/control/v1/super-admin/tenants`, {
-      headers: { "X-Platform-Admin-Key": getAdminKey() },
+    const res = await fetch(`${INTERNAL_API_URL}/api/v1/super-admin/tenants`, {
+      headers,
       cache: "no-store",
     });
     const data = await res.json();
@@ -30,13 +43,17 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const headers = buildAuthHeaders(request);
+  if (!headers) {
+    return NextResponse.json({ detail: "Platform Super Admin authentication required." }, { status: 401 });
+  }
   try {
     const body = await request.json();
-    const res = await fetch(`${INTERNAL_API_URL}/control/v1/super-admin/tenants`, {
+    const res = await fetch(`${INTERNAL_API_URL}/api/v1/super-admin/tenants`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Platform-Admin-Key": getAdminKey(),
+        ...headers,
       },
       body: JSON.stringify(body),
     });

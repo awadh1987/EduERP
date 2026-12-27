@@ -1,58 +1,134 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
-import {
-  NextActionButton,
-  NextThemeSwitcher,
-} from "@/components/shared/PhaseE73ThemeAndPrimitives";
+import { NextThemeSwitcher } from "@/components/shared/PhaseE73ThemeAndPrimitives";
+
+interface CatalogCampus {
+  id: string;
+  code: string;
+  name_en: string;
+  name_ar: string;
+}
+
+interface CatalogProgram {
+  id: string;
+  campus_id: string;
+  code: string;
+  name_en: string;
+  name_ar: string;
+}
+
+interface AdmissionsCatalog {
+  tenant_slug: string;
+  institution_sector: "PRIVATE" | "PUBLIC";
+  admissions_open: boolean;
+  campuses: CatalogCampus[];
+  programs: CatalogProgram[];
+  academic_years: Array<{ id: string; code: string; name_en: string; name_ar: string; is_current: boolean }>;
+}
 
 export default function OnlineAdmissionForm() {
   const { locale, dir, isAr, brand, toggleLocale } = useLocale();
+  const [catalog, setCatalog] = useState<AdmissionsCatalog | null>(null);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
   const [form, setForm] = useState({
-    campus_code: "MAIN",
-    program_code: "GRADE_4",
-    student_full_name_ar: "",
-    student_full_name_en: "",
+    campus_id: "",
+    target_program_grade_id: "",
+    student_name_ar: "",
+    student_name_en: "",
     date_of_birth: "",
     gender: "MALE" as "MALE" | "FEMALE",
     guardian_name_ar: "",
     guardian_name_en: "",
     guardian_phone: "",
-    guardian_relationship: "FATHER" as "FATHER" | "MOTHER" | "GUARDIAN",
+    guardian_relationship: "FATHER" as "FATHER" | "MOTHER" | "GUARDIAN" | "SPONSOR",
     public_zoning_code: "",
-    previous_school: "",
   });
+
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [submittedResult, setSubmittedResult] = useState<{
+    application_no: string;
+    status: string;
+    status_tracking_token?: string;
+  } | null>(null);
 
   const [trackRef, setTrackRef] = useState("");
   const [trackPhone, setTrackPhone] = useState("");
-  const [trackResult, setTrackResult] = useState<string | null>(null);
+  const [trackResult, setTrackResult] = useState<Record<string, unknown> | null>(null);
+  const [trackError, setTrackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    clientApiFetch<AdmissionsCatalog>("/api/v1/public/admissions/catalog", { locale })
+      .then((cat) => {
+        if (!active) return;
+        setCatalog(cat);
+        const firstCampus = cat.campuses[0]?.id || "";
+        const matchingPrograms = cat.programs.filter((p) => p.campus_id === firstCampus);
+        setForm((prev) => ({
+          ...prev,
+          campus_id: prev.campus_id || firstCampus,
+          target_program_grade_id: prev.target_program_grade_id || matchingPrograms[0]?.id || cat.programs[0]?.id || "",
+        }));
+      })
+      .catch((err: unknown) => {
+        if (active) setCatalogError(err instanceof Error ? err.message : "Unable to load admissions catalog.");
+      })
+      .finally(() => {
+        if (active) setLoadingCatalog(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [locale]);
+
+  const campusPrograms = (catalog?.programs || []).filter(
+    (p) => !form.campus_id || p.campus_id === form.campus_id,
+  );
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
-    if (!form.student_full_name_ar.trim() || !form.student_full_name_en.trim() || !form.guardian_phone.trim()) {
+    if (!form.campus_id || !form.target_program_grade_id) {
       setErrorMsg(
         isAr
-          ? "يرجى تعبئة اسم الطالب باللغتين ورقم هاتف ولي الأمر."
-          : "Please fill in the student's bilingual name and guardian phone number.",
+          ? "يرجى اختيار الفرع والصف الدراسي المتاح."
+          : "Please select an available campus and grade/program.",
       );
       return;
     }
-
     setSubmitting(true);
     try {
-      const data = await clientApiFetch<{ application_no: string }>("/api/v1/public/admissions", {
+      const res = await clientApiFetch<{
+        application_no: string;
+        status: string;
+        status_tracking_token?: string;
+      }>("/api/v1/public/admissions", {
         method: "POST",
         locale,
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          campus_id: form.campus_id,
+          target_program_grade_id: form.target_program_grade_id,
+          student_name_en: form.student_name_en.trim(),
+          student_name_ar: form.student_name_ar.trim(),
+          date_of_birth: form.date_of_birth,
+          gender: form.gender,
+          guardian_info: {
+            full_name_en: form.guardian_name_en.trim() || form.guardian_name_ar.trim(),
+            full_name_ar: form.guardian_name_ar.trim() || form.guardian_name_en.trim(),
+            phone_primary: form.guardian_phone.trim(),
+            relationship: form.guardian_relationship,
+          },
+          public_zoning_code: form.public_zoning_code.trim() || null,
+        }),
       });
-      setSubmittedRef(data.application_no);
+      setSubmittedResult(res);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to submit application.");
     } finally {
@@ -62,270 +138,335 @@ export default function OnlineAdmissionForm() {
 
   async function handleTrack(e: React.FormEvent) {
     e.preventDefault();
+    setTrackError(null);
     setTrackResult(null);
-    if (!trackRef.trim() || !trackPhone.trim()) return;
     try {
-      const data = await clientApiFetch<{ status: string }>(
+      const data = await clientApiFetch<Record<string, unknown>>(
         `/api/v1/public/admissions/${encodeURIComponent(trackRef.trim())}/status?guardian_phone=${encodeURIComponent(trackPhone.trim())}`,
         { locale },
       );
-      setTrackResult(
-        isAr ? `حالة الطلب الحالية: ${data.status}` : `Current Application Status: ${data.status}`,
-      );
+      setTrackResult(data);
     } catch (err: unknown) {
-      setTrackResult(err instanceof Error ? err.message : "Application not found.");
+      setTrackError(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? "لم يتم العثور على الطلب. تأكد من الرقم وهاتف ولي الأمر."
+            : "Application not found. Check reference number and phone.",
+      );
     }
   }
 
+  const displayName = isAr ? brand.brand_name_ar : brand.brand_name_en;
+
   return (
-    <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-6 py-4">
-          <Link
-            href="/"
-            style={{ color: "var(--brand-primary)" }}
-            className="text-base font-bold whitespace-nowrap"
-          >
-            {isAr ? brand.brand_name_ar : brand.brand_name_en}
+    <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <header className="border-b border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
+          <Link href="/" style={{ color: "var(--brand-primary)" }} className="text-base font-bold">
+            {displayName}
           </Link>
-          <div className="flex items-center gap-3 text-sm">
+          <div className="flex items-center gap-3 text-xs">
             <NextThemeSwitcher compact />
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="font-medium text-slate-600 hover:text-slate-900"
-            >
+            <button type="button" onClick={toggleLocale} className="font-semibold text-slate-600 hover:underline dark:text-slate-300">
               {isAr ? "English" : "العربية"}
             </button>
-            <Link
-              href="/login"
-              style={{ backgroundColor: "var(--brand-primary)" }}
-              className="rounded-full px-4 py-2 text-xs font-semibold text-white whitespace-nowrap"
-            >
-              {isAr ? "بوابة الدخول" : "Portal Login"}
+            <Link href="/login" className="rounded-lg border border-slate-200 px-3 py-1.5 font-semibold dark:border-white/10">
+              {isAr ? "تسجيل الدخول" : "Sign In"}
             </Link>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-5xl gap-8 px-6 py-10 lg:grid-cols-12">
-        <section className="rounded-lg border border-slate-200 bg-white p-6 lg:col-span-8">
-          <h1
-            style={{ color: "var(--brand-primary)" }}
-            className="text-xl font-bold"
-          >
-            {isAr ? "نموذج القبول والتسجيل الإلكتروني" : "Online Student Admission Application"}
+      <main className="mx-auto grid max-w-5xl gap-8 px-6 py-10 lg:grid-cols-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-white/10 dark:bg-slate-900 lg:col-span-2">
+          <h1 style={{ color: "var(--brand-primary)" }} className="text-xl font-bold">
+            {isAr ? "تقديم طلب التحاق إلكتروني" : "Online Student Admission Application"}
           </h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-xs text-slate-500">
             {isAr
-              ? "أدخل بيانات الطالب وولي الأمر وسيتم إرسال رقم المتابعة فوراً."
-              : "Complete student and guardian details to receive your application tracking number."}
+              ? "يتم حفظ الطلب مباشرة في سجل القبول والتسجيل للمدرسة وإصدار رقم مرجعي فوري."
+              : "Applications are persisted directly to the school registrar queue with an instant reference number."}
           </p>
 
-          {submittedRef ? (
-            <div className="mt-6 rounded-lg border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-900">
+          {loadingCatalog ? (
+            <div className="mt-6 rounded-lg border p-6 text-center text-xs text-slate-500">
+              {isAr ? "جاري تحميل الفروع والصفوف المتاحة..." : "Loading campuses and grades..."}
+            </div>
+          ) : catalogError ? (
+            <div className="mt-6 rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
+              {catalogError}
+            </div>
+          ) : catalog && !catalog.admissions_open ? (
+            <div className="mt-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs font-semibold text-amber-900">
+              {isAr ? "باب القبول الإلكتروني مغلق حالياً لهذه المدرسة." : "Online admissions are currently closed."}
+            </div>
+          ) : submittedResult ? (
+            <div className="mt-6 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-900">
               <div className="font-bold">
-                {isAr ? "تم استلام طلب الالتحاق بنجاح" : "Admission Application Submitted"}
+                {isAr ? "تم استلام طلب الالتحاق بنجاح!" : "Admission Application Submitted!"}
               </div>
-              <div className="mt-1 font-mono text-base font-bold tabular-nums">
-                {submittedRef}
+              <div>
+                {isAr ? "رقم الطلب المرجعي:" : "Application Reference No:"}{" "}
+                <strong className="font-mono">{submittedResult.application_no}</strong>
               </div>
-              <p className="mt-2 text-xs text-emerald-800">
-                {isAr
-                  ? "يرجى الاحتفاظ برقم الطلب لمتابعة المراجعة والمقابلة."
-                  : "Keep this reference number to track document review and enrollment."}
-              </p>
+              <div>
+                {isAr ? "الحالة الحالية:" : "Status:"} <strong>{submittedResult.status}</strong>
+              </div>
+              {submittedResult.status_tracking_token && (
+                <div>
+                  <Link
+                    href={`/apply/status/${encodeURIComponent(submittedResult.status_tracking_token)}`}
+                    className="inline-block rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:opacity-90"
+                  >
+                    {isAr ? "متابعة حالة الطلب عبر الرابط المباشر" : "Open Live Status Tracker"}
+                  </Link>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setSubmittedResult(null)}
+                className="text-xs font-semibold underline"
+              >
+                {isAr ? "تقديم طلب آخر" : "Submit another application"}
+              </button>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="mt-6 space-y-5 text-sm">
+            <form onSubmit={handleSubmit} className="mt-6 space-y-4 text-sm">
               {errorMsg && (
-                <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
                   {errorMsg}
+                </div>
+              )}
+
+              {catalog && catalog.programs.length === 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                  {isAr
+                    ? "لم تقم المدرسة بعد بإضافة الصفوف الدراسية في الإعدادات الأكاديمية."
+                    : "This school has not published academic grades/programs yet."}
                 </div>
               )}
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "اسم الطالب الكامل (عربي) *" : "Student Full Name (Arabic) *"}
-                  </label>
+                  <label className="block text-xs font-semibold">{isAr ? "الفرع الدراسي" : "Campus"}</label>
+                  <select
+                    required
+                    value={form.campus_id}
+                    onChange={(e) => {
+                      const cid = e.target.value;
+                      const progs = (catalog?.programs || []).filter((p) => p.campus_id === cid);
+                      setForm({
+                        ...form,
+                        campus_id: cid,
+                        target_program_grade_id: progs[0]?.id || "",
+                      });
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                  >
+                    {(catalog?.campuses || []).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {isAr ? c.name_ar : c.name_en} ({c.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold">{isAr ? "الصف / البرنامج المطلوب" : "Target Grade / Program"}</label>
+                  <select
+                    required
+                    value={form.target_program_grade_id}
+                    onChange={(e) => setForm({ ...form, target_program_grade_id: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                  >
+                    <option value="">{isAr ? "-- اختر الصف --" : "-- Select Grade --"}</option>
+                    {campusPrograms.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {isAr ? p.name_ar : p.name_en} ({p.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold">{isAr ? "اسم الطالب الرباعي (عربي)" : "Student Full Name (Arabic)"}</label>
                   <input
                     required
                     dir="rtl"
-                    value={form.student_full_name_ar}
-                    onChange={(e) => setForm({ ...form, student_full_name_ar: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    value={form.student_name_ar}
+                    onChange={(e) => setForm({ ...form, student_name_ar: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "اسم الطالب الكامل (إنجليزي) *" : "Student Full Name (English) *"}
-                  </label>
+                  <label className="block text-xs font-semibold">{isAr ? "اسم الطالب (إنجليزي)" : "Student Full Name (English)"}</label>
                   <input
                     required
                     dir="ltr"
-                    value={form.student_full_name_en}
-                    onChange={(e) => setForm({ ...form, student_full_name_en: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    value={form.student_name_en}
+                    onChange={(e) => setForm({ ...form, student_name_en: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "تاريخ الميلاد *" : "Date of Birth *"}
-                  </label>
+                  <label className="block text-xs font-semibold">{isAr ? "تاريخ الميلاد" : "Date of Birth"}</label>
                   <input
                     required
                     type="date"
                     value={form.date_of_birth}
                     onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "الجنس" : "Gender"}
-                  </label>
+                  <label className="block text-xs font-semibold">{isAr ? "الجنس" : "Gender"}</label>
                   <select
                     value={form.gender}
-                    onChange={(e) =>
-                      setForm({ ...form, gender: e.target.value as "MALE" | "FEMALE" })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    onChange={(e) => setForm({ ...form, gender: e.target.value as "MALE" | "FEMALE" })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   >
                     <option value="MALE">{isAr ? "ذكر" : "Male"}</option>
                     <option value="FEMALE">{isAr ? "أنثى" : "Female"}</option>
                   </select>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "الفرع الدراسي" : "Campus"}
-                  </label>
-                  <select
-                    value={form.campus_code}
-                    onChange={(e) => setForm({ ...form, campus_code: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                  >
-                    <option value="MAIN">{isAr ? "الفرع الرئيسي" : "Main Campus"}</option>
-                    <option value="NORTH">{isAr ? "فرع الشمال للبنات" : "North Girls Campus"}</option>
-                    <option value="STEM">{isAr ? "فرع العلوم والتقنية" : "STEM High School"}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "الصف / البرنامج المطلوب" : "Target Grade / Program"}
-                  </label>
-                  <select
-                    value={form.program_code}
-                    onChange={(e) => setForm({ ...form, program_code: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                  >
-                    <option value="GRADE_4">{isAr ? "الصف الرابع الابتدائي" : "Grade 4 Primary"}</option>
-                    <option value="GRADE_7">{isAr ? "الصف السابع الأساسي" : "Grade 7 Preparatory"}</option>
-                    <option value="GRADE_11">{isAr ? "الصف الثاني الثانوي" : "Grade 11 Science"}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "اسم ولي الأمر (عربي) *" : "Guardian Full Name (Arabic) *"}
-                  </label>
+                  <label className="block text-xs font-semibold">{isAr ? "اسم ولي الأمر (عربي)" : "Guardian Full Name (Arabic)"}</label>
                   <input
                     required
                     dir="rtl"
                     value={form.guardian_name_ar}
                     onChange={(e) => setForm({ ...form, guardian_name_ar: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr ? "رقم هاتف ولي الأمر (واتساب) *" : "Guardian Phone (WhatsApp) *"}
+                  <label className="block text-xs font-semibold">{isAr ? "اسم ولي الأمر (إنجليزي)" : "Guardian Full Name (English)"}</label>
+                  <input
+                    required
+                    dir="ltr"
+                    value={form.guardian_name_en}
+                    onChange={(e) => setForm({ ...form, guardian_name_en: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold">{isAr ? "رقم هاتف ولي الأمر" : "Guardian Phone"}</label>
+                  <input
+                    required
+                    dir="ltr"
+                    value={form.guardian_phone}
+                    onChange={(e) => setForm({ ...form, guardian_phone: e.target.value })}
+                    placeholder="+967 77..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm dark:border-white/15 dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold">{isAr ? "صلة القرابة" : "Relationship"}</label>
+                  <select
+                    value={form.guardian_relationship}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        guardian_relationship: e.target.value as "FATHER" | "MOTHER" | "GUARDIAN" | "SPONSOR",
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                  >
+                    <option value="FATHER">{isAr ? "الأب" : "Father"}</option>
+                    <option value="MOTHER">{isAr ? "الأم" : "Mother"}</option>
+                    <option value="GUARDIAN">{isAr ? "ولي أمر" : "Guardian"}</option>
+                    <option value="SPONSOR">{isAr ? "كفيل" : "Sponsor"}</option>
+                  </select>
+                </div>
+              </div>
+
+              {catalog?.institution_sector === "PUBLIC" && (
+                <div>
+                  <label className="block text-xs font-semibold">
+                    {isAr ? "رمز التوزيع الجغرافي (للمدارس الحكومية)" : "Public Catchment Zoning Code"}
                   </label>
                   <input
                     required
                     dir="ltr"
-                    placeholder="+967771234567"
-                    value={form.guardian_phone}
-                    onChange={(e) => setForm({ ...form, guardian_phone: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isAr
-                      ? "رمز الرقعة الجغرافية (للمدارس الحكومية - اختياري)"
-                      : "Public School Zoning Code (Optional)"}
-                  </label>
-                  <input
-                    dir="ltr"
-                    placeholder="ZONE-SN-04"
                     value={form.public_zoning_code}
                     onChange={(e) => setForm({ ...form, public_zoning_code: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
-              </div>
+              )}
 
-              <NextActionButton
+              <button
                 type="submit"
-                variant="primary"
-                pill
-                disabled={submitting}
-                className="px-5 py-2.5 text-sm"
+                disabled={submitting || campusPrograms.length === 0}
+                style={{ backgroundColor: "var(--brand-primary)" }}
+                className="w-full rounded-full py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-50"
               >
                 {submitting
                   ? isAr
-                    ? "جارٍ إرسال الطلب..."
+                    ? "جاري إرسال الطلب..."
                     : "Submitting..."
                   : isAr
                     ? "إرسال طلب الالتحاق"
                     : "Submit Admission Application"}
-              </NextActionButton>
+              </button>
             </form>
           )}
-        </section>
+        </div>
 
-        <aside className="rounded-lg border border-slate-200 bg-white p-6 lg:col-span-4 h-fit">
-          <h2 className="text-base font-bold text-slate-900">
-            {isAr ? "تتبع حالة طلب سابق" : "Track Existing Application"}
-          </h2>
-          <form onSubmit={handleTrack} className="mt-4 space-y-3 text-sm">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                {isAr ? "رقم الطلب" : "Application Reference"}
-              </label>
-              <input
-                dir="ltr"
-                placeholder="APP-2026-4F9A12"
-                value={trackRef}
-                onChange={(e) => setTrackRef(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                {isAr ? "هاتف ولي الأمر" : "Guardian Phone"}
-              </label>
-              <input
-                dir="ltr"
-                placeholder="+967771234567"
-                value={trackPhone}
-                onChange={(e) => setTrackPhone(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
-              />
-            </div>
+        {/* Track Existing Application */}
+        <aside className="h-fit rounded-xl border border-slate-200 bg-white p-6 dark:border-white/10 dark:bg-slate-900">
+          <h2 className="text-base font-bold">{isAr ? "متابعة حالة طلب سابق" : "Track Existing Application"}</h2>
+          <form onSubmit={handleTrack} className="mt-4 space-y-3 text-xs">
+            <input
+              required
+              dir="ltr"
+              value={trackRef}
+              onChange={(e) => setTrackRef(e.target.value)}
+              placeholder="APP-2026-XXXXXX"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-white/15 dark:bg-slate-950"
+            />
+            <input
+              required
+              dir="ltr"
+              value={trackPhone}
+              onChange={(e) => setTrackPhone(e.target.value)}
+              placeholder="+967 77..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-white/15 dark:bg-slate-950"
+            />
             <button
               type="submit"
-              style={{ backgroundColor: "var(--brand-secondary)" }}
-              className="w-full rounded-lg px-4 py-2 text-xs font-semibold text-white"
+              className="w-full rounded-lg bg-slate-900 py-2 font-semibold text-white hover:opacity-90 dark:bg-indigo-600"
             >
               {isAr ? "استعلام عن الحالة" : "Check Status"}
             </button>
-            {trackResult && (
-              <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-                {trackResult}
-              </div>
-            )}
           </form>
+
+          {trackError && (
+            <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+              {trackError}
+            </div>
+          )}
+
+          {trackResult && (
+            <div className="mt-4 space-y-1.5 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
+              <div className="font-mono font-bold">{String(trackResult.application_no || trackRef)}</div>
+              <div>
+                {isAr ? "الطالب:" : "Student:"}{" "}
+                <strong>{String(isAr ? trackResult.student_name_ar : trackResult.student_name_en)}</strong>
+              </div>
+              <div>
+                {isAr ? "الحالة:" : "Status:"} <strong>{String(trackResult.status)}</strong>
+              </div>
+            </div>
+          )}
         </aside>
       </main>
     </div>

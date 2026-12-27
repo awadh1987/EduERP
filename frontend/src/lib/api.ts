@@ -126,11 +126,11 @@ export const DEFAULT_LANDING_PAGE: SchoolLandingData = {
     },
   ],
   contact_json: {
-    phone: "+967 1 445 890",
-    whatsapp: "+967 771 234 567",
-    email: "admissions@alnoor.edu.ye",
-    address_en: "Hadda Street, Diplomatic Quarter, Sanaa",
-    address_ar: "شارع حدة، الحي الدبلوماسي، صنعاء",
+    phone: "",
+    whatsapp: "",
+    email: "",
+    address_en: "",
+    address_ar: "",
   },
 };
 

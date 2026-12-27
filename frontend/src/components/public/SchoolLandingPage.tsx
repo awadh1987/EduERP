@@ -52,7 +52,7 @@ export default function SchoolLandingPage({
   const resolvedMotionConfig =
     motionConfig ??
     buildDefaultNextTenantDeck(
-      brand.slug || "future-academy-ye",
+      brand.slug || "school",
       brand.brand_name_en,
       brand.brand_name_ar,
     );

@@ -160,7 +160,7 @@ export default async function HomePage() {
     fetchSchoolLandingPage(),
   ]);
   const motionConfig = await fetchTenantLandingMotion(
-    brand.slug || "future-academy-ye",
+    brand.slug || "school",
     brand.brand_name_en,
     brand.brand_name_ar,
   );

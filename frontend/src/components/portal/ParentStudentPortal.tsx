@@ -1,573 +1,777 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
-import PortalChatAndMediaPanel from "./PortalChatAndMediaPanel";
-import PortalOnlineLearningPanel from "./PortalOnlineLearningPanel";
-import {
-  NextParentOnlineCheckoutPanel,
-  NextTeacherPayslipsAndPayoutPanel,
-} from "./PortalPaymentsAndPayoutsPanel";
 import { NextPersistentTopbar } from "@/components/shared/PhaseE2ToolbarAndModals";
-import { NextStudentExamRunnerAndSyllabus } from "@/components/shared/PhaseE3CurriculaAndExams";
-import {
-  NextStaff360Panel,
-  NextStudent360Panel,
-} from "@/components/shared/PhaseE72DossiersPanels";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
+import { createStudentOnlineCheckoutApi, upsertStaffPayoutMethodApi } from "@/lib/phaseE10CommercialApi";
 
-interface ChildProfile {
+interface PortalChild {
   id: string;
-  admissionNo: string;
-  nameEn: string;
-  nameAr: string;
-  gradeEn: string;
-  gradeAr: string;
-  attendanceRate: number;
-  termGpa: number;
-  termPercent: number;
-  recentAttendance: Array<{ date: string; status: "PRESENT" | "LATE" | "ABSENT"; method: string }>;
-  homework: Array<{ id: string; subject: string; titleEn: string; titleAr: string; dueDate: string; status: string }>;
-  installments: Array<{
+  admission_no: string;
+  campus_id: string;
+  name_en: string;
+  name_ar: string;
+  grade_en: string;
+  grade_ar: string;
+  section_name: string;
+  campus_name_en: string;
+  campus_name_ar: string;
+  current_term_id: string | null;
+  attendance_rate: number;
+  gpa_pct: number | null;
+  recent_attendance: Array<{ date: string; status: string; note: string }>;
+  grades: Array<{
+    exam_en: string;
+    exam_ar: string;
+    marks_obtained: number | null;
+    max_marks: number | null;
+    grade_letter: string | null;
+  }>;
+  invoices: Array<{
     id: string;
-    labelEn: string;
-    labelAr: string;
-    dueDate: string;
-    amount: number;
-    paid: number;
-    status: "DRAFT" | "ISSUED" | "PARTIALLY_PAID" | "PAID" | "VOIDED" | "PARTIAL" | "UNPAID" | "PENDING_VERIFICATION";
+    invoice_no: string;
+    status: string;
+    total_amount: number;
+    paid_amount: number;
+    currency_code: string;
+    due_date: string | null;
+  }>;
+  wallet: { balance: number; daily_spend_limit: number | null; is_frozen: boolean } | null;
+  health: { blood_type: string | null; allergies: string | null; chronic_conditions: string | null } | null;
+  timetable: Array<{
+    day_of_week: number;
+    period_number: number;
+    start_time: string;
+    end_time: string;
+    room_name: string | null;
+    subject_en: string | null;
+    subject_ar: string | null;
   }>;
 }
 
-const INITIAL_CHILDREN: ChildProfile[] = [
-  {
-    id: "stu-1",
-    admissionNo: "ADM-2026-MAIN-0001",
-    nameEn: "Omar Tariq Al-Mansoor",
-    nameAr: "عمر طارق المنصور",
-    gradeEn: "Grade 7 · Section A",
-    gradeAr: "الصف السابع · شعبة أ",
-    attendanceRate: 96.4,
-    termGpa: 3.85,
-    termPercent: 93.2,
-    recentAttendance: [
-      { date: "2026-12-24", status: "PRESENT", method: "QR_BADGE" },
-      { date: "2026-12-23", status: "PRESENT", method: "QR_BADGE" },
-      { date: "2026-12-22", status: "LATE", method: "MANUAL" },
-    ],
-    homework: [
-      {
-        id: "hw-1",
-        subject: "MATH-7",
-        titleEn: "Linear Equations Problem Set #4",
-        titleAr: "تمارين المعادلات الخطية - ورقة عمل 4",
-        dueDate: "2026-12-26",
-        status: "PENDING",
-      },
-      {
-        id: "hw-2",
-        subject: "SCI-7",
-        titleEn: "Photosynthesis Lab Quiz",
-        titleAr: "اختبار قصير: البناء الضوئي",
-        dueDate: "2026-12-21",
-        status: "GRADED (19/20)",
-      },
-    ],
-    installments: [
-      {
-        id: "inv-101",
-        labelEn: "Term 1 Tuition Installment",
-        labelAr: "قسط الفصل الدراسي الأول",
-        dueDate: "2026-09-15",
-        amount: 600,
-        paid: 600,
-        status: "PAID",
-      },
-      {
-        id: "inv-102",
-        labelEn: "Term 2 Tuition Installment",
-        labelAr: "قسط الفصل الدراسي الثاني",
-        dueDate: "2027-01-10",
-        amount: 600,
-        paid: 150,
-        status: "PARTIALLY_PAID",
-      },
-    ],
-  },
-  {
-    id: "stu-2",
-    admissionNo: "ADM-2026-MAIN-0008",
-    nameEn: "Layla Tariq Al-Mansoor",
-    nameAr: "ليلى طارق المنصور",
-    gradeEn: "Grade 4 · Section B",
-    gradeAr: "الصف الرابع · شعبة ب",
-    attendanceRate: 98.9,
-    termGpa: 3.95,
-    termPercent: 96.0,
-    recentAttendance: [
-      { date: "2026-12-24", status: "PRESENT", method: "QR_BADGE" },
-      { date: "2026-12-23", status: "PRESENT", method: "QR_BADGE" },
-    ],
-    homework: [
-      {
-        id: "hw-3",
-        subject: "ARB-4",
-        titleEn: "Arabic Reading Comprehension",
-        titleAr: "قراءة وفهم النص - الوحدة الرابعة",
-        dueDate: "2026-12-27",
-        status: "SUBMITTED",
-      },
-    ],
-    installments: [
-      {
-        id: "inv-201",
-        labelEn: "Term 1 Tuition (10% Sibling Discount)",
-        labelAr: "قسط الفصل الأول (خصم الأخوة 10%)",
-        dueDate: "2026-09-15",
-        amount: 450,
-        paid: 450,
-        status: "PAID",
-      },
-    ],
-  },
-];
+interface PortalOverviewData {
+  tenant_slug: string;
+  currency_code: string;
+  user: {
+    user_id: string;
+    email: string;
+    full_name_en: string;
+    full_name_ar: string;
+    roles: string[];
+  };
+  children: PortalChild[];
+  teacher_profile: {
+    id: string;
+    employee_no: string;
+    full_name_en: string;
+    full_name_ar: string;
+    job_title_en: string;
+    job_title_ar: string;
+    department_en: string;
+    department_ar: string;
+    basic_salary: number;
+    currency_code: string;
+    payslips: Array<{
+      id: string;
+      month_year: string;
+      run_status: string;
+      gross_salary: number;
+      deductions: number;
+      net_salary: number;
+    }>;
+    payout_method: {
+      payout_type: string;
+      bank_name: string | null;
+      account_holder_name: string | null;
+      iban_or_account: string | null;
+      wallet_provider: string | null;
+      wallet_phone: string | null;
+      currency_code: string;
+    } | null;
+  } | null;
+  payment_gateways: Array<{
+    provider: string;
+    adapter_type: string;
+    display_name_en: string;
+    display_name_ar: string;
+    supported_currencies: string[];
+  }>;
+  courses: Array<{
+    id: string;
+    code: string;
+    title_en: string;
+    title_ar: string;
+    description_en: string | null;
+    description_ar: string | null;
+    status: string;
+  }>;
+  live_sessions: Array<{
+    id: string;
+    title_en: string;
+    title_ar: string;
+    provider: string;
+    meeting_url: string | null;
+    scheduled_start: string;
+    status: string;
+  }>;
+}
+
+interface ChatThreadRow {
+  id: string;
+  subject?: string;
+  title?: string;
+  created_at?: string;
+}
+
+interface ChatMessageRow {
+  id: string;
+  body: string;
+  sender_name?: string;
+  created_at?: string;
+}
 
 export default function ParentStudentPortal() {
-  const { locale, dir, isAr, brand, toggleLocale } = useLocale();
-  const [children, setChildren] = useState<ChildProfile[]>(INITIAL_CHILDREN);
-  const [selectedChildId, setSelectedChildId] = useState<string>(INITIAL_CHILDREN[0].id);
-  const [bankRef, setBankRef] = useState("");
-  const [transferAmount, setTransferAmount] = useState("450");
-  const [proofFile, setProofFile] = useState<File | null>(null);
-  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
-  const [portalView, setPortalView] = useState<
-    | "overview"
-    | "student_360"
-    | "teacher_self_360"
-    | "my_courses"
-    | "remote_exams"
-    | "syllabus"
-    | "campus_life"
-    | "lms_summary"
-    | "messages"
+  const { locale, dir, isAr, brand } = useLocale();
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [data, setData] = useState<PortalOverviewData | null>(null);
+  const [activeChildId, setActiveChildId] = useState<string>("");
+  const [portalTab, setPortalTab] = useState<
+    "overview" | "timetable" | "grades" | "fees" | "lms" | "teacher" | "messages"
   >("overview");
 
-  const activeChild = children.find((c) => c.id === selectedChildId) ?? children[0];
-  const unpaidInstallment = activeChild.installments.find(
-    (i) => i.status === "ISSUED" || i.status === "UNPAID" || i.status === "PARTIALLY_PAID" || i.status === "PARTIAL",
-  );
+  // Bank transfer receipt form
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState("");
+  const [bankRef, setBankRef] = useState("");
+  const [transferAmount, setTransferAmount] = useState("");
+  const [selectedGateway, setSelectedGateway] = useState("");
+  const [proofFile, setProofFile] = useState<File | null>(null);
 
-  async function handleUploadTransferProof(e: React.FormEvent) {
-    e.preventDefault();
-    if (!unpaidInstallment || !bankRef.trim()) return;
-    const numericAmt = Number(transferAmount);
-    if (!Number.isFinite(numericAmt) || numericAmt <= 0) return;
+  // Teacher payout form
+  const [payoutMethod, setPayoutMethod] = useState<"BANK_TRANSFER_WPS" | "MOBILE_WALLET" | "CASH">("BANK_TRANSFER_WPS");
+  const [holderName, setHolderName] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [iban, setIban] = useState("");
 
-    const idempotencyKey =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-            const r = (Math.random() * 16) | 0;
-            const v = c === "x" ? r : (r & 0x3) | 0x8;
-            return v.toString(16);
-          });
+  // Messages
+  const [threads, setThreads] = useState<ChatThreadRow[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string>("");
+  const [messages, setMessages] = useState<ChatMessageRow[]>([]);
+  const [newMessage, setNewMessage] = useState("");
 
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
     try {
-      const created = await clientApiFetch<{ id: string }>("/api/v1/finance/portal/bank-transfer", {
-        method: "POST",
-        locale,
-        headers: {
-          "Idempotency-Key": idempotencyKey,
+      const res = await clientApiFetch<PortalOverviewData>("/api/v1/portal/me/overview", { locale });
+      setData(res);
+      if (res.children.length > 0) {
+        const first = res.children[0];
+        setActiveChildId((prev) => prev || first.id);
+        const unpaid = first.invoices.find((i) => i.status !== "PAID");
+        if (unpaid) {
+          setSelectedInvoiceId(unpaid.id);
+          setTransferAmount(String(Math.max(0, unpaid.total_amount - unpaid.paid_amount)));
+        }
+      }
+      if (res.payment_gateways.length > 0) {
+        setSelectedGateway((prev) => prev || res.payment_gateways[0].provider);
+      }
+      if (res.teacher_profile) {
+        setHolderName(res.teacher_profile.payout_method?.account_holder_name || res.teacher_profile.full_name_en);
+        setBankName(res.teacher_profile.payout_method?.bank_name || "");
+        setIban(res.teacher_profile.payout_method?.iban_or_account || "");
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load portal data.");
+    } finally {
+      setLoading(false);
+    }
+  }, [locale]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  useEffect(() => {
+    if (portalTab !== "messages") return;
+    clientApiFetch<ChatThreadRow[]>("/api/v1/communications/chat/threads", { locale })
+      .then((rows) => {
+        const list = Array.isArray(rows) ? rows : [];
+        setThreads(list);
+        if (list[0]?.id && !activeThreadId) setActiveThreadId(list[0].id);
+      })
+      .catch(() => setThreads([]));
+  }, [portalTab, locale, activeThreadId]);
+
+  useEffect(() => {
+    if (!activeThreadId || portalTab !== "messages") return;
+    clientApiFetch<ChatMessageRow[]>(`/api/v1/communications/chat/threads/${activeThreadId}/messages`, { locale })
+      .then((rows) => setMessages(Array.isArray(rows) ? rows : []))
+      .catch(() => setMessages([]));
+  }, [activeThreadId, portalTab, locale]);
+
+  const activeChild = data?.children.find((c) => c.id === activeChildId) || data?.children[0] || null;
+  const isStaff = Boolean(data?.user.roles?.some((r) => !["PARENT", "STUDENT"].includes(r)));
+
+  async function handleUploadBankReceipt(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedInvoiceId || !bankRef.trim() || !transferAmount) return;
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const receipt = await clientApiFetch<{ receipt_id?: string; id?: string }>(
+        "/api/v1/finance/portal/bank-transfer",
+        {
+          method: "POST",
+          locale,
+          headers: { "Idempotency-Key": idempotencyKey },
+          body: JSON.stringify({
+            invoice_id: selectedInvoiceId,
+            amount: Number(transferAmount),
+            external_reference: bankRef.trim(),
+            currency_code: activeChild?.invoices.find((i) => i.id === selectedInvoiceId)?.currency_code || data?.currency_code || "USD",
+          }),
         },
-        body: JSON.stringify({
-          invoice_id: unpaidInstallment.id,
-          amount: numericAmt,
-          external_reference: bankRef.trim(),
-          currency_code: "USD",
-        }),
-      });
-      if (proofFile && created?.id) {
+      );
+      const rid = receipt.receipt_id || receipt.id;
+      if (proofFile && rid) {
         const fd = new FormData();
         fd.append("file", proofFile);
-        await clientApiFetch(`/api/v1/finance/receipts/${created.id}/proof`, {
+        await clientApiFetch(`/api/v1/finance/receipts/${rid}/proof`, {
           method: "POST",
           locale,
           body: fd,
         });
       }
-    } catch {
-      // Optimistic local confirmation for preview mode
+      setBankRef("");
+      setProofFile(null);
+      setNotice(isAr ? "تم إرسال إيصال التحويل البنكي للمراجعة بنجاح." : "Bank transfer receipt submitted for verification.");
+      await loadOverview();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to submit bank transfer.");
     }
+  }
 
-    setChildren((prev) =>
-      prev.map((child) =>
-        child.id === activeChild.id
-          ? {
-              ...child,
-              installments: child.installments.map((inst) =>
-                inst.id === unpaidInstallment.id
-                  ? { ...inst, status: "PENDING_VERIFICATION" }
-                  : inst,
-              ),
-            }
-          : child,
-      ),
-    );
-    setUploadNotice(
-      isAr
-        ? `تم رفع إيصال الحوالة رقم ${bankRef.trim()} وهو الآن بانتظار مراجعة المحاسب.`
-        : `Bank transfer slip ${bankRef.trim()} submitted and queued for accountant verification.`,
-    );
-    setBankRef("");
-    setProofFile(null);
+  async function handleOnlineCheckout(ikey: string) {
+    if (!activeChild || !selectedInvoiceId || !selectedGateway) return;
+    setNotice(null);
+    setErrorMsg(null);
+    const inv = activeChild.invoices.find((i) => i.id === selectedInvoiceId);
+    if (!inv) return;
+    const due = Math.max(0, inv.total_amount - inv.paid_amount);
+    try {
+      const res = await createStudentOnlineCheckoutApi(
+        {
+          provider: selectedGateway,
+          payment_purpose: "TUITION_INVOICE",
+          amount: due,
+          currency_code: inv.currency_code,
+          student_id: activeChild.id,
+          invoice_id: inv.id,
+          campus_id: activeChild.campus_id,
+          return_url: window.location.href,
+        },
+        ikey,
+        locale,
+      );
+      const checkoutUrl = typeof res.checkout_url === "string" ? res.checkout_url : "";
+      if (checkoutUrl && /^https?:\/\//i.test(checkoutUrl)) {
+        window.location.assign(checkoutUrl);
+        return;
+      }
+      setNotice(
+        isAr
+          ? `تم إنشاء معاملة الدفع الإلكتروني (${res.status || "PENDING"}).`
+          : `Online checkout initiated (${res.status || "PENDING"}).`,
+      );
+      await loadOverview();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Online checkout failed.");
+    }
+  }
+
+  async function handleSavePayout(ikey: string) {
+    if (!data?.teacher_profile) return;
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      await upsertStaffPayoutMethodApi(
+        data.teacher_profile.id,
+        {
+          payout_method: payoutMethod,
+          account_holder_name: holderName.trim(),
+          currency_code: data.teacher_profile.currency_code || "USD",
+          bank_name: bankName.trim() || undefined,
+          iban: iban.trim() || undefined,
+        },
+        ikey,
+        locale,
+      );
+      setNotice(isAr ? "تم حفظ طريقة استلام الراتب بنجاح." : "Payout method saved.");
+      await loadOverview();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save payout method.");
+    }
+  }
+
+  async function handleSendMessage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeThreadId || !newMessage.trim()) return;
+    setErrorMsg(null);
+    try {
+      await clientApiFetch(`/api/v1/communications/chat/threads/${activeThreadId}/messages`, {
+        method: "POST",
+        locale,
+        body: JSON.stringify({ body: newMessage.trim() }),
+      });
+      setNewMessage("");
+      const updated = await clientApiFetch<ChatMessageRow[]>(
+        `/api/v1/communications/chat/threads/${activeThreadId}/messages`,
+        { locale },
+      );
+      setMessages(Array.isArray(updated) ? updated : []);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to send message.");
+    }
   }
 
   return (
-    <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900">
+    <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <NextPersistentTopbar
-        titleAr="بوابة ولي الأمر والطالب"
-        titleEn="Parent & Student Portal"
-        subtitleAr={brand.brand_name_ar}
-        subtitleEn={brand.brand_name_en}
-        aiEnabled={true}
-        aiStudentSafeOnly={true}
-        extraCommands={[
-          {
-            id: "portal-remote-exams",
-            labelEn: "Student Remote Exam Runner",
-            labelAr: "منصة الاختبار عن بُعد",
-            onSelect: () => setPortalView("remote_exams"),
-          },
-          {
-            id: "portal-syllabus",
-            labelEn: "Parent & Student Syllabus Roadmap",
-            labelAr: "خارطة المنهج وحزم المذاكرة",
-            onSelect: () => setPortalView("syllabus"),
-          },
-          {
-            id: "portal-student-360",
-            labelEn: "Student 360° Profile & Official Dossier",
-            labelAr: "ملف الطالب الشامل 360° والوثائق الرسمية",
-            onSelect: () => setPortalView("student_360"),
-          },
-          {
-            id: "portal-teacher-360",
-            labelEn: "Teacher 360° Self-Profile & ID Badge",
-            labelAr: "ملف المعلم (عرض ذاتي) وبطاقة الهوية",
-            onSelect: () => setPortalView("teacher_self_360"),
-          },
-          {
-            id: "portal-campus-life",
-            labelEn: "Canteen Wallet, E-Library & Jitsi PTC",
-            labelAr: "محفظة المقصف والمكتبة الرقمية ولقاءات الآباء",
-            onSelect: () => setPortalView("campus_life"),
-          },
-        ]}
+        titleAr={`${brand.brand_name_ar} — بوابة الأسرة والطالب والمعلم`}
+        titleEn={`${brand.brand_name_en} — Family, Student & Teacher Portal`}
+        hideTenantSelectors
         rightSlot={
-          <Link
-            href="/dashboard"
-            className="text-xs font-medium text-slate-600 hover:underline whitespace-nowrap"
-          >
-            {isAr ? "لوحة الإدارة" : "Staff Dashboard"}
-          </Link>
+          isStaff ? (
+            <Link
+              href="/dashboard"
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-white/10"
+            >
+              {isAr ? "لوحة الإدارة" : "Admin Dashboard"}
+            </Link>
+          ) : undefined
         }
       />
 
-      <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
-        {/* Child Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div role="tablist" aria-label={isAr ? "الأبناء المسجلون" : "Enrolled children"} className="inline-flex gap-1 rounded-lg bg-slate-200/70 p-1">
-            {children.map((child) => (
-              <button
-                key={child.id}
-                type="button"
-                role="tab"
-                aria-selected={child.id === activeChild.id}
-                onClick={() => {
-                  setSelectedChildId(child.id);
-                  setUploadNotice(null);
-                }}
-                className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                  child.id === activeChild.id
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {isAr ? child.nameAr : child.nameEn}
-              </button>
-            ))}
+      <main className="mx-auto max-w-6xl space-y-6 p-6">
+        {notice && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+            {notice}
           </div>
+        )}
+        {errorMsg && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
+            {errorMsg}
+          </div>
+        )}
 
-          <a
-            href={`/api/v1/academics/students/${activeChild.id}/report-card?term_id=current&lang=${locale}`}
-            target="_blank"
-            rel="noreferrer"
-            style={{ backgroundColor: "var(--brand-primary)" }}
-            className="rounded-lg px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90 whitespace-nowrap"
-          >
-            {isAr ? "تحميل كشف الدرجات PDF" : "Download Report Card PDF"}
-          </a>
-        </div>
-
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-lg border border-slate-200 bg-white p-4">
-            <div className="text-xs text-slate-500">{isAr ? "الصف والرقم الأكاديمي" : "Grade & Admission No"}</div>
-            <div className="mt-1 text-base font-bold text-slate-900">
-              {isAr ? activeChild.gradeAr : activeChild.gradeEn}
-            </div>
-            <div className="mt-0.5 font-mono text-xs text-slate-500">{activeChild.admissionNo}</div>
+        {loading ? (
+          <div className="rounded-xl border bg-white p-10 text-center text-xs text-slate-500">
+            {isAr ? "جاري تحميل بيانات البوابة من قاعدة البيانات..." : "Loading live portal data..."}
           </div>
-          <div className="rounded-lg border border-slate-200 bg-white p-4">
-            <div className="text-xs text-slate-500">{isAr ? "نسبة الحضور الفصلي" : "Term Attendance"}</div>
-            <div className="mt-1 text-2xl font-bold text-emerald-700 tabular-nums">
-              {activeChild.attendanceRate}%
-            </div>
-          </div>
-          <div className="rounded-lg border border-slate-200 bg-white p-4">
-            <div className="text-xs text-slate-500">{isAr ? "المعدل التراكمي والنسبة" : "Term GPA & Percentage"}</div>
-            <div
-              style={{ color: "var(--brand-primary)" }}
-              className="mt-1 text-2xl font-bold tabular-nums"
-            >
-              {activeChild.termGpa.toFixed(2)} · {activeChild.termPercent}%
-            </div>
-          </div>
-        </div>
-
-        {/* Portal View Tabs */}
-        <div className="flex flex-wrap gap-2 border-b border-slate-200 text-xs">
-          {(
-            [
-              { id: "overview", ar: "الحضور والأقساط", en: "Attendance & Tuition" },
-              { id: "student_360", ar: "ملف الطالب 360°", en: "Student 360° Dossier" },
-              { id: "teacher_self_360", ar: "ملف المعلم (ذاتي)", en: "Teacher Self-Profile" },
-              { id: "my_courses", ar: "مقرراتي الدراسية", en: "My Courses" },
-              { id: "remote_exams", ar: "الاختبارات عن بُعد", en: "Remote Exam Runner" },
-              { id: "syllabus", ar: "خارطة المنهج", en: "Syllabus Roadmap" },
-              { id: "campus_life", ar: "المحفظة والمكتبة وPTC", en: "Wallet, E-Library & PTC" },
-              { id: "lms_summary", ar: "ملخص التعلم الإلكتروني", en: "Online Learning Summary" },
-              { id: "messages", ar: "المحادثات والملفات المشتركة", en: "Messages & Shared Files" },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setPortalView(tab.id)}
-              className={`border-b-2 px-3 py-2 font-semibold ${
-                portalView === tab.id
-                  ? "border-slate-900 text-slate-900"
-                  : "border-transparent text-slate-500 hover:text-slate-900"
-              }`}
-            >
-              {isAr ? tab.ar : tab.en}
-            </button>
-          ))}
-        </div>
-
-        {portalView === "student_360" ? (
-          <NextStudent360Panel readOnly={true} forcedStudentId={activeChild.id} />
-        ) : portalView === "teacher_self_360" ? (
-          <div className="space-y-6">
-            <NextTeacherPayslipsAndPayoutPanel />
-            <NextStaff360Panel readOnly={true} />
-          </div>
-        ) : portalView === "my_courses" ? (
-          <PortalOnlineLearningPanel
-            mode="student"
-            studentNameEn={activeChild.nameEn}
-            studentNameAr={activeChild.nameAr}
-            admissionNo={activeChild.admissionNo}
-          />
-        ) : portalView === "remote_exams" ? (
-          <NextStudentExamRunnerAndSyllabus
-            mode="exam_runner"
-            studentNameEn={activeChild.nameEn}
-            studentNameAr={activeChild.nameAr}
-            admissionNo={activeChild.admissionNo}
-          />
-        ) : portalView === "syllabus" ? (
-          <NextStudentExamRunnerAndSyllabus
-            mode="syllabus"
-            studentNameEn={activeChild.nameEn}
-            studentNameAr={activeChild.nameAr}
-            admissionNo={activeChild.admissionNo}
-          />
-        ) : portalView === "campus_life" ? (
-          <section className="rounded-lg border border-slate-200 bg-white p-6 space-y-4 text-xs">
-            <h2 className="text-base font-bold text-slate-900">
-              {isAr ? "محفظة الطالب، المكتبة الرقمية، ولقاءات الآباء (Jitsi)" : "Student Wallet, Digital E-Library & Jitsi PTC"}
-            </h2>
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-                <div className="text-slate-500">{isAr ? "رصيد المحفظة (GL 2150)" : "Prepaid Wallet (GL 2150)"}</div>
-                <div className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">18,500 YER</div>
-              </div>
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-4">
-                <div className="font-semibold text-rose-700">{isAr ? "حساسية محظورة في المقصف" : "POS Auto-Blocked Allergens"}</div>
-                <div className="mt-1 font-mono font-bold text-rose-900">PEANUTS, SESAME</div>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-                <div className="text-slate-500">{isAr ? "لقاء أولياء الأمور (Jitsi)" : "Upcoming PTC (Jitsi)"}</div>
-                <div className="mt-1 font-mono text-sky-700 truncate">meet.eduerp.cloud/ptc-g9</div>
-              </div>
-            </div>
-            <div className="pt-2">
-              <Link href="/apply/status/APPQ-APP-2026-0101" className="font-semibold text-indigo-700 hover:underline">
-                {isAr ? "تتبع حالة طلب قبول أخ جديد عبر QR ←" : "Track Sibling Application Status via QR →"}
-              </Link>
-            </div>
-          </section>
-        ) : portalView === "lms_summary" ? (
-          <PortalOnlineLearningPanel
-            mode="parent"
-            studentNameEn={activeChild.nameEn}
-            studentNameAr={activeChild.nameAr}
-            admissionNo={activeChild.admissionNo}
-          />
-        ) : portalView === "messages" ? (
-          <PortalChatAndMediaPanel />
         ) : (
-        <div className="grid gap-6 lg:grid-cols-2">
-          {/* Attendance & Homework */}
-          <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-5">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                {isAr ? "سجل الحضور الأخير" : "Recent Attendance"}
-              </h2>
-              <ul className="mt-3 divide-y divide-slate-100 text-xs">
-                {activeChild.recentAttendance.map((row) => (
-                  <li key={row.date} className="flex items-center justify-between py-2">
-                    <span className="font-mono text-slate-700">{row.date}</span>
-                    <span className="text-slate-500">{row.method}</span>
-                    <span className="font-semibold text-emerald-700">{row.status}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="border-t border-slate-200 pt-4">
-              <h2 className="text-sm font-bold text-slate-900">
-                {isAr ? "الواجبات المنزلية والاختبارات" : "Homework & Quizzes"}
-              </h2>
-              <ul className="mt-3 divide-y divide-slate-100 text-xs">
-                {activeChild.homework.map((hw) => (
-                  <li key={hw.id} className="flex items-center justify-between gap-2 py-2.5">
-                    <div>
-                      <div className="font-semibold text-slate-900">
-                        {isAr ? hw.titleAr : hw.titleEn}
-                      </div>
-                      <div className="text-slate-500">
-                        {hw.subject} · {isAr ? "آخر موعد:" : "Due:"} {hw.dueDate}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-semibold text-slate-700">{hw.status}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </section>
-
-          {/* Fee Installments & Bank-Transfer Receipt Upload */}
-          <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-5">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                {isAr ? "جدول الأقساط والرسوم الدراسية" : "Tuition Fee Installments"}
-              </h2>
-              <ul className="mt-3 divide-y divide-slate-100 text-xs">
-                {activeChild.installments.map((inst) => (
-                  <li key={inst.id} className="flex items-center justify-between gap-2 py-2.5">
-                    <div>
-                      <div className="font-semibold text-slate-900">
-                        {isAr ? inst.labelAr : inst.labelEn}
-                      </div>
-                      <div className="text-slate-500 tabular-nums">
-                        {inst.dueDate} · ${inst.paid} / ${inst.amount}
-                      </div>
-                    </div>
-                    <span className="font-semibold text-slate-800">{inst.status}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {unpaidInstallment && (
-              <div className="border-t border-slate-200 pt-4">
-                <NextParentOnlineCheckoutPanel
-                  studentId={activeChild.id}
-                  studentNameEn={activeChild.nameEn}
-                  studentNameAr={activeChild.nameAr}
-                />
+          <>
+            {/* Child Selector (for Parents with multiple children) */}
+            {data && data.children.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center gap-2">
+                  {data.children.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setActiveChildId(c.id)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+                        activeChild?.id === c.id
+                          ? "bg-indigo-600 text-white"
+                          : "border border-slate-200 text-slate-700 dark:border-white/10 dark:text-slate-300"
+                      }`}
+                    >
+                      {isAr ? c.name_ar : c.name_en} ({c.admission_no})
+                    </button>
+                  ))}
+                </div>
+                {activeChild && activeChild.current_term_id && (
+                  <a
+                    href={`/api/v1/academics/students/${activeChild.id}/report-card?term_id=${activeChild.current_term_id}&lang=${locale}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                  >
+                    {isAr ? "تحميل كشف الدرجات PDF" : "Download Report Card"}
+                  </a>
+                )}
               </div>
             )}
 
-            {unpaidInstallment && (
-              <form
-                onSubmit={handleUploadTransferProof}
-                className="space-y-3 border-t border-slate-200 pt-4 text-xs"
-              >
-                <h3 className="font-bold text-slate-900">
-                  {isAr ? "رفع إيصال حوالة بنكية للمراجعة" : "Upload Bank Transfer Receipt Proof"}
-                </h3>
-                {uploadNotice && (
-                  <div className="rounded-md border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-900">
-                    {uploadNotice}
+            {/* Portal Navigation Tabs */}
+            <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 dark:border-white/10 dark:bg-slate-900">
+              {(
+                [
+                  ["overview", "Overview & Attendance", "الملخص والحضور"],
+                  ["timetable", "Timetable", "الجدول الدراسي"],
+                  ["grades", "Grades & Exams", "الدرجات والاختبارات"],
+                  ["fees", "Fees & Receipts", "الرسوم والإيصالات"],
+                  ["lms", "LMS & Live Classes", "الدروس والفصول المباشرة"],
+                  ...(data?.teacher_profile ? ([["teacher", "Teacher Payslips & Payout", "رواتب المعلم"]] as const) : []),
+                  ["messages", "Messages", "المحادثات والتنبيهات"],
+                ] as const
+              ).map(([id, en, ar]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setPortalTab(id as typeof portalTab)}
+                  className={`rounded-lg px-3.5 py-2 text-xs font-bold ${
+                    portalTab === id
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-600 hover:bg-slate-100 dark:text-slate-300"
+                  }`}
+                >
+                  {isAr ? ar : en}
+                </button>
+              ))}
+            </div>
+
+            {portalTab === "overview" && (
+              activeChild ? (
+                <div className="space-y-6">
+                  <div className="grid gap-4 sm:grid-cols-4">
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-xs text-slate-500">{isAr ? "نسبة الحضور" : "Attendance Rate"}</div>
+                      <div className="mt-1 text-2xl font-extrabold">{activeChild.attendance_rate}%</div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-xs text-slate-500">{isAr ? "المعدل الأكاديمي" : "Academic Average"}</div>
+                      <div className="mt-1 text-2xl font-extrabold">
+                        {activeChild.gpa_pct !== null ? `${activeChild.gpa_pct}%` : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-xs text-slate-500">{isAr ? "رصيد محفظة المقصف" : "Canteen Wallet"}</div>
+                      <div className="mt-1 text-2xl font-extrabold">
+                        {activeChild.wallet ? `${activeChild.wallet.balance.toLocaleString()} ${data?.currency_code}` : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-xs text-slate-500">{isAr ? "الصف والشعبة" : "Grade & Section"}</div>
+                      <div className="mt-1 text-sm font-bold">
+                        {(isAr ? activeChild.grade_ar : activeChild.grade_en) || "—"} {activeChild.section_name}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">{isAr ? "سجل الحضور الأخير" : "Recent Attendance"}</h2>
+                    {activeChild.recent_attendance.length === 0 ? (
+                      <div className="mt-3 text-xs text-slate-500">
+                        {isAr ? "لا توجد سجلات حضور مسجلة بعد." : "No attendance records logged yet."}
+                      </div>
+                    ) : (
+                      <div className="mt-3 divide-y text-xs">
+                        {activeChild.recent_attendance.map((a, idx) => (
+                          <div key={idx} className="flex items-center justify-between py-2">
+                            <span className="font-mono">{a.date}</span>
+                            <span className="font-bold">{a.status}</span>
+                            <span className="text-slate-500">{a.note || "—"}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed bg-white p-10 text-center text-sm text-slate-500 dark:border-white/10 dark:bg-slate-900">
+                  {isAr
+                    ? "لا يوجد طلاب مرتبطون بهذا الحساب حالياً. تواصل مع إدارة المدرسة لربط ملف الطالب."
+                    : "No students are linked to this account yet. Contact school administration to link a student profile."}
+                </div>
+              )
+            )}
+
+            {portalTab === "timetable" && (
+              <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                <h2 className="text-sm font-bold">{isAr ? "الجدول الدراسي الأسبوعي" : "Weekly Timetable"}</h2>
+                {!activeChild || activeChild.timetable.length === 0 ? (
+                  <div className="mt-4 text-xs text-slate-500">
+                    {isAr ? "لم يتم نشر جدول دراسي للشعبة بعد." : "No timetable slots published for this section yet."}
+                  </div>
+                ) : (
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                    {activeChild.timetable.map((slot, i) => (
+                      <div key={i} className="rounded-lg border p-3 dark:border-white/10">
+                        <div className="font-bold">{isAr ? slot.subject_ar : slot.subject_en}</div>
+                        <div className="text-slate-500">
+                          Day {slot.day_of_week} · P{slot.period_number} ({slot.start_time}–{slot.end_time})
+                        </div>
+                        {slot.room_name && <div className="text-[11px] text-indigo-600">{slot.room_name}</div>}
+                      </div>
+                    ))}
                   </div>
                 )}
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="block font-semibold text-slate-700">
-                      {isAr ? "رقم مرجع الحوالة *" : "Bank Reference No *"}
-                    </label>
-                    <input
-                      required
-                      dir="ltr"
-                      placeholder="KUR-993812"
-                      value={bankRef}
-                      onChange={(e) => setBankRef(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700">
-                      {isAr ? "المبلغ المحول *" : "Transfer Amount *"}
-                    </label>
-                    <input
-                      required
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      value={transferAmount}
-                      onChange={(e) => setTransferAmount(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700">
-                    {isAr ? "صورة سند الإيداع / الحوالة" : "Deposit Slip Photo / PDF"}
-                  </label>
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
-                    className="mt-1 block w-full text-xs text-slate-600"
-                  />
-                </div>
-                <NextActionButton
-                  type="submit"
-                  variant="accent"
-                  pill
-                  className="px-4 py-2"
-                >
-                  {isAr ? "إرسال إيصال الحوالة للتوثيق" : "Submit Transfer Receipt"}
-                </NextActionButton>
-              </form>
+              </div>
             )}
-          </section>
-        </div>
+
+            {portalTab === "grades" && (
+              <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                <h2 className="text-sm font-bold">{isAr ? "نتائج الاختبارات والدرجات" : "Exam Results & Grades"}</h2>
+                {!activeChild || activeChild.grades.length === 0 ? (
+                  <div className="mt-4 text-xs text-slate-500">
+                    {isAr ? "لا توجد درجات منشورة بعد." : "No exam results published yet."}
+                  </div>
+                ) : (
+                  <div className="mt-4 divide-y text-xs">
+                    {activeChild.grades.map((g, i) => (
+                      <div key={i} className="flex items-center justify-between py-2.5">
+                        <span className="font-semibold">{isAr ? g.exam_ar : g.exam_en}</span>
+                        <span className="font-mono font-bold">
+                          {g.marks_obtained ?? "—"} / {g.max_marks ?? "—"} {g.grade_letter ? `(${g.grade_letter})` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {portalTab === "fees" && (
+              <div className="grid gap-6 lg:grid-cols-2">
+                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "كشف الرسوم والفواتير" : "Tuition Invoices"}</h2>
+                  {!activeChild || activeChild.invoices.length === 0 ? (
+                    <div className="mt-4 text-xs text-slate-500">
+                      {isAr ? "لا توجد فواتير رسوم مستحقة حالياً." : "No tuition invoices issued yet."}
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-2 text-xs">
+                      {activeChild.invoices.map((inv) => (
+                        <div key={inv.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
+                          <div>
+                            <div className="font-mono font-bold">{inv.invoice_no}</div>
+                            <div className="text-slate-500">{inv.status} · Due: {inv.due_date || "—"}</div>
+                          </div>
+                          <div className="text-end font-mono font-bold">
+                            {inv.paid_amount} / {inv.total_amount} {inv.currency_code}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "رفع إيصال حوالة أو الدفع الإلكتروني" : "Upload Bank Transfer Slip or Pay Online"}</h2>
+                  {!activeChild || activeChild.invoices.length === 0 ? (
+                    <div className="text-xs text-slate-500">
+                      {isAr ? "اختر فاتورة مستحقة عند صدورها." : "No invoices available for payment."}
+                    </div>
+                  ) : (
+                    <form onSubmit={handleUploadBankReceipt} className="space-y-3 text-xs">
+                      <select
+                        value={selectedInvoiceId}
+                        onChange={(e) => setSelectedInvoiceId(e.target.value)}
+                        className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                      >
+                        {activeChild.invoices.map((inv) => (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.invoice_no} ({inv.total_amount - inv.paid_amount} {inv.currency_code} due)
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        required
+                        type="number"
+                        step="0.01"
+                        value={transferAmount}
+                        onChange={(e) => setTransferAmount(e.target.value)}
+                        placeholder={isAr ? "المبلغ المحوّل" : "Transfer Amount"}
+                        className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                      />
+                      <input
+                        required
+                        value={bankRef}
+                        onChange={(e) => setBankRef(e.target.value)}
+                        placeholder={isAr ? "رقم المرجع البنكي / الحوالة" : "Bank Reference / Wire Number"}
+                        className="w-full rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
+                      />
+                      <input
+                        type="file"
+                        accept="image/*,application/pdf"
+                        onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                        className="w-full text-xs"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="submit"
+                          className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:opacity-90"
+                        >
+                          {isAr ? "إرسال إيصال الحوالة" : "Submit Bank Transfer Receipt"}
+                        </button>
+                        {data && data.payment_gateways.length > 0 && (
+                          <NextActionButton variant="secondary" onAction={handleOnlineCheckout}>
+                            {isAr ? `دفع إلكتروني (${selectedGateway})` : `Pay Online (${selectedGateway})`}
+                          </NextActionButton>
+                        )}
+                      </div>
+                    </form>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {portalTab === "lms" && (
+              <div className="grid gap-6 md:grid-cols-2">
+                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "المقررات الإلكترونية" : "Published LMS Courses"}</h2>
+                  {!data || data.courses.length === 0 ? (
+                    <div className="mt-4 text-xs text-slate-500">
+                      {isAr ? "لا توجد مقررات منشورة بعد." : "No LMS courses published yet."}
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-2 text-xs">
+                      {data.courses.map((c) => (
+                        <div key={c.id} className="rounded-lg border p-3 dark:border-white/10">
+                          <div className="font-bold">{isAr ? c.title_ar : c.title_en}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{c.code} · {c.status}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "الفصول الافتراضية المباشرة" : "Live Classroom Sessions"}</h2>
+                  {!data || data.live_sessions.length === 0 ? (
+                    <div className="mt-4 text-xs text-slate-500">
+                      {isAr ? "لا توجد جلسات مباشرة مجدولة." : "No live sessions scheduled yet."}
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-2 text-xs">
+                      {data.live_sessions.map((s) => (
+                        <div key={s.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
+                          <div>
+                            <div className="font-bold">{isAr ? s.title_ar : s.title_en}</div>
+                            <div className="text-slate-500">{s.scheduled_start} · {s.provider}</div>
+                          </div>
+                          {s.meeting_url && /^https:\/\//i.test(s.meeting_url) && (
+                            <a href={s.meeting_url} target="_blank" rel="noreferrer" className="rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white">
+                              {isAr ? "انضمام" : "Join"}
+                            </a>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {portalTab === "teacher" && data?.teacher_profile && (
+              <div className="grid gap-6 md:grid-cols-2">
+                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "قسائم الراتب الشهرية" : "My Payslips"}</h2>
+                  {data.teacher_profile.payslips.length === 0 ? (
+                    <div className="mt-4 text-xs text-slate-500">
+                      {isAr ? "لا توجد قسائم راتب مسجلة بعد." : "No payslips generated yet."}
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-2 text-xs">
+                      {data.teacher_profile.payslips.map((ps) => (
+                        <div key={ps.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
+                          <span className="font-mono font-bold">{ps.month_year} ({ps.run_status})</span>
+                          <span className="font-mono font-bold text-emerald-700">
+                            {ps.net_salary.toLocaleString()} {data.teacher_profile?.currency_code}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-3 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "طريقة استلام الراتب" : "Salary Payout Method"}</h2>
+                  <select
+                    value={payoutMethod}
+                    onChange={(e) => setPayoutMethod(e.target.value as typeof payoutMethod)}
+                    className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  >
+                    <option value="BANK_TRANSFER_WPS">Bank Transfer (WPS)</option>
+                    <option value="MOBILE_WALLET">Mobile Wallet</option>
+                    <option value="CASH">Cash</option>
+                  </select>
+                  <input value={holderName} onChange={(e) => setHolderName(e.target.value)} placeholder="Account Holder Name" className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="Bank / Wallet Provider" className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                  <input dir="ltr" value={iban} onChange={(e) => setIban(e.target.value)} placeholder="IBAN / Account / Wallet Number" className="w-full rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
+                  <NextActionButton variant="primary" pill onAction={handleSavePayout} className="w-full">
+                    {isAr ? "حفظ تفضيل الراتب" : "Save Payout Preference"}
+                  </NextActionButton>
+                </div>
+              </div>
+            )}
+
+            {portalTab === "messages" && (
+              <div className="grid gap-6 md:grid-cols-3">
+                <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                  <h2 className="text-sm font-bold">{isAr ? "المحادثات" : "Threads"}</h2>
+                  {threads.length === 0 ? (
+                    <div className="mt-4 text-xs text-slate-500">
+                      {isAr ? "لا توجد محادثات حالياً." : "No active chat threads yet."}
+                    </div>
+                  ) : (
+                    <div className="mt-3 space-y-2 text-xs">
+                      {threads.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setActiveThreadId(t.id)}
+                          className={`block w-full rounded-lg border p-2.5 text-start ${
+                            activeThreadId === t.id ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15" : ""
+                          }`}
+                        >
+                          {t.subject || t.title || t.id.slice(0, 8)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900 md:col-span-2">
+                  <h2 className="text-sm font-bold">{isAr ? "الرسائل" : "Messages"}</h2>
+                  <div className="mt-3 flex-1 space-y-2 text-xs">
+                    {messages.length === 0 ? (
+                      <div className="text-slate-500">{isAr ? "اختر محادثة لعرض الرسائل." : "Select a thread to view messages."}</div>
+                    ) : (
+                      messages.map((m) => (
+                        <div key={m.id} className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800">
+                          <div className="font-semibold">{m.sender_name || "User"}</div>
+                          <div>{m.body}</div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  {activeThreadId && (
+                    <form onSubmit={handleSendMessage} className="mt-4 flex gap-2">
+                      <input
+                        value={newMessage}
+                        onChange={(e) => setNewMessage(e.target.value)}
+                        placeholder={isAr ? "اكتب رسالتك..." : "Type a message..."}
+                        className="flex-1 rounded-lg border px-3 py-2 text-xs dark:bg-slate-950"
+                      />
+                      <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white">
+                        {isAr ? "إرسال" : "Send"}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </main>
     </div>

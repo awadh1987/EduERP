@@ -1,11 +1,13 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { NextThemeSwitcher } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import PanoramicDeckLanding from "@/components/shared/PanoramicDeckLanding";
 import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
+import type { NextSaasPlan } from "@/lib/phaseE10CommercialApi";
 
 interface PlatformLandingPageProps {
   platformNameEn?: string;
@@ -61,14 +63,33 @@ export default function PlatformLandingPage({
 }: PlatformLandingPageProps) {
   const { locale, dir, isAr, toggleLocale } = useLocale();
   const title = isAr ? platformNameAr : platformNameEn;
+  const [plans, setPlans] = useState<NextSaasPlan[]>([]);
+  const [plansLoading, setPlansLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    clientApiFetch<NextSaasPlan[]>("/api/v1/public/onboarding/plans", { locale })
+      .then((rows) => {
+        if (active) setPlans(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (active) setPlans([]);
+      })
+      .finally(() => {
+        if (active) setPlansLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [locale]);
 
   return (
-    <div dir={dir} data-landing-scope="platform" className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
+    <div dir={dir} data-landing-scope="platform" className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-white/10 dark:bg-slate-900/90">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-6 py-4">
           <Link
             href="/"
-            className="flex items-center gap-3 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="flex shrink-0 items-center gap-3 whitespace-nowrap text-lg font-bold tracking-tight text-slate-900 dark:text-white"
           >
             {logoLightUrl && logoLightUrl.startsWith("/media/platform/branding/") ? (
               <img
@@ -85,30 +106,36 @@ export default function PlatformLandingPage({
             <span>{title}</span>
           </Link>
 
-          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex">
-            <a href="#capabilities" className="whitespace-nowrap hover:text-slate-900">
+          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 md:flex">
+            <a href="#capabilities" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
               {isAr ? "القدرات" : "Capabilities"}
             </a>
-            <Link href="/register-school" className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800">
+            <a href="#pricing" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
+              {isAr ? "الباقات والأسعار" : "Plans & Pricing"}
+            </a>
+            <Link href="/register-school" className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">
               {isAr ? "سجّل مدرستك" : "Register School"}
             </Link>
-            <Link href="/super-admin" className="whitespace-nowrap hover:text-slate-900">
-              {isAr ? "لوحة Super Admin" : "Super Admin"}
-            </Link>
-            <Link href="/apply" className="whitespace-nowrap hover:text-slate-900">
-              {isAr ? "اطلب عرضاً" : "Request Demo"}
+            <Link href="/login" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
+              {isAr ? "تسجيل الدخول" : "Sign In"}
             </Link>
             <button
               type="button"
               onClick={toggleLocale}
-              className="whitespace-nowrap text-slate-700 hover:underline"
+              className="whitespace-nowrap text-slate-700 hover:underline dark:text-slate-200"
             >
               {isAr ? "English" : "العربية"}
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
             <NextThemeSwitcher compact />
+            <Link
+              href="/login"
+              className="hidden shrink-0 whitespace-nowrap rounded-full border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-white/15 dark:text-slate-200 sm:inline-flex"
+            >
+              {isAr ? "دخول" : "Login"}
+            </Link>
             <Link
               href="/register-school"
               className="shrink-0 whitespace-nowrap rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90"
@@ -130,30 +157,29 @@ export default function PlatformLandingPage({
         }}
       />
 
-      {/* Live Platform Stats Strip */}
-      <section className="border-b border-slate-200 bg-white py-10">
+      <section className="border-b border-slate-200 bg-white py-10 dark:border-white/10 dark:bg-slate-900">
         <div className="mx-auto grid max-w-7xl grid-cols-2 gap-6 px-6 lg:grid-cols-4">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-            <div className="text-2xl font-extrabold text-slate-900 tabular-nums">100%</div>
-            <div className="mt-1 text-xs font-semibold text-slate-600">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
+            <div className="text-2xl font-extrabold tabular-nums">100%</div>
+            <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
               {isAr ? "عزل قواعد البيانات لكل مدرسة" : "Database-per-Tenant Isolation"}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-            <div className="text-2xl font-extrabold text-slate-900 tabular-nums">27+</div>
-            <div className="mt-1 text-xs font-semibold text-slate-600">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
+            <div className="text-2xl font-extrabold tabular-nums">27+</div>
+            <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
               {isAr ? "وحدة ERP وتعليم إلكتروني" : "ERP & Online Learning Modules"}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-            <div className="text-2xl font-extrabold text-slate-900 tabular-nums">.apk / .exe</div>
-            <div className="mt-1 text-xs font-semibold text-slate-600">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
+            <div className="text-2xl font-extrabold tabular-nums">.apk / .exe</div>
+            <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
               {isAr ? "مزامنة محلية بدون إنترنت" : "Offline Campus Edge Sync"}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-            <div className="text-2xl font-extrabold text-slate-900 tabular-nums">RTL / LTR</div>
-            <div className="mt-1 text-xs font-semibold text-slate-600">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
+            <div className="text-2xl font-extrabold tabular-nums">RTL / LTR</div>
+            <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
               {isAr ? "عربي وإنجليزي متكامل" : "Full Arabic & English Parity"}
             </div>
           </div>
@@ -163,12 +189,10 @@ export default function PlatformLandingPage({
       <section id="capabilities" className="mx-auto max-w-7xl px-6 py-16">
         <div className="grid gap-6 md:grid-cols-2">
           {CAPABILITIES.map((cap) => (
-            <article key={cap.num} className="rounded-2xl border border-slate-200 bg-white p-6 space-y-2.5">
+            <article key={cap.num} className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-6 dark:border-white/10 dark:bg-slate-900">
               <div className="font-mono text-xs font-bold text-indigo-500">{cap.num}</div>
-              <h2 className="text-lg font-bold text-slate-900">
-                {isAr ? cap.titleAr : cap.titleEn}
-              </h2>
-              <p className="text-sm leading-relaxed text-slate-600">
+              <h2 className="text-lg font-bold">{isAr ? cap.titleAr : cap.titleEn}</h2>
+              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 {isAr ? cap.bodyAr : cap.bodyEn}
               </p>
             </article>
@@ -176,7 +200,83 @@ export default function PlatformLandingPage({
         </div>
       </section>
 
-      <footer className="border-t border-slate-200 bg-white px-6 py-10">
+      {/* Live SaaS Plans from Control Plane DB */}
+      <section id="pricing" className="border-t border-slate-200 bg-white py-16 dark:border-white/10 dark:bg-slate-900">
+        <div className="mx-auto max-w-7xl px-6">
+          <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-extrabold">
+                {isAr ? "باقات الاشتراك السحابي للمدارس والجامعات" : "Live Institutional SaaS Plans"}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                {isAr
+                  ? "أسعار وباقات مباشرة من قاعدة بيانات المنصة مع فترة تجريبية مجانية."
+                  : "Live pricing from the Control Plane with free trial provisioning and dedicated tenant DBs."}
+              </p>
+            </div>
+            <Link
+              href="/register-school"
+              className="rounded-full bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white hover:opacity-90"
+            >
+              {isAr ? "ابدأ التسجيل الذاتي" : "Start Self-Registration"}
+            </Link>
+          </div>
+
+          {plansLoading ? (
+            <div className="rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500 dark:border-white/10">
+              {isAr ? "جاري تحميل الباقات المتاحة..." : "Loading available plans..."}
+            </div>
+          ) : plans.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500 dark:border-white/15">
+              {isAr ? "لا توجد باقات مفعّلة حالياً." : "No active SaaS plans are published yet."}
+            </div>
+          ) : (
+            <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
+              {plans.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-6 dark:border-white/10 dark:bg-slate-950"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                        {p.code}
+                      </span>
+                      <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {p.billing_cycle}
+                      </span>
+                    </div>
+                    <h3 className="mt-2 text-base font-bold">{isAr ? p.name_ar : p.name_en}</h3>
+                    <div className="mt-3 text-3xl font-extrabold tabular-nums">
+                      ${Number(p.base_price).toLocaleString()}
+                      <span className="ms-1 text-xs font-medium text-slate-500">{p.currency_code}</span>
+                    </div>
+                    <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                      {isAr ? p.description_ar : p.description_en}
+                    </p>
+                    <ul className="mt-4 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      <li>• {p.included_students.toLocaleString()} {isAr ? "طالب مشمول" : "included students"}</li>
+                      <li>• {p.included_teachers.toLocaleString()} {isAr ? "معلم مشمول" : "included teachers"}</li>
+                      <li>• {Math.round(p.storage_quota_mb / 1024)} GB {isAr ? "تخزين سحابي" : "cloud storage"}</li>
+                      {p.allow_custom_domain && <li>• {isAr ? "نطاق مخصص مع TLS" : "Custom Domain + TLS"}</li>}
+                      {p.allow_external_db && <li>• {isAr ? "قاعدة بيانات PostgreSQL خارجية" : "External PostgreSQL DB"}</li>}
+                      {p.hide_platform_branding && <li>• {isAr ? "هوية بيضاء كاملة" : "Full White-Label"}</li>}
+                    </ul>
+                  </div>
+                  <Link
+                    href={`/register-school?plan=${encodeURIComponent(p.code)}`}
+                    className="mt-6 block rounded-xl bg-indigo-600 px-4 py-2.5 text-center text-xs font-bold text-white transition hover:opacity-90"
+                  >
+                    {isAr ? `اختيار الباقة (${p.trial_days} يوم تجربة)` : `Choose Plan (${p.trial_days}-day trial)`}
+                  </Link>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <footer className="border-t border-slate-200 bg-white px-6 py-10 dark:border-white/10 dark:bg-slate-900">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-4 text-xs text-slate-500 sm:flex-row sm:items-center">
           <div>
             © {new Date().getFullYear()} {title} (edu-ye.online)
@@ -185,11 +285,11 @@ export default function PlatformLandingPage({
             <Link href="/login" className="hover:underline">
               {isAr ? "تسجيل الدخول" : "Login"}
             </Link>
+            <Link href="/register-school" className="hover:underline">
+              {isAr ? "سجّل مدرستك" : "Register School"}
+            </Link>
             <Link href="/super-admin" className="hover:underline">
               {isAr ? "إدارة المنصة" : "Super Admin"}
-            </Link>
-            <Link href="/apply" className="hover:underline">
-              {isAr ? "طلب عرض" : "Request Demo"}
             </Link>
           </div>
         </div>

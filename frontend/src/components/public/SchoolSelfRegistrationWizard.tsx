@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
   NextActionButton,
@@ -10,7 +11,6 @@ import {
 } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import {
   NEXT_PLATFORM_BASE_DOMAIN,
-  NEXT_SEED_SAAS_PLANS,
   checkSchoolSlugApi,
   pollSchoolRegistrationStatusApi,
   registerSchoolTenantApi,
@@ -32,7 +32,11 @@ export default function SchoolSelfRegistrationWizard() {
   const { locale, dir, isAr, toggleLocale } = useLocale();
   const { runWithOverlay } = useNextThemeEngine();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const [plans] = useState<NextSaasPlan[]>(NEXT_SEED_SAAS_PLANS);
+  const [plans, setPlans] = useState<NextSaasPlan[]>([]);
+  const [plansLoading, setPlansLoading] = useState(true);
+  const [pollTick, setPollTick] = useState(0);
+  const [serverDnsInstructions, setServerDnsInstructions] = useState<Record<string, unknown> | null>(null);
+  const [probeErr, setProbeErr] = useState<string | null>(null);
 
   // Step 1
   const [schoolNameEn, setSchoolNameEn] = useState("");
@@ -77,25 +81,57 @@ export default function SchoolSelfRegistrationWizard() {
 
   const localSlug = validateNextSlugLocal(slug);
   const filteredPlans = plans.filter((p) => p.sector_scope === "BOTH" || p.sector_scope === sector);
-  const selectedPlan = filteredPlans.find((p) => p.code === planCode) ?? filteredPlans[0] ?? plans[0];
+  const selectedPlan = filteredPlans.find((p) => p.code === planCode) ?? filteredPlans[0] ?? plans[0] ?? null;
   const domainCheck = customDomain.trim() ? validateNextCustomDomain(customDomain) : null;
+
+  useEffect(() => {
+    let active = true;
+    const urlPlan =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("plan") : null;
+    if (urlPlan) setPlanCode(urlPlan.toUpperCase());
+    clientApiFetch<NextSaasPlan[]>("/api/v1/public/onboarding/plans", { locale })
+      .then((rows) => {
+        if (active) setPlans(Array.isArray(rows) ? rows : []);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : isAr
+                ? "تعذر تحميل باقات الاشتراك."
+                : "Could not load SaaS plans.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setPlansLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [locale, isAr]);
 
   useEffect(() => {
     if (!localSlug.available) {
       setSlugStatus({ available: false, reason: localSlug.reason, checking: false });
       return;
     }
-    setSlugStatus({ available: true, checking: true });
+    setSlugStatus({ available: false, checking: true });
     const timer = window.setTimeout(async () => {
       try {
         const res = await checkSchoolSlugApi(localSlug.slug, locale);
         setSlugStatus({ available: res.available, reason: res.reason, checking: false });
-      } catch {
-        setSlugStatus({ available: true, checking: false });
+      } catch (err: unknown) {
+        setSlugStatus({
+          available: false,
+          reason: err instanceof Error ? err.message : isAr ? "تعذر التحقق من المعرف." : "Slug check failed.",
+          checking: false,
+        });
       }
     }, 280);
     return () => window.clearTimeout(timer);
-  }, [slug, localSlug.available, localSlug.slug, localSlug.reason, locale]);
+  }, [slug, localSlug.available, localSlug.slug, localSlug.reason, locale, isAr]);
 
   useEffect(() => {
     if (provIdx < 0 || !regToken || provStatus === "COMPLETED" || provStatus === "FAILED") return;
@@ -109,19 +145,6 @@ export default function SchoolSelfRegistrationWizard() {
         setProvStatus(statusRes.status);
         setProvStepLabel(statusRes.current_step || null);
 
-        if (statusRes.status === "COMPLETED" || pct >= 100) {
-          if (statusRes.status === "FAILED") {
-            setErrorMsg(
-              (statusRes as { error_message?: string }).error_message ||
-                (isAr ? "فشل تجهيز مساحة المدرسة. يرجى التواصل مع الدعم." : "Tenant provisioning failed."),
-            );
-            return;
-          }
-          setProvStatus("COMPLETED");
-          setProvPercent(100);
-          setProvIdx(PROVISIONING_MILESTONES.length - 1);
-          return;
-        }
         if (statusRes.status === "FAILED") {
           setErrorMsg(
             (statusRes as { error_message?: string }).error_message ||
@@ -129,8 +152,15 @@ export default function SchoolSelfRegistrationWizard() {
           );
           return;
         }
+        if (statusRes.status === "COMPLETED" || pct >= 100) {
+          setProvStatus("COMPLETED");
+          setProvPercent(100);
+          setProvIdx(PROVISIONING_MILESTONES.length - 1);
+          return;
+        }
         const nextIdx = pct >= 75 ? 2 : pct >= 45 ? 1 : 0;
         setProvIdx(nextIdx);
+        setPollTick((n) => n + 1);
       } catch (err) {
         if (cancelled) return;
         setErrorMsg(
@@ -146,7 +176,7 @@ export default function SchoolSelfRegistrationWizard() {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [provIdx, provPercent, provStatus, regToken, locale, isAr]);
+  }, [provIdx, provStatus, regToken, locale, isAr, pollTick]);
 
   function advanceStep() {
     setErrorMsg(null);
@@ -161,9 +191,13 @@ export default function SchoolSelfRegistrationWizard() {
       }
       setStep(2);
     } else if (step === 2) {
+      if (!selectedPlan) {
+        setErrorMsg(isAr ? "يرجى اختيار باقة اشتراك." : "Please select a SaaS plan.");
+        return;
+      }
       setStep(3);
     } else if (step === 3) {
-      if (customDomain.trim() && selectedPlan.allow_custom_domain && domainCheck && !domainCheck.valid) {
+      if (customDomain.trim() && selectedPlan?.allow_custom_domain && domainCheck && !domainCheck.valid) {
         setErrorMsg(domainCheck.error || "Invalid custom domain.");
         return;
       }
@@ -185,6 +219,10 @@ export default function SchoolSelfRegistrationWizard() {
           ? "أدخل بريداً صحيحاً وكلمة مرور قوية (8 أحرف على الأقل تشمل حرفاً كبيراً وصغيراً ورقماً ورمزاً خاصاً مثل !@#)."
           : "Enter a valid email and strong password (8+ chars with uppercase, lowercase, number, and special symbol).",
       );
+      return;
+    }
+    if (!selectedPlan) {
+      setErrorMsg(isAr ? "يرجى اختيار باقة." : "Please select a plan first.");
       return;
     }
     await runWithOverlay(
@@ -227,6 +265,8 @@ export default function SchoolSelfRegistrationWizard() {
           );
           setRegToken(res.registration_token);
           if (res.dev_otp_code) setDevOtp(res.dev_otp_code);
+          const dnsInstr = (res as unknown as { dns_instructions?: Record<string, unknown> }).dns_instructions;
+          if (dnsInstr) setServerDnsInstructions(dnsInstr);
         } catch (err) {
           setErrorMsg(
             err instanceof Error
@@ -407,6 +447,15 @@ export default function SchoolSelfRegistrationWizard() {
                 </div>
               </div>
 
+              {plansLoading ? (
+                <div className="rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-500">
+                  {isAr ? "جاري تحميل الباقات..." : "Loading live plans..."}
+                </div>
+              ) : filteredPlans.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+                  {isAr ? "لا توجد باقات متاحة لهذا القطاع." : "No active plans available for this sector."}
+                </div>
+              ) : (
               <div className="grid gap-4 md:grid-cols-3">
                 {filteredPlans.map((p) => (
                   <button
@@ -414,7 +463,7 @@ export default function SchoolSelfRegistrationWizard() {
                     type="button"
                     onClick={() => setPlanCode(p.code)}
                     className={`rounded-xl border p-4 text-start ${
-                      selectedPlan.code === p.code
+                      selectedPlan?.code === p.code
                         ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15"
                         : "border-slate-200 dark:border-white/10"
                     }`}
@@ -439,6 +488,7 @@ export default function SchoolSelfRegistrationWizard() {
                   </button>
                 ))}
               </div>
+              )}
 
               <input
                 type="text"
@@ -468,7 +518,7 @@ export default function SchoolSelfRegistrationWizard() {
                 </button>
                 <button
                   type="button"
-                  disabled={!selectedPlan.allow_external_db}
+                  disabled={!selectedPlan?.allow_external_db}
                   onClick={() => setDbHostingMode("EXTERNAL_POSTGRES")}
                   className={`rounded-xl border p-4 text-start disabled:opacity-50 ${
                     dbHostingMode === "EXTERNAL_POSTGRES" ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15" : "border-slate-200 dark:border-white/10"
@@ -495,22 +545,45 @@ export default function SchoolSelfRegistrationWizard() {
                     </select>
                     <NextActionButton
                       variant="secondary"
-                      onAction={() =>
-                        setProbeMsg(
-                          isAr
-                            ? `تم فحص اتصال TLS (${extSslMode}) على ${extHost}:${extPort} بنجاح.`
-                            : `TLS (${extSslMode}) probe passed for ${extHost}:${extPort}.`,
-                        )
-                      }
+                      onAction={async () => {
+                        setProbeMsg(null);
+                        setProbeErr(null);
+                        try {
+                          const res = await clientApiFetch<{ server_version?: string; latency_ms?: number }>(
+                            "/api/v1/public/onboarding/probe-external-db",
+                            {
+                              method: "POST",
+                              locale,
+                              body: JSON.stringify({
+                                db_host: extHost.trim(),
+                                db_port: extPort,
+                                db_name: extDbName.trim(),
+                                db_user: extUser.trim(),
+                                db_password: extPassword,
+                                db_ssl_mode: extSslMode,
+                                statement_cache_size: 0,
+                              }),
+                            },
+                          );
+                          setProbeMsg(
+                            isAr
+                              ? `نجح فحص TLS (${extSslMode}) — ${res.server_version || "PostgreSQL"} (${res.latency_ms ?? 0}ms)`
+                              : `TLS (${extSslMode}) probe passed — ${res.server_version || "PostgreSQL"} (${res.latency_ms ?? 0}ms)`,
+                          );
+                        } catch (err: unknown) {
+                          setProbeErr(err instanceof Error ? err.message : "Probe failed.");
+                        }
+                      }}
                     >
                       {isAr ? "اختبار اتصال TLS" : "Test TLS Connection"}
                     </NextActionButton>
                   </div>
                   {probeMsg && <div className="text-xs font-semibold text-emerald-700">{probeMsg}</div>}
+                  {probeErr && <div className="text-xs font-semibold text-rose-600">{probeErr}</div>}
                 </div>
               )}
 
-              {selectedPlan.allow_custom_domain && (
+              {selectedPlan?.allow_custom_domain && (
                 <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-white/10">
                   <div className="text-xs font-bold">{isAr ? "النطاق المخصص (اختياري)" : "Optional Custom Domain"}</div>
                   <input
@@ -590,22 +663,25 @@ export default function SchoolSelfRegistrationWizard() {
                       </code>
                       <div className="flex gap-2">
                         <a
+                          href={`${liveUrl}/dashboard`}
+                          className="rounded-full bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
+                        >
+                          {isAr ? "فتح لوحة تحكم المدرسة" : "Open School Dashboard"}
+                        </a>
+                        <a
                           href={liveUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="rounded-full bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
+                          className="rounded-full border border-indigo-600 px-4 py-2 text-xs font-bold text-indigo-700 dark:text-indigo-300"
                         >
-                          {isAr ? "فتح بوابة المدرسة" : "Launch School Portal"}
-                        </a>
-                        <a
-                          href={`${liveUrl}/dashboard`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="rounded-full border border-slate-300 px-4 py-2 text-xs font-bold"
-                        >
-                          {isAr ? "لوحة الإدارة" : "Admin Dashboard"}
+                          {isAr ? "موقع المدرسة" : "School Site"}
                         </a>
                       </div>
+                      {serverDnsInstructions && (
+                        <pre dir="ltr" className="mt-3 w-full overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] text-emerald-300">
+                          {JSON.stringify(serverDnsInstructions, null, 2)}
+                        </pre>
+                      )}
                     </div>
                   )}
                 </div>

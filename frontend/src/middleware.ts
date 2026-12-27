@@ -86,11 +86,15 @@ export function middleware(request: NextRequest) {
   const isLocal = cleanHost === "localhost" || cleanHost === "127.0.0.1";
   const isApex = cleanHost === baseDomain || cleanHost === `www.${baseDomain}`;
 
+  const accessCookie = request.cookies.get("erp_access_token")?.value;
+  const claims = decodeJwtPayload(accessCookie);
+  const isPlatformAdmin =
+    claims?.is_platform_admin === true ||
+    claims?.scope === "platform" ||
+    (Array.isArray(claims?.roles) && claims.roles.includes("PLATFORM_SUPER_ADMIN"));
+
   // 1. Strict Root-Domain Isolation: school /dashboard and /portal MUST NEVER render on edu-ye.online
   if (isApex && (pathname === "/dashboard" || pathname.startsWith("/dashboard/") || pathname === "/portal" || pathname.startsWith("/portal/"))) {
-    const accessCookie = request.cookies.get("erp_access_token")?.value;
-    const claims = decodeJwtPayload(accessCookie);
-
     const claimSlug = typeof claims?.tenant_slug === "string" ? claims.tenant_slug.trim().toLowerCase() : "";
     if (claimSlug && TENANT_SLUG_RE.test(claimSlug) && !RESERVED_SLUGS.has(claimSlug)) {
       return NextResponse.redirect(
@@ -99,10 +103,6 @@ export function middleware(request: NextRequest) {
       );
     }
 
-    const isPlatformAdmin =
-      claims?.is_platform_admin === true ||
-      claims?.scope === "platform" ||
-      (Array.isArray(claims?.roles) && claims.roles.includes("PLATFORM_SUPER_ADMIN"));
     if (isPlatformAdmin) {
       return NextResponse.redirect(new URL(`https://${baseDomain}/super-admin`), 307);
     }
@@ -110,13 +110,40 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL(`https://${baseDomain}/login`), 307);
   }
 
-  // 2. Prevent /super-admin access on tenant subdomains — route back to root platform
+  const externalOrigin = isLocal ? request.nextUrl.origin : `https://${cleanHost}`;
+
+  // 2. Protect /super-admin on root host and redirect away on tenant subdomains
   const subSlug = extractSubdomainSlug(cleanHost, baseDomain);
-  if (subSlug && (pathname === "/super-admin" || pathname.startsWith("/super-admin/"))) {
-    return NextResponse.redirect(new URL(`https://${baseDomain}${pathname}${search}`), 307);
+  if (pathname === "/super-admin" || pathname.startsWith("/super-admin/")) {
+    if (subSlug) {
+      return NextResponse.redirect(new URL(`https://${baseDomain}${pathname}${search}`), 307);
+    }
+    if (!isPlatformAdmin) {
+      const loginUrl = new URL("/login", externalOrigin);
+      loginUrl.searchParams.set("next", pathname);
+      return NextResponse.redirect(loginUrl, 307);
+    }
   }
 
-  // 3. Propagate resolved subdomain slug header downstream to App Router Server Components
+  // 3. Protect tenant /dashboard, /portal, and /profile routes on subdomains
+  if (
+    subSlug &&
+    (pathname === "/dashboard" ||
+      pathname.startsWith("/dashboard/") ||
+      pathname === "/portal" ||
+      pathname.startsWith("/portal/") ||
+      pathname === "/profile" ||
+      pathname.startsWith("/profile/"))
+  ) {
+    const claimSlug = typeof claims?.tenant_slug === "string" ? claims.tenant_slug.trim().toLowerCase() : "";
+    if (!claims || (claimSlug && claimSlug !== subSlug)) {
+      const loginUrl = new URL("/login", externalOrigin);
+      loginUrl.searchParams.set("next", pathname);
+      return NextResponse.redirect(loginUrl, 307);
+    }
+  }
+
+  // 4. Propagate resolved subdomain slug header downstream to App Router Server Components
   if (subSlug && !isLocal) {
     const requestHeaders = new Headers(request.headers);
     requestHeaders.set("x-tenant-slug", subSlug);
