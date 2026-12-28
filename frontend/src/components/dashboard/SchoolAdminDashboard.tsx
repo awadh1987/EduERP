@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { clientApiFetch, type SchoolLandingData } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import {
   getInstitutionTerms,
   getSectorInstitutionPolicyClient,
@@ -478,16 +479,25 @@ export default function SchoolAdminDashboard({
   const [appStatusFilter, setAppStatusFilter] = useState("");
   const [appModalOpen, setAppModalOpen] = useState(false);
   const [editingApp, setEditingApp] = useState<Record<string, unknown> | null>(null);
-  const [appForm, setAppForm] = useState({
-    student_name_en: "",
-    student_name_ar: "",
-    date_of_birth: "2015-01-15",
-    gender: "MALE" as "MALE" | "FEMALE",
-    guardian_name_en: "",
-    guardian_name_ar: "",
-    guardian_phone: "",
-    guardian_email: "",
+  const initialAppForm = useMemo(
+    () => ({
+      student_name_en: "",
+      student_name_ar: "",
+      date_of_birth: "2015-01-15",
+      gender: "MALE" as "MALE" | "FEMALE",
+      guardian_name_en: "",
+      guardian_name_ar: "",
+      guardian_phone: "",
+      guardian_email: "",
+    }),
+    [],
+  );
+  const appDraft = usePersistedFormDraft("dashboard_new_applicant", initialAppForm, {
+    enabled: !editingApp,
+    tenantSlug: brand.slug,
   });
+  const appForm = appDraft.values;
+  const setAppForm = appDraft.setValues;
 
   // 2. Finance module state is encapsulated in FinanceTuitionHub
 
@@ -911,6 +921,7 @@ export default function SchoolAdminDashboard({
             guardian_email: appForm.guardian_email.trim() || undefined,
           }),
         });
+        appDraft.clearDraft(initialAppForm);
         setNotice(isAr ? "تم تسجيل طلب القبول الجديد." : "New admission application submitted.");
       }
       setAppModalOpen(false);
@@ -1626,7 +1637,7 @@ export default function SchoolAdminDashboard({
                 onAdd={() => {
                   setEditingApp(null);
                   setModalErr(null);
-                  setAppForm({ student_name_en: "", student_name_ar: "", date_of_birth: "2015-01-15", gender: "MALE", guardian_name_en: "", guardian_name_ar: "", guardian_phone: "", guardian_email: "" });
+                  appDraft.hydrateDraft(initialAppForm);
                   setAppModalOpen(true);
                 }}
                 onRefresh={loadActiveModuleData}
@@ -1682,6 +1693,8 @@ export default function SchoolAdminDashboard({
                   ctaLabelEn="Add First Applicant"
                   onAdd={() => {
                     setEditingApp(null);
+                    setModalErr(null);
+                    appDraft.hydrateDraft(initialAppForm);
                     setAppModalOpen(true);
                   }}
                   onBulkImport={() => setImportModalOpen(true)}
@@ -2348,21 +2361,39 @@ export default function SchoolAdminDashboard({
       </div>
 
       {/* Shared Modals */}
-      <CrudModal open={appModalOpen} isAr={isAr} title={editingApp ? (isAr ? "تعديل طلب القبول" : "Edit Applicant") : isAr ? "إضافة طلب قبول جديد" : "Add Admission Applicant"} onClose={() => setAppModalOpen(false)} onSubmit={handleSaveApplicant} busy={modalBusy} error={modalErr}>
+      <CrudModal
+        open={appModalOpen}
+        isAr={isAr}
+        title={editingApp ? (isAr ? "تعديل طلب القبول" : "Edit Applicant") : isAr ? "إضافة طلب قبول جديد" : "Add Admission Applicant"}
+        onClose={() => setAppModalOpen(false)}
+        onSubmit={handleSaveApplicant}
+        hasUnsavedDraft={!editingApp && (appDraft.isDirty || appDraft.hasRestoredDraft)}
+        busy={modalBusy}
+        error={modalErr}
+      >
+        {!editingApp && (
+          <DraftStatusBar
+            isAr={isAr}
+            hasRestoredDraft={appDraft.hasRestoredDraft}
+            isDirty={appDraft.isDirty}
+            lastSavedAt={appDraft.lastSavedAt}
+            onReset={() => appDraft.clearDraft(initialAppForm)}
+          />
+        )}
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input required value={appForm.student_name_en} onChange={(e) => setAppForm({ ...appForm, student_name_en: e.target.value })} placeholder="Student Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={appForm.student_name_ar} onChange={(e) => setAppForm({ ...appForm, student_name_ar: e.target.value })} placeholder="اسم الطالب (عربي)" className="rounded-lg border px-3 py-2" />
+          <input id="dash-app-student-name-en" name="student_name_en" autoComplete="name" required value={appForm.student_name_en} onChange={(e) => setAppForm({ ...appForm, student_name_en: e.target.value })} placeholder="Student Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input id="dash-app-student-name-ar" name="student_name_ar" autoComplete="name" required dir="rtl" value={appForm.student_name_ar} onChange={(e) => setAppForm({ ...appForm, student_name_ar: e.target.value })} placeholder="اسم الطالب (عربي)" className="rounded-lg border px-3 py-2" />
           {!editingApp && (
             <>
-              <input required type="date" value={appForm.date_of_birth} onChange={(e) => setAppForm({ ...appForm, date_of_birth: e.target.value })} className="rounded-lg border px-3 py-2" />
-              <select value={appForm.gender} onChange={(e) => setAppForm({ ...appForm, gender: e.target.value as "MALE" | "FEMALE" })} className="rounded-lg border px-3 py-2">
+              <input id="dash-app-dob" name="date_of_birth" autoComplete="bday" required type="date" value={appForm.date_of_birth} onChange={(e) => setAppForm({ ...appForm, date_of_birth: e.target.value })} className="rounded-lg border px-3 py-2" />
+              <select id="dash-app-gender" name="gender" value={appForm.gender} onChange={(e) => setAppForm({ ...appForm, gender: e.target.value as "MALE" | "FEMALE" })} className="rounded-lg border px-3 py-2">
                 <option value="MALE">{isAr ? "ذكر" : "Male"}</option>
                 <option value="FEMALE">{isAr ? "أنثى" : "Female"}</option>
               </select>
             </>
           )}
-          <input value={appForm.guardian_name_en} onChange={(e) => setAppForm({ ...appForm, guardian_name_en: e.target.value })} placeholder="Guardian Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input value={appForm.guardian_phone} onChange={(e) => setAppForm({ ...appForm, guardian_phone: e.target.value })} placeholder="Guardian Phone" className="rounded-lg border px-3 py-2 font-mono" />
+          <input id="dash-app-guardian-name-en" name="guardian_name_en" autoComplete="name" value={appForm.guardian_name_en} onChange={(e) => setAppForm({ ...appForm, guardian_name_en: e.target.value })} placeholder="Guardian Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input id="dash-app-guardian-phone" name="guardian_phone" type="tel" autoComplete="tel" value={appForm.guardian_phone} onChange={(e) => setAppForm({ ...appForm, guardian_phone: e.target.value })} placeholder="Guardian Phone" className="rounded-lg border px-3 py-2 font-mono" />
         </div>
       </CrudModal>
 

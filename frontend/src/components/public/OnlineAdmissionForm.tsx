@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import { NextThemeSwitcher } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 
 interface CatalogCampus {
@@ -36,19 +37,32 @@ export default function OnlineAdmissionForm() {
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
-  const [form, setForm] = useState({
-    campus_id: "",
-    target_program_grade_id: "",
-    student_name_ar: "",
-    student_name_en: "",
-    date_of_birth: "",
-    gender: "MALE" as "MALE" | "FEMALE",
-    guardian_name_ar: "",
-    guardian_name_en: "",
-    guardian_phone: "",
-    guardian_relationship: "FATHER" as "FATHER" | "MOTHER" | "GUARDIAN" | "SPONSOR",
-    public_zoning_code: "",
-  });
+  const initialAdmissionForm = useMemo(
+    () => ({
+      campus_id: "",
+      target_program_grade_id: "",
+      student_name_ar: "",
+      student_name_en: "",
+      date_of_birth: "",
+      gender: "MALE" as "MALE" | "FEMALE",
+      guardian_name_ar: "",
+      guardian_name_en: "",
+      guardian_phone: "",
+      guardian_relationship: "FATHER" as "FATHER" | "MOTHER" | "GUARDIAN" | "SPONSOR",
+      public_zoning_code: "",
+    }),
+    [],
+  );
+  const admissionDraft = usePersistedFormDraft(
+    "public_online_admission",
+    initialAdmissionForm,
+    {
+      tenantSlug: brand.slug || undefined,
+      userId: "public",
+    },
+  );
+  const form = admissionDraft.values;
+  const setForm = admissionDraft.setValues;
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -129,6 +143,11 @@ export default function OnlineAdmissionForm() {
         }),
       });
       setSubmittedResult(res);
+      admissionDraft.clearDraft({
+        ...initialAdmissionForm,
+        campus_id: form.campus_id,
+        target_program_grade_id: form.target_program_grade_id,
+      });
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to submit application.");
     } finally {
@@ -233,8 +252,21 @@ export default function OnlineAdmissionForm() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="mt-6 space-y-4 text-sm">
+              <DraftStatusBar
+                isAr={isAr}
+                hasRestoredDraft={admissionDraft.hasRestoredDraft}
+                isDirty={admissionDraft.isDirty}
+                lastSavedAt={admissionDraft.lastSavedAt}
+                onReset={() =>
+                  admissionDraft.clearDraft({
+                    ...initialAdmissionForm,
+                    campus_id: catalog?.campuses[0]?.id || "",
+                    target_program_grade_id: catalog?.programs[0]?.id || "",
+                  })
+                }
+              />
               {errorMsg && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                <div dir="auto" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
                   {errorMsg}
                 </div>
               )}
@@ -249,8 +281,10 @@ export default function OnlineAdmissionForm() {
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "الفرع الدراسي" : "Campus"}</label>
+                  <label htmlFor="apply-campus-id" className="block text-xs font-semibold">{isAr ? "الفرع الدراسي" : "Campus"}</label>
                   <select
+                    id="apply-campus-id"
+                    name="campus_id"
                     required
                     value={form.campus_id}
                     onChange={(e) => {
@@ -273,8 +307,10 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "الصف / البرنامج المطلوب" : "Target Grade / Program"}</label>
+                  <label htmlFor="apply-program-id" className="block text-xs font-semibold">{isAr ? "الصف / البرنامج المطلوب" : "Target Grade / Program"}</label>
                   <select
+                    id="apply-program-id"
+                    name="target_program_grade_id"
                     required
                     value={form.target_program_grade_id}
                     onChange={(e) => setForm({ ...form, target_program_grade_id: e.target.value })}
@@ -290,8 +326,11 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "اسم الطالب الرباعي (عربي)" : "Student Full Name (Arabic)"}</label>
+                  <label htmlFor="apply-student-name-ar" className="block text-xs font-semibold">{isAr ? "اسم الطالب الرباعي (عربي)" : "Student Full Name (Arabic)"}</label>
                   <input
+                    id="apply-student-name-ar"
+                    name="student_name_ar"
+                    autoComplete="name"
                     required
                     dir="rtl"
                     value={form.student_name_ar}
@@ -301,8 +340,11 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "اسم الطالب (إنجليزي)" : "Student Full Name (English)"}</label>
+                  <label htmlFor="apply-student-name-en" className="block text-xs font-semibold">{isAr ? "اسم الطالب (إنجليزي)" : "Student Full Name (English)"}</label>
                   <input
+                    id="apply-student-name-en"
+                    name="student_name_en"
+                    autoComplete="name"
                     required
                     dir="ltr"
                     value={form.student_name_en}
@@ -312,8 +354,11 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "تاريخ الميلاد" : "Date of Birth"}</label>
+                  <label htmlFor="apply-date-of-birth" className="block text-xs font-semibold">{isAr ? "تاريخ الميلاد" : "Date of Birth"}</label>
                   <input
+                    id="apply-date-of-birth"
+                    name="date_of_birth"
+                    autoComplete="bday"
                     required
                     type="date"
                     value={form.date_of_birth}
@@ -323,8 +368,10 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "الجنس" : "Gender"}</label>
+                  <label htmlFor="apply-gender" className="block text-xs font-semibold">{isAr ? "الجنس" : "Gender"}</label>
                   <select
+                    id="apply-gender"
+                    name="gender"
                     value={form.gender}
                     onChange={(e) => setForm({ ...form, gender: e.target.value as "MALE" | "FEMALE" })}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
@@ -335,8 +382,11 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "اسم ولي الأمر (عربي)" : "Guardian Full Name (Arabic)"}</label>
+                  <label htmlFor="apply-guardian-name-ar" className="block text-xs font-semibold">{isAr ? "اسم ولي الأمر (عربي)" : "Guardian Full Name (Arabic)"}</label>
                   <input
+                    id="apply-guardian-name-ar"
+                    name="guardian_name_ar"
+                    autoComplete="name"
                     required
                     dir="rtl"
                     value={form.guardian_name_ar}
@@ -346,8 +396,11 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "اسم ولي الأمر (إنجليزي)" : "Guardian Full Name (English)"}</label>
+                  <label htmlFor="apply-guardian-name-en" className="block text-xs font-semibold">{isAr ? "اسم ولي الأمر (إنجليزي)" : "Guardian Full Name (English)"}</label>
                   <input
+                    id="apply-guardian-name-en"
+                    name="guardian_name_en"
+                    autoComplete="name"
                     required
                     dir="ltr"
                     value={form.guardian_name_en}
@@ -357,8 +410,12 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "رقم هاتف ولي الأمر" : "Guardian Phone"}</label>
+                  <label htmlFor="apply-guardian-phone" className="block text-xs font-semibold">{isAr ? "رقم هاتف ولي الأمر" : "Guardian Phone"}</label>
                   <input
+                    id="apply-guardian-phone"
+                    name="guardian_phone"
+                    type="tel"
+                    autoComplete="tel"
                     required
                     dir="ltr"
                     value={form.guardian_phone}
@@ -369,8 +426,10 @@ export default function OnlineAdmissionForm() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">{isAr ? "صلة القرابة" : "Relationship"}</label>
+                  <label htmlFor="apply-guardian-relationship" className="block text-xs font-semibold">{isAr ? "صلة القرابة" : "Relationship"}</label>
                   <select
+                    id="apply-guardian-relationship"
+                    name="guardian_relationship"
                     value={form.guardian_relationship}
                     onChange={(e) =>
                       setForm({
@@ -390,10 +449,12 @@ export default function OnlineAdmissionForm() {
 
               {catalog?.institution_sector === "PUBLIC" && (
                 <div>
-                  <label className="block text-xs font-semibold">
+                  <label htmlFor="apply-zoning-code" className="block text-xs font-semibold">
                     {isAr ? "رمز التوزيع الجغرافي (للمدارس الحكومية)" : "Public Catchment Zoning Code"}
                   </label>
                   <input
+                    id="apply-zoning-code"
+                    name="public_zoning_code"
                     required
                     dir="ltr"
                     value={form.public_zoning_code}
@@ -426,6 +487,8 @@ export default function OnlineAdmissionForm() {
           <h2 className="text-base font-bold">{isAr ? "متابعة حالة طلب سابق" : "Track Existing Application"}</h2>
           <form onSubmit={handleTrack} className="mt-4 space-y-3 text-xs">
             <input
+              id="apply-track-ref"
+              name="application_no"
               required
               dir="ltr"
               value={trackRef}
@@ -434,6 +497,10 @@ export default function OnlineAdmissionForm() {
               className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-white/15 dark:bg-slate-950"
             />
             <input
+              id="apply-track-phone"
+              name="guardian_phone"
+              type="tel"
+              autoComplete="tel"
               required
               dir="ltr"
               value={trackPhone}

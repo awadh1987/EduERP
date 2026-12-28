@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import {
   INSTITUTION_TYPE_CATALOG,
   POLICY_LABELS,
@@ -290,15 +291,29 @@ export default function SuperAdminDashboard({
   const [userStatusFilter, setUserStatusFilter] = useState("");
   const [showUserModal, setShowUserModal] = useState(false);
   const [editingUser, setEditingUser] = useState<PlatformUserRow | null>(null);
-  const [userForm, setUserForm] = useState({
-    email: "",
-    full_name_en: "",
-    full_name_ar: "",
-    phone: "",
-    platform_role: "PLATFORM_SUPER_ADMIN",
-    password: "",
-    is_active: true,
-  });
+  const initialPlatformUserForm = useMemo(
+    () => ({
+      email: "",
+      full_name_en: "",
+      full_name_ar: "",
+      phone: "",
+      platform_role: "PLATFORM_SUPER_ADMIN",
+      password: "",
+      is_active: true,
+    }),
+    [],
+  );
+  const platformUserDraft = usePersistedFormDraft(
+    "super_admin_new_user",
+    initialPlatformUserForm,
+    {
+      excludeKeys: ["password"],
+      enabled: !editingUser,
+      tenantSlug: "platform",
+    },
+  );
+  const userForm = platformUserDraft.values;
+  const setUserForm = platformUserDraft.setValues;
   const [userBusy, setUserBusy] = useState(false);
   const [userError, setUserError] = useState<string | null>(null);
   const [showUserPassword, setShowUserPassword] = useState(false);
@@ -331,24 +346,38 @@ export default function SuperAdminDashboard({
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [loadingSubTab, setLoadingSubTab] = useState(false);
 
-  const [form, setForm] = useState({
-    slug: "",
-    custom_domain: "",
-    name_en: "",
-    name_ar: "",
-    institution_type: "K12_SCHOOL",
-    institution_sector: "PRIVATE",
-    default_locale: "ar",
-    currency_code: "USD",
-    hide_platform_branding: false,
-    storage_quota_mb: 5120,
-    ext_db_host: "",
-    ext_db_port: 5432,
-    ext_db_name: "",
-    ext_db_user: "",
-    ext_db_password: "",
-    ext_db_ssl_mode: "require",
-  });
+  const initialProvisionForm = useMemo(
+    () => ({
+      slug: "",
+      custom_domain: "",
+      name_en: "",
+      name_ar: "",
+      institution_type: "K12_SCHOOL",
+      institution_sector: "PRIVATE",
+      default_locale: "ar",
+      currency_code: "USD",
+      hide_platform_branding: false,
+      storage_quota_mb: 5120,
+      ext_db_host: "",
+      ext_db_port: 5432,
+      ext_db_name: "",
+      ext_db_user: "",
+      ext_db_password: "",
+      ext_db_ssl_mode: "require",
+    }),
+    [],
+  );
+  const provisionDraft = usePersistedFormDraft(
+    "super_admin_provision_tenant",
+    initialProvisionForm,
+    {
+      excludeKeys: ["ext_db_password"],
+      enabled: true,
+      tenantSlug: "platform",
+    },
+  );
+  const form = provisionDraft.values;
+  const setForm = provisionDraft.setValues;
 
   const refreshTenants = useCallback(async () => {
     try {
@@ -597,15 +626,7 @@ export default function SuperAdminDashboard({
     setShowUserPassword(false);
     setPasswordCopiedHint(false);
     setUserError(null);
-    setUserForm({
-      email: "",
-      full_name_en: "",
-      full_name_ar: "",
-      phone: "",
-      platform_role: "PLATFORM_SUPER_ADMIN",
-      password: "",
-      is_active: true,
-    });
+    platformUserDraft.hydrateDraft(initialPlatformUserForm);
     setShowUserModal(true);
   }
 
@@ -740,6 +761,7 @@ export default function SuperAdminDashboard({
           password: createdPassword,
           isReset: false,
         });
+        platformUserDraft.clearDraft(initialPlatformUserForm);
       }
       setShowUserModal(false);
       await loadPlatformUsers();
@@ -875,6 +897,8 @@ export default function SuperAdminDashboard({
         }),
       });
       await refreshTenants();
+      provisionDraft.clearDraft(initialProvisionForm);
+      setUseExternalDb(false);
       setShowProvisionModal(false);
       setOpsBanner(isAr ? "تم إنشاء المدرسة بنجاح." : "School tenant registered.");
     } catch (err: unknown) {
@@ -1623,9 +1647,20 @@ export default function SuperAdminDashboard({
         onSubmit={handleProvision}
         submitLabelAr="إنشاء المنشأة"
         submitLabelEn="Create Tenant"
+        hasUnsavedDraft={provisionDraft.isDirty || provisionDraft.hasRestoredDraft}
         busy={submitting}
         error={errorMsg}
       >
+        <DraftStatusBar
+          isAr={isAr}
+          hasRestoredDraft={provisionDraft.hasRestoredDraft}
+          isDirty={provisionDraft.isDirty}
+          lastSavedAt={provisionDraft.lastSavedAt}
+          onReset={() => {
+            provisionDraft.clearDraft(initialProvisionForm);
+            setUseExternalDb(false);
+          }}
+        />
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           <input id="sa-provision-slug" name="slug" required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="institution-slug" className="rounded-lg border px-3 py-2 font-mono" />
           <input id="sa-provision-custom-domain" name="custom_domain" dir="ltr" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })} placeholder="erp.institution.edu.ye (optional)" className="rounded-lg border px-3 py-2 font-mono" />
@@ -1988,9 +2023,19 @@ export default function SuperAdminDashboard({
             : "Create Admin"
         }
         submitDisabled={isUserSubmitDisabled}
+        hasUnsavedDraft={!editingUser && (platformUserDraft.isDirty || platformUserDraft.hasRestoredDraft)}
         busy={userBusy}
         error={userError}
       >
+        {!editingUser && (
+          <DraftStatusBar
+            isAr={isAr}
+            hasRestoredDraft={platformUserDraft.hasRestoredDraft}
+            isDirty={platformUserDraft.isDirty}
+            lastSavedAt={platformUserDraft.lastSavedAt}
+            onReset={() => platformUserDraft.clearDraft(initialPlatformUserForm)}
+          />
+        )}
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           <label htmlFor="sa-user-email" className="space-y-1 sm:col-span-2">
             <span className="font-semibold text-slate-600 dark:text-slate-300">

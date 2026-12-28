@@ -259,10 +259,13 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
 
           <form onSubmit={handleLogin} className="mt-5 space-y-4 text-sm">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label htmlFor="login-identifier" className="block text-xs font-semibold text-slate-700">
                 {isAr ? "البريد الإلكتروني أو الرقم الأكاديمي أو اسم المستخدم" : "Email, Academic ID, or Username"}
               </label>
               <input
+                id="login-identifier"
+                name="username"
+                autoComplete="username"
                 required
                 dir="ltr"
                 value={identifier}
@@ -273,10 +276,13 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700">
                 {isAr ? "كلمة المرور" : "Password"}
               </label>
               <input
+                id="login-password"
+                name="password"
+                autoComplete="current-password"
                 required
                 type="password"
                 value={password}
@@ -350,10 +356,13 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
             )}
             <form onSubmit={handleActivateFirstLoginPassword} className="mt-4 space-y-3 text-sm">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="login-new-password" className="block text-xs font-semibold text-slate-700">
                   {isAr ? "كلمة المرور الجديدة" : "New Password"}
                 </label>
                 <input
+                  id="login-new-password"
+                  name="new_password"
+                  autoComplete="new-password"
                   required
                   type="password"
                   minLength={8}
@@ -364,10 +373,13 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="login-confirm-password" className="block text-xs font-semibold text-slate-700">
                   {isAr ? "تأكيد كلمة المرور" : "Confirm Password"}
                 </label>
                 <input
+                  id="login-confirm-password"
+                  name="confirm_password"
+                  autoComplete="new-password"
                   required
                   type="password"
                   minLength={8}

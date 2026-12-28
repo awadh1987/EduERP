@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   ConfirmDeleteModal,
@@ -115,13 +116,22 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
   const [devices, setDevices] = useState<Array<Record<string, unknown>>>([]);
   const [punches, setPunches] = useState<Array<Record<string, unknown>>>([]);
   const [devModal, setDevModal] = useState(false);
-  const [devForm, setDevForm] = useState({
-    device_code: "",
-    device_name: "",
-    vendor_protocol: "ZKTECO_ADMS",
-    location_type: "MAIN_GATE",
-    serial_number: "",
+  const initialDevForm = useMemo(
+    () => ({
+      device_code: "",
+      device_name: "",
+      vendor_protocol: "ZKTECO_ADMS",
+      location_type: "MAIN_GATE",
+      serial_number: "",
+    }),
+    [],
+  );
+  const devDraft = usePersistedFormDraft("biometric_new_device", initialDevForm, {
+    enabled: true,
+    tenantSlug: brand.slug,
   });
+  const devForm = devDraft.values;
+  const setDevForm = devDraft.setValues;
   const [newDeviceSecret, setNewDeviceSecret] = useState<{
     device_code: string;
     api_key: string;
@@ -540,6 +550,7 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
           serial_number: devForm.serial_number.trim() || null,
         }),
       });
+      devDraft.clearDraft(initialDevForm);
       setDevModal(false);
       setNewDeviceSecret({
         device_code: String(created.device_code || ""),
@@ -1659,11 +1670,21 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
         title={isAr ? "تسجيل جهاز بصمة جديد" : "Register Biometric Terminal"}
         onClose={() => setDevModal(false)}
         onSubmit={createBiometricDevice}
+        hasUnsavedDraft={devDraft.isDirty || devDraft.hasRestoredDraft}
         busy={busy}
         error={modalErr}
       >
+        <DraftStatusBar
+          isAr={isAr}
+          hasRestoredDraft={devDraft.hasRestoredDraft}
+          isDirty={devDraft.isDirty}
+          lastSavedAt={devDraft.lastSavedAt}
+          onReset={() => devDraft.clearDraft(initialDevForm)}
+        />
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           <input
+            id="bio-device-code"
+            name="device_code"
             required
             value={devForm.device_code}
             onChange={(e) => setDevForm({ ...devForm, device_code: e.target.value.toUpperCase() })}
@@ -1671,6 +1692,8 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
             className="rounded-lg border px-3 py-2 font-mono"
           />
           <input
+            id="bio-device-name"
+            name="device_name"
             required
             value={devForm.device_name}
             onChange={(e) => setDevForm({ ...devForm, device_name: e.target.value })}
@@ -1678,6 +1701,8 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
             className="rounded-lg border px-3 py-2"
           />
           <select
+            id="bio-device-protocol"
+            name="vendor_protocol"
             value={devForm.vendor_protocol}
             onChange={(e) => setDevForm({ ...devForm, vendor_protocol: e.target.value })}
             className="rounded-lg border px-3 py-2"
@@ -1688,6 +1713,8 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
             <option value="USB_FILE_IMPORT">USB_FILE_IMPORT</option>
           </select>
           <select
+            id="bio-device-location"
+            name="location_type"
             value={devForm.location_type}
             onChange={(e) => setDevForm({ ...devForm, location_type: e.target.value })}
             className="rounded-lg border px-3 py-2"
@@ -1699,6 +1726,8 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
             <option value="DORM_GATE">DORM_GATE</option>
           </select>
           <input
+            id="bio-device-serial"
+            name="serial_number"
             value={devForm.serial_number}
             onChange={(e) => setDevForm({ ...devForm, serial_number: e.target.value.toUpperCase() })}
             placeholder={isAr ? "الرقم التسلسلي للجهاز (ZKTeco SN)" : "Hardware Serial Number (ZKTeco SN)"}

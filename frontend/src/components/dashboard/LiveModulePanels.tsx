@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
   BulkActionBar,
@@ -2096,34 +2097,44 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
     whatsapp_url: string;
     email_dispatched: boolean;
   } | null>(null);
-  const [staffForm, setStaffForm] = useState({
-    email: "",
-    full_name_en: "",
-    full_name_ar: "",
-    phone: "",
-    employee_code: "",
-    designation_en: "Teacher",
-    designation_ar: "معلم",
-    contract_type: "FULL_TIME",
-    civil_service_grade: "",
-    basic_salary: 600,
-    bank_iban: "",
-    max_weekly_periods: 24,
-    biometric_enroll_id: "",
-    rfid_card_uid: "",
-    shift_start_time: "08:00",
-    shift_end_time: "14:00",
-    grace_minutes: 15,
-    working_days_per_month: 26,
-    hourly_overtime_rate: 0,
-    credit_hour_teaching_rate: 0,
-    academic_rank: "",
-    is_active: true,
-    role_codes: ["TEACHER"] as string[],
-    credential_mode: "invite_link" as "none" | "invite_link" | "temp_password",
-    initial_password: "",
-    must_change_password: true,
+  const initialStaffForm = useMemo(
+    () => ({
+      email: "",
+      full_name_en: "",
+      full_name_ar: "",
+      phone: "",
+      employee_code: "",
+      designation_en: defaultDesigEn,
+      designation_ar: defaultDesigAr,
+      contract_type: "FULL_TIME",
+      civil_service_grade: "",
+      basic_salary: 600,
+      bank_iban: "",
+      max_weekly_periods: isUniversity ? 12 : 24,
+      biometric_enroll_id: "",
+      rfid_card_uid: "",
+      shift_start_time: "08:00",
+      shift_end_time: "14:00",
+      grace_minutes: 15,
+      working_days_per_month: 26,
+      hourly_overtime_rate: 0,
+      credit_hour_teaching_rate: 0,
+      academic_rank: isUniversity ? "ASST_PROFESSOR" : "TEACHER",
+      is_active: true,
+      role_codes: ["TEACHER"] as string[],
+      credential_mode: "invite_link" as "none" | "invite_link" | "temp_password",
+      initial_password: "",
+      must_change_password: true,
+    }),
+    [defaultDesigEn, defaultDesigAr, isUniversity],
+  );
+  const staffDraft = usePersistedFormDraft("hr_new_staff", initialStaffForm, {
+    excludeKeys: ["initial_password"],
+    enabled: !editingStaff,
+    tenantSlug: brand.slug,
   });
+  const staffForm = staffDraft.values;
+  const setStaffForm = staffDraft.setValues;
 
   // Leave Create Modal
   const [leaveModal, setLeaveModal] = useState(false);
@@ -2187,34 +2198,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
     setModalErr(null);
     setStaffAvatarFile(null);
     setStaffAvatarPreview(null);
-    setStaffForm({
-      email: "",
-      full_name_en: "",
-      full_name_ar: "",
-      phone: "",
-      employee_code: "",
-      designation_en: defaultDesigEn,
-      designation_ar: defaultDesigAr,
-      contract_type: "FULL_TIME",
-      civil_service_grade: "",
-      basic_salary: 600,
-      bank_iban: "",
-      max_weekly_periods: isUniversity ? 12 : 24,
-      biometric_enroll_id: "",
-      rfid_card_uid: "",
-      shift_start_time: "08:00",
-      shift_end_time: "14:00",
-      grace_minutes: 15,
-      working_days_per_month: 26,
-      hourly_overtime_rate: 0,
-      credit_hour_teaching_rate: 0,
-      academic_rank: isUniversity ? "ASST_PROFESSOR" : "TEACHER",
-      is_active: true,
-      role_codes: ["TEACHER"],
-      credential_mode: "invite_link",
-      initial_password: "",
-      must_change_password: true,
-    });
+    staffDraft.hydrateDraft(initialStaffForm);
     setStaffModal(true);
   }
 
@@ -2381,6 +2365,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             email_dispatched: created.invite.email_dispatched,
           });
         }
+        staffDraft.clearDraft(initialStaffForm);
         setNotice(isAr ? "تم إضافة الموظف وحفظ حسابه وصلاحياته في قاعدة البيانات." : "Employee created with user account & roles.");
       }
       setStaffModal(false);
@@ -2905,10 +2890,20 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
         onSubmit={handleSaveStaff}
         submitLabelAr={editingStaff ? "حفظ التعديلات" : "إضافة الموظف"}
         submitLabelEn={editingStaff ? "Save Amendments" : "Add Employee"}
+        hasUnsavedDraft={!editingStaff && (staffDraft.isDirty || staffDraft.hasRestoredDraft)}
         busy={busy}
         error={modalErr}
         maxWidthClass="max-w-2xl"
       >
+        {!editingStaff && (
+          <DraftStatusBar
+            isAr={isAr}
+            hasRestoredDraft={staffDraft.hasRestoredDraft}
+            isDirty={staffDraft.isDirty}
+            lastSavedAt={staffDraft.lastSavedAt}
+            onReset={() => staffDraft.clearDraft(initialStaffForm)}
+          />
+        )}
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           {/* Phase P4: Staff Avatar Upload */}
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:col-span-2 dark:border-white/10 dark:bg-slate-800/50">
@@ -2943,21 +2938,21 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             </div>
           </div>
 
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-email" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "البريد الإلكتروني" : "Email"}</span>
-            <input required type="email" dir="ltr" disabled={Boolean(editingStaff)} value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder={isUniversity ? "faculty@university.edu" : isInstitute ? "trainer@institute.edu" : "teacher@school.edu"} className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+            <input id="hr-staff-email" name="email" autoComplete="email" required type="email" dir="ltr" disabled={Boolean(editingStaff)} value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder={isUniversity ? "faculty@university.edu" : isInstitute ? "trainer@institute.edu" : "teacher@school.edu"} className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-phone" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "رقم الهاتف" : "Phone"}</span>
-            <input dir="ltr" value={staffForm.phone} onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })} placeholder="+967..." className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <input id="hr-staff-phone" name="phone" type="tel" autoComplete="tel" dir="ltr" value={staffForm.phone} onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })} placeholder="+967..." className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-full-name-en" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "الاسم بالإنجليزية" : "Full Name (EN)"}</span>
-            <input required value={staffForm.full_name_en} onChange={(e) => setStaffForm({ ...staffForm, full_name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="hr-staff-full-name-en" name="full_name_en" autoComplete="name" required value={staffForm.full_name_en} onChange={(e) => setStaffForm({ ...staffForm, full_name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-full-name-ar" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "الاسم بالعربية" : "Full Name (AR)"}</span>
-            <input required dir="rtl" value={staffForm.full_name_ar} onChange={(e) => setStaffForm({ ...staffForm, full_name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="hr-staff-full-name-ar" name="full_name_ar" autoComplete="name" required dir="rtl" value={staffForm.full_name_ar} onChange={(e) => setStaffForm({ ...staffForm, full_name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
           {isUniversity && (
             <div className="space-y-1 sm:col-span-2">
@@ -2987,36 +2982,36 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
               </div>
             </div>
           )}
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-designation-en" className="space-y-1">
             <span className="font-semibold text-slate-600">
               {isUniversity ? (isAr ? "الرتبة الأكاديمية / المسمى (EN)" : "Academic Rank / Designation (EN)") : isAr ? "المسمى الوظيفي (EN)" : "Designation (EN)"}
             </span>
-            <input required value={staffForm.designation_en} onChange={(e) => setStaffForm({ ...staffForm, designation_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="hr-staff-designation-en" name="designation_en" autoComplete="organization-title" required value={staffForm.designation_en} onChange={(e) => setStaffForm({ ...staffForm, designation_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-designation-ar" className="space-y-1">
             <span className="font-semibold text-slate-600">
               {isUniversity ? (isAr ? "الرتبة الأكاديمية / المسمى (AR)" : "Academic Rank / Designation (AR)") : isAr ? "المسمى الوظيفي (AR)" : "Designation (AR)"}
             </span>
-            <input required dir="rtl" value={staffForm.designation_ar} onChange={(e) => setStaffForm({ ...staffForm, designation_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="hr-staff-designation-ar" name="designation_ar" autoComplete="organization-title" required dir="rtl" value={staffForm.designation_ar} onChange={(e) => setStaffForm({ ...staffForm, designation_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-contract-type" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "نوع العقد" : "Contract Type"}</span>
-            <select value={staffForm.contract_type} onChange={(e) => setStaffForm({ ...staffForm, contract_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <select id="hr-staff-contract-type" name="contract_type" value={staffForm.contract_type} onChange={(e) => setStaffForm({ ...staffForm, contract_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
               <option value="FULL_TIME">FULL_TIME</option>
               <option value="PART_TIME">PART_TIME</option>
               <option value="ADJUNCT">ADJUNCT</option>
               <option value="CIVIL_SERVICE">CIVIL_SERVICE</option>
             </select>
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-civil-grade" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "الدرجة الوظيفية (للخدمة المدنية)" : "Civil Service Grade"}</span>
-            <input value={staffForm.civil_service_grade} onChange={(e) => setStaffForm({ ...staffForm, civil_service_grade: e.target.value })} placeholder="G-IV (optional)" className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <input id="hr-staff-civil-grade" name="civil_service_grade" value={staffForm.civil_service_grade} onChange={(e) => setStaffForm({ ...staffForm, civil_service_grade: e.target.value })} placeholder="G-IV (optional)" className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-basic-salary" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "الراتب الأساسي" : "Basic Salary"}</span>
-            <input required type="number" min={0} step="0.01" value={staffForm.basic_salary} onChange={(e) => setStaffForm({ ...staffForm, basic_salary: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <input id="hr-staff-basic-salary" name="basic_salary" required type="number" min={0} step="0.01" value={staffForm.basic_salary} onChange={(e) => setStaffForm({ ...staffForm, basic_salary: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="hr-staff-max-periods" className="space-y-1">
             <span className="font-semibold text-slate-600">
               {isUniversity
                 ? isAr
@@ -3026,52 +3021,52 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                   ? "النصاب الأسبوعي للحصص"
                   : "Max Weekly Periods"}
             </span>
-            <input type="number" min={1} max={60} value={staffForm.max_weekly_periods} onChange={(e) => setStaffForm({ ...staffForm, max_weekly_periods: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="hr-staff-max-periods" name="max_weekly_periods" type="number" min={1} max={60} value={staffForm.max_weekly_periods} onChange={(e) => setStaffForm({ ...staffForm, max_weekly_periods: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1 sm:col-span-2">
+          <label htmlFor="hr-staff-bank-iban" className="space-y-1 sm:col-span-2">
             <span className="font-semibold text-slate-600">{isAr ? "رقم الحساب البنكي (IBAN)" : "Bank IBAN"}</span>
-            <input dir="ltr" value={staffForm.bank_iban} onChange={(e) => setStaffForm({ ...staffForm, bank_iban: e.target.value })} placeholder="YE00..." className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <input id="hr-staff-bank-iban" name="bank_iban" dir="ltr" value={staffForm.bank_iban} onChange={(e) => setStaffForm({ ...staffForm, bank_iban: e.target.value })} placeholder="YE00..." className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
           <div className="mt-1 border-t pt-2 sm:col-span-2">
             <div className="mb-2 text-[11px] font-extrabold text-indigo-700">
               {isAr ? "🔐 إعدادات جهاز البصمة والدوام والأجور الإضافية" : "🔐 Biometric Identity, Shift Rules & Overtime Rates"}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-biometric-id" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "رقم البصمة (Biometric Enroll ID)" : "Biometric Enroll ID"}</span>
-                <input dir="ltr" value={staffForm.biometric_enroll_id} onChange={(e) => setStaffForm({ ...staffForm, biometric_enroll_id: e.target.value })} placeholder="e.g. 2001" className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-biometric-id" name="biometric_enroll_id" dir="ltr" value={staffForm.biometric_enroll_id} onChange={(e) => setStaffForm({ ...staffForm, biometric_enroll_id: e.target.value })} placeholder="e.g. 2001" className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-rfid" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "بطاقة RFID (اختياري)" : "RFID Card UID"}</span>
-                <input dir="ltr" value={staffForm.rfid_card_uid} onChange={(e) => setStaffForm({ ...staffForm, rfid_card_uid: e.target.value })} placeholder="e.g. RF-8841" className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-rfid" name="rfid_card_uid" dir="ltr" value={staffForm.rfid_card_uid} onChange={(e) => setStaffForm({ ...staffForm, rfid_card_uid: e.target.value })} placeholder="e.g. RF-8841" className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-shift-start" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "بداية الدوام" : "Shift Start"}</span>
-                <input type="time" value={staffForm.shift_start_time} onChange={(e) => setStaffForm({ ...staffForm, shift_start_time: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-shift-start" name="shift_start_time" type="time" value={staffForm.shift_start_time} onChange={(e) => setStaffForm({ ...staffForm, shift_start_time: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-shift-end" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "نهاية الدوام" : "Shift End"}</span>
-                <input type="time" value={staffForm.shift_end_time} onChange={(e) => setStaffForm({ ...staffForm, shift_end_time: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-shift-end" name="shift_end_time" type="time" value={staffForm.shift_end_time} onChange={(e) => setStaffForm({ ...staffForm, shift_end_time: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-grace-minutes" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "دقائق السماح للتأخير" : "Grace Minutes"}</span>
-                <input type="number" min={0} max={180} value={staffForm.grace_minutes} onChange={(e) => setStaffForm({ ...staffForm, grace_minutes: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-grace-minutes" name="grace_minutes" type="number" min={0} max={180} value={staffForm.grace_minutes} onChange={(e) => setStaffForm({ ...staffForm, grace_minutes: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-working-days" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "أيام العمل بالشهر" : "Working Days / Month"}</span>
-                <input type="number" min={1} max={31} value={staffForm.working_days_per_month} onChange={(e) => setStaffForm({ ...staffForm, working_days_per_month: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-working-days" name="working_days_per_month" type="number" min={1} max={31} value={staffForm.working_days_per_month} onChange={(e) => setStaffForm({ ...staffForm, working_days_per_month: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-overtime-rate" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "أجر ساعة العمل الإضافي" : "Hourly Overtime Rate"}</span>
-                <input type="number" min={0} step="0.01" value={staffForm.hourly_overtime_rate} onChange={(e) => setStaffForm({ ...staffForm, hourly_overtime_rate: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-overtime-rate" name="hourly_overtime_rate" type="number" min={0} step="0.01" value={staffForm.hourly_overtime_rate} onChange={(e) => setStaffForm({ ...staffForm, hourly_overtime_rate: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1">
+              <label htmlFor="hr-staff-credit-rate" className="space-y-1">
                 <span className="font-semibold text-slate-600">{isAr ? "أجر الساعة التدريسية المعتمدة" : "Credit-Hour Teaching Rate"}</span>
-                <input type="number" min={0} step="0.01" value={staffForm.credit_hour_teaching_rate} onChange={(e) => setStaffForm({ ...staffForm, credit_hour_teaching_rate: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+                <input id="hr-staff-credit-rate" name="credit_hour_teaching_rate" type="number" min={0} step="0.01" value={staffForm.credit_hour_teaching_rate} onChange={(e) => setStaffForm({ ...staffForm, credit_hour_teaching_rate: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2 font-mono" />
               </label>
-              <label className="space-y-1 sm:col-span-2">
+              <label htmlFor="hr-staff-academic-rank" className="space-y-1 sm:col-span-2">
                 <span className="font-semibold text-slate-600">{isAr ? "الرتبة الأكاديمية / الفئة" : "Academic Rank / Category"}</span>
-                <select value={staffForm.academic_rank} onChange={(e) => setStaffForm({ ...staffForm, academic_rank: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+                <select id="hr-staff-academic-rank" name="academic_rank" value={staffForm.academic_rank} onChange={(e) => setStaffForm({ ...staffForm, academic_rank: e.target.value })} className="w-full rounded-lg border px-3 py-2">
                   <option value="">{isAr ? "غير محدد" : "Unspecified"}</option>
                   <option value="PROFESSOR">{isAr ? "أستاذ (PROFESSOR)" : "PROFESSOR"}</option>
                   <option value="ASSOC_PROFESSOR">{isAr ? "أستاذ مشارك (ASSOC_PROFESSOR)" : "ASSOC_PROFESSOR"}</option>
@@ -3157,6 +3152,9 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
               {staffForm.credential_mode === "temp_password" && (
                 <div className="space-y-1.5">
                   <input
+                    id="hr-staff-initial-password"
+                    name="initial_password"
+                    autoComplete="new-password"
                     type="text"
                     dir="ltr"
                     value={staffForm.initial_password}
@@ -3164,8 +3162,10 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                     placeholder="Faculty#2026!"
                     className="w-full rounded-lg border bg-white px-3 py-2 font-mono"
                   />
-                  <label className="flex items-center gap-2 text-[11px]">
+                  <label htmlFor="hr-staff-must-change-pwd" className="flex items-center gap-2 text-[11px]">
                     <input
+                      id="hr-staff-must-change-pwd"
+                      name="must_change_password"
                       type="checkbox"
                       checked={staffForm.must_change_password}
                       onChange={(e) => setStaffForm({ ...staffForm, must_change_password: e.target.checked })}

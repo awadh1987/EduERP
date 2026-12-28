@@ -1,4 +1,5 @@
 import type { SchoolBranding } from "./i18n";
+import { clearAllFormDrafts } from "./useFormDraft";
 
 export interface LandingSection {
   type: "PROGRAMS" | "GALLERY" | "NEWS" | "STATS";
@@ -185,6 +186,10 @@ export async function clientApiFetch<T>(
     mergedHeaders.set("Content-Type", "application/json");
   }
 
+  const isLogoutCall = path.includes("/auth/logout");
+  if (isLogoutCall) {
+    clearAllFormDrafts();
+  }
   const res = await fetch(path, {
     credentials: rest.credentials ?? "include",
     ...rest,

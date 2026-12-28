@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { setDraftSessionUserId, setDraftTenantSlug } from "@/lib/useFormDraft";
 import { NextAICopilotDrawer } from "@/components/shared/NextAICopilotDrawer";
 import { BulkImportExportWizard } from "@/components/shared/BulkImportExportWizard";
 import {
@@ -78,7 +79,7 @@ export function NextPersistentTopbar({
   onYearChange,
   onToggleMobileMenu,
 }: NextPersistentTopbarProps) {
-  const { isAr, dir, locale, toggleLocale } = useLocale();
+  const { isAr, dir, locale, brand, toggleLocale } = useLocale();
   const [campuses, setCampuses] = useState<CampusOption[]>([]);
   const [years, setYears] = useState<AcademicYearOption[]>([]);
   const [selectedCampus, setSelectedCampus] = useState(activeCampusId || "");
@@ -101,20 +102,28 @@ export function NextPersistentTopbar({
   const [forcePwdBusy, setForcePwdBusy] = useState(false);
 
   const refreshMeHeader = useCallback(() => {
+    if (brand?.slug) {
+      setDraftTenantSlug(brand.slug);
+    }
     const endpoint = hideTenantSelectors ? "/api/v1/auth/me/profile" : "/api/v1/users/me/profile";
     clientApiFetch<{
+      id?: string;
+      email?: string;
       avatar_url?: string | null;
       full_name_ar?: string;
       full_name_en?: string;
       must_change_password?: boolean;
     }>(endpoint, { locale })
       .then((me) => {
+        if (me.id || me.email) {
+          setDraftSessionUserId(me.id || me.email);
+        }
         setMeAvatarUrl(me.avatar_url || null);
         setMeDisplayName((isAr ? me.full_name_ar || me.full_name_en : me.full_name_en || me.full_name_ar) || "");
         setMustChangePassword(Boolean(me.must_change_password));
       })
       .catch(() => {});
-  }, [hideTenantSelectors, locale, isAr]);
+  }, [hideTenantSelectors, locale, isAr, brand?.slug]);
 
   useEffect(() => {
     refreshMeHeader();

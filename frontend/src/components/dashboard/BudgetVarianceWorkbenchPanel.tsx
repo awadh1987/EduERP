@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import {
   getInstitutionTerms,
   type CanonicalSectorType,
@@ -278,31 +279,28 @@ export default function BudgetVarianceWorkbenchPanel({
   const [lineModalOpen, setLineModalOpen] = useState(false);
   const [editingLine, setEditingLine] = useState<BudgetLineItem | null>(null);
   const [modalErr, setModalErr] = useState<string | null>(null);
-  const [lineForm, setLineForm] = useState<{
-    budget_category: BudgetCategory;
-    gl_code: string;
-    line_name_ar: string;
-    line_name_en: string;
-    program_grade_id: string;
-    gender_segment: "ALL" | "MALE" | "FEMALE";
-    planned_headcount: string;
-    rate_mode: "DIRECT_AMOUNT" | "PER_STUDENT_MONTHLY";
-    monthly: Record<string, number>;
-    currency_code: string;
-    notes: string;
-  }>({
-    budget_category: "OPERATING_EXPENSES",
-    gl_code: "5300",
-    line_name_ar: "",
-    line_name_en: "",
-    program_grade_id: "",
-    gender_segment: "ALL",
-    planned_headcount: "",
-    rate_mode: "DIRECT_AMOUNT",
-    monthly: { ...EMPTY_MONTHS },
-    currency_code: currencyCode || "YER",
-    notes: "",
+  const initialBudgetLineForm = useMemo(
+    () => ({
+      budget_category: "OPERATING_EXPENSES" as BudgetCategory,
+      gl_code: "5300",
+      line_name_ar: "",
+      line_name_en: "",
+      program_grade_id: "",
+      gender_segment: "ALL" as "ALL" | "MALE" | "FEMALE",
+      planned_headcount: "",
+      rate_mode: "DIRECT_AMOUNT" as "DIRECT_AMOUNT" | "PER_STUDENT_MONTHLY",
+      monthly: { ...EMPTY_MONTHS } as Record<string, number>,
+      currency_code: currencyCode || "YER",
+      notes: "",
+    }),
+    [currencyCode],
+  );
+  const lineDraft = usePersistedFormDraft("budget_new_line", initialBudgetLineForm, {
+    enabled: !editingLine,
+    tenantSlug: brand.slug,
   });
+  const lineForm = lineDraft.values;
+  const setLineForm = lineDraft.setValues;
 
   // CapEx Recovery Create / Edit Modal
   const [capexModalOpen, setCapexModalOpen] = useState(false);
@@ -523,7 +521,7 @@ export default function BudgetVarianceWorkbenchPanel({
             : "5300";
     setEditingLine(null);
     setModalErr(null);
-    setLineForm({
+    lineDraft.hydrateDraft({
       budget_category: cat,
       gl_code: defaultGl,
       line_name_ar: "",
@@ -598,6 +596,7 @@ export default function BudgetVarianceWorkbenchPanel({
           locale,
           body: JSON.stringify(payload),
         });
+        lineDraft.clearDraft(initialBudgetLineForm);
         setNotice(isAr ? "تم إضافة بند الموازنة بنجاح." : "Budget line created.");
       }
       setLineModalOpen(false);
@@ -1632,14 +1631,26 @@ export default function BudgetVarianceWorkbenchPanel({
               : "Add 12-Month Budget Line"
         }
         maxWidthClass="max-w-2xl"
+        hasUnsavedDraft={!editingLine && (lineDraft.isDirty || lineDraft.hasRestoredDraft)}
         error={modalErr}
         busy={busy}
         onSubmit={handleSaveLine}
       >
+        {!editingLine && (
+          <DraftStatusBar
+            isAr={isAr}
+            hasRestoredDraft={lineDraft.hasRestoredDraft}
+            isDirty={lineDraft.isDirty}
+            lastSavedAt={lineDraft.lastSavedAt}
+            onReset={() => lineDraft.clearDraft(initialBudgetLineForm)}
+          />
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block">
+          <label htmlFor="budget-line-category" className="block">
             <span className="mb-1 block font-bold">{isAr ? "فئة الموازنة" : "Budget Category"}</span>
             <select
+              id="budget-line-category"
+              name="budget_category"
               value={lineForm.budget_category}
               onChange={(e) => {
                 const c = e.target.value as BudgetCategory;
@@ -1658,10 +1669,12 @@ export default function BudgetVarianceWorkbenchPanel({
             </select>
           </label>
 
-          <label className="block">
+          <label htmlFor="budget-line-gl-code" className="block">
             <span className="mb-1 block font-bold">{isAr ? "رقم الحساب المحاسبي (GL)" : "GL Account"}</span>
             {glAccounts.length > 0 ? (
               <select
+                id="budget-line-gl-code"
+                name="gl_code"
                 value={lineForm.gl_code}
                 onChange={(e) => setLineForm((f) => ({ ...f, gl_code: e.target.value }))}
                 className="w-full rounded-lg border px-2.5 py-2 font-mono dark:border-white/10 dark:bg-slate-800"
@@ -1674,6 +1687,8 @@ export default function BudgetVarianceWorkbenchPanel({
               </select>
             ) : (
               <input
+                id="budget-line-gl-code"
+                name="gl_code"
                 type="text"
                 required
                 value={lineForm.gl_code}
@@ -1683,9 +1698,11 @@ export default function BudgetVarianceWorkbenchPanel({
             )}
           </label>
 
-          <label className="block">
+          <label htmlFor="budget-line-name-ar" className="block">
             <span className="mb-1 block font-bold">{isAr ? "اسم البند (عربي) *" : "Line Name (AR) *"}</span>
             <input
+              id="budget-line-name-ar"
+              name="line_name_ar"
               type="text"
               required
               value={lineForm.line_name_ar}
@@ -1694,9 +1711,11 @@ export default function BudgetVarianceWorkbenchPanel({
             />
           </label>
 
-          <label className="block">
+          <label htmlFor="budget-line-name-en" className="block">
             <span className="mb-1 block font-bold">{isAr ? "اسم البند (إنجليزي)" : "Line Name (EN)"}</span>
             <input
+              id="budget-line-name-en"
+              name="line_name_en"
               type="text"
               value={lineForm.line_name_en}
               onChange={(e) => setLineForm((f) => ({ ...f, line_name_en: e.target.value }))}
@@ -1706,9 +1725,11 @@ export default function BudgetVarianceWorkbenchPanel({
 
           {lineForm.budget_category === "REVENUE_TUITION" && (
             <>
-              <label className="block">
+              <label htmlFor="budget-line-program" className="block">
                 <span className="mb-1 block font-bold">{terms.programSingular}</span>
                 <select
+                  id="budget-line-program"
+                  name="program_grade_id"
                   value={lineForm.program_grade_id}
                   onChange={(e) => setLineForm((f) => ({ ...f, program_grade_id: e.target.value }))}
                   className="w-full rounded-lg border px-2.5 py-2 dark:border-white/10 dark:bg-slate-800"
@@ -1723,9 +1744,11 @@ export default function BudgetVarianceWorkbenchPanel({
               </label>
 
               <div className="grid grid-cols-2 gap-2">
-                <label className="block">
+                <label htmlFor="budget-line-headcount" className="block">
                   <span className="mb-1 block font-bold">{isAr ? "العدد المخطط" : "Headcount"}</span>
                   <input
+                    id="budget-line-headcount"
+                    name="planned_headcount"
                     type="number"
                     min="0"
                     value={lineForm.planned_headcount}
@@ -1733,9 +1756,11 @@ export default function BudgetVarianceWorkbenchPanel({
                     className="w-full rounded-lg border px-2.5 py-2 font-mono dark:border-white/10 dark:bg-slate-800"
                   />
                 </label>
-                <label className="block">
+                <label htmlFor="budget-line-rate-mode" className="block">
                   <span className="mb-1 block font-bold">{isAr ? "نمط الاحتساب" : "Rate Mode"}</span>
                   <select
+                    id="budget-line-rate-mode"
+                    name="rate_mode"
                     value={lineForm.rate_mode}
                     onChange={(e) =>
                       setLineForm((f) => ({
@@ -1783,9 +1808,11 @@ export default function BudgetVarianceWorkbenchPanel({
             {monthLabels.map((ml, idx) => {
               const mk = String(idx + 1);
               return (
-                <label key={mk} className="block">
+                <label key={mk} htmlFor={`budget-line-month-${mk}`} className="block">
                   <span className="text-[10px] font-semibold text-slate-500">{ml}</span>
                   <input
+                    id={`budget-line-month-${mk}`}
+                    name={`budget_month_${mk}`}
                     type="number"
                     min="0"
                     step="0.01"

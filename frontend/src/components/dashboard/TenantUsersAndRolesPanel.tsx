@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import { CrudModal } from "@/components/shared/CrudPrimitives";
 
 interface RoleCatalogItem {
@@ -87,7 +88,7 @@ function getInitials(nameAr?: string | null, nameEn?: string | null, isAr?: bool
 }
 
 export default function TenantUsersAndRolesPanel() {
-  const { isAr, dir, locale } = useLocale();
+  const { isAr, dir, locale, brand } = useLocale();
   const [subTab, setSubTab] = useState<"directory" | "smtp">("directory");
   const [loading, setLoading] = useState(true);
   const [users, setUsers] = useState<TenantUserItem[]>([]);
@@ -118,40 +119,71 @@ export default function TenantUsersAndRolesPanel() {
   const [modalErr, setModalErr] = useState<string | null>(null);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
-  const [userForm, setUserForm] = useState({
-    full_name_ar: "",
-    full_name_en: "",
-    email: "",
-    phone: "",
-    job_title_ar: "",
-    job_title_en: "",
-    preferred_locale: "ar" as "ar" | "en",
-    is_active: true,
-    role_codes: ["TEACHER"] as string[],
-    credential_mode: "invite_link" as "invite_link" | "temp_password",
-    initial_password: "",
-    must_change_password: true,
+  const initialUserForm = useMemo(
+    () => ({
+      full_name_ar: "",
+      full_name_en: "",
+      email: "",
+      phone: "",
+      job_title_ar: "",
+      job_title_en: "",
+      preferred_locale: "ar" as "ar" | "en",
+      is_active: true,
+      role_codes: ["TEACHER"] as string[],
+      credential_mode: "invite_link" as "invite_link" | "temp_password",
+      initial_password: "",
+      must_change_password: true,
+    }),
+    [],
+  );
+  const userDraft = usePersistedFormDraft("tenant_new_user", initialUserForm, {
+    excludeKeys: ["initial_password"],
+    enabled: !editingUser,
+    tenantSlug: brand.slug,
   });
+  const userForm = userDraft.values;
+  const setUserForm = userDraft.setValues;
 
   // 1-Click Share Reset / Invite Link Modal
   const [shareModal, setShareModal] = useState<ResetSharePayload | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // SMTP Settings Tab
-  const [smtpForm, setSmtpForm] = useState<SmtpSettingsState>({
-    host: "",
-    port: 587,
-    username: "",
-    password: "",
-    has_password: false,
-    from_email: "",
-    from_name: "",
-    use_tls: true,
-    use_ssl: false,
-    is_enabled: false,
-    last_tested_at: null,
-    last_test_status: null,
-  });
+  // SMTP Settings Tab (draft persists host/port/username/from fields, NEVER password)
+  const initialSmtpForm = useMemo(
+    () => ({
+      host: "",
+      port: 587,
+      username: "",
+      password: "",
+      has_password: false,
+      from_email: "",
+      from_name: "",
+      use_tls: true,
+      use_ssl: false,
+      is_enabled: false,
+      last_tested_at: null as string | null,
+      last_test_status: null as string | null,
+    }),
+    [],
+  );
+  const smtpDraft = usePersistedFormDraft<SmtpSettingsState & Record<string, unknown>>(
+    "tenant_smtp_settings",
+    initialSmtpForm,
+    {
+      excludeKeys: [
+        "password",
+        "has_password",
+        "last_tested_at",
+        "last_test_status",
+        "effective_source",
+        "smtp_configured",
+      ],
+      enabled: true,
+      tenantSlug: brand.slug,
+    },
+  );
+  const smtpForm = smtpDraft.values;
+  const setSmtpForm = smtpDraft.setValues;
   const [smtpTestRecipient, setSmtpTestRecipient] = useState("");
   const [smtpBusy, setSmtpBusy] = useState(false);
 
@@ -194,26 +226,38 @@ export default function TenantUsersAndRolesPanel() {
   const loadSmtp = useCallback(async () => {
     try {
       const res = await clientApiFetch<SmtpSettingsState>("/api/v1/users/smtp-settings", { locale });
-      setSmtpForm({
-        host: res.host || "",
-        port: res.port || 587,
-        username: res.username || "",
-        password: "",
-        has_password: Boolean(res.has_password),
-        from_email: res.from_email || "",
-        from_name: res.from_name || "",
-        use_tls: res.use_tls !== false,
-        use_ssl: Boolean(res.use_ssl),
-        is_enabled: Boolean(res.is_enabled),
-        last_tested_at: res.last_tested_at || null,
-        last_test_status: res.last_test_status || null,
-        effective_source: res.effective_source,
-        smtp_configured: res.smtp_configured,
+      setSmtpForm((prev) => {
+        if (smtpDraft.hasRestoredDraft || smtpDraft.isDirty) {
+          return {
+            ...prev,
+            has_password: Boolean(res.has_password),
+            last_tested_at: res.last_tested_at || null,
+            last_test_status: res.last_test_status || null,
+            effective_source: res.effective_source,
+            smtp_configured: res.smtp_configured,
+          };
+        }
+        return {
+          host: res.host || "",
+          port: res.port || 587,
+          username: res.username || "",
+          password: "",
+          has_password: Boolean(res.has_password),
+          from_email: res.from_email || "",
+          from_name: res.from_name || "",
+          use_tls: res.use_tls !== false,
+          use_ssl: Boolean(res.use_ssl),
+          is_enabled: Boolean(res.is_enabled),
+          last_tested_at: res.last_tested_at || null,
+          last_test_status: res.last_test_status || null,
+          effective_source: res.effective_source,
+          smtp_configured: res.smtp_configured,
+        };
       });
     } catch {
       // ignore if user lacks smtp read
     }
-  }, [locale]);
+  }, [locale, setSmtpForm, smtpDraft.hasRestoredDraft, smtpDraft.isDirty]);
 
   useEffect(() => {
     void loadData();
@@ -228,20 +272,7 @@ export default function TenantUsersAndRolesPanel() {
     setModalErr(null);
     setAvatarFile(null);
     setAvatarPreview(null);
-    setUserForm({
-      full_name_ar: "",
-      full_name_en: "",
-      email: "",
-      phone: "",
-      job_title_ar: "",
-      job_title_en: "",
-      preferred_locale: "ar",
-      is_active: true,
-      role_codes: ["TEACHER"],
-      credential_mode: "invite_link",
-      initial_password: "",
-      must_change_password: true,
-    });
+    userDraft.hydrateDraft(initialUserForm);
     setUserModalOpen(true);
   }
 
@@ -380,6 +411,7 @@ export default function TenantUsersAndRolesPanel() {
             body: fd,
           }).catch(() => {});
         }
+        userDraft.clearDraft(initialUserForm);
         setUserModalOpen(false);
         setNotice(
           isAr
@@ -509,14 +541,15 @@ export default function TenantUsersAndRolesPanel() {
           is_enabled: smtpForm.is_enabled,
         }),
       });
-      setSmtpForm((prev) => ({
-        ...prev,
+      const savedSmtpState: SmtpSettingsState & Record<string, unknown> = {
+        ...smtpForm,
         password: "",
         has_password: Boolean(saved.has_password),
         is_enabled: Boolean(saved.is_enabled),
         effective_source: saved.effective_source,
         smtp_configured: saved.smtp_configured,
-      }));
+      };
+      smtpDraft.clearDraft(savedSmtpState);
       setSmtpConfigured(Boolean(saved.smtp_configured));
       setNotice(isAr ? "تم حفظ إعدادات خادم البريد SMTP للمنشأة بنجاح." : "Tenant SMTP settings saved.");
     } catch (err: unknown) {
@@ -893,6 +926,15 @@ export default function TenantUsersAndRolesPanel() {
           </div>
 
           <form onSubmit={handleSaveSmtp} className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <DraftStatusBar
+                isAr={isAr}
+                hasRestoredDraft={smtpDraft.hasRestoredDraft}
+                isDirty={smtpDraft.isDirty}
+                lastSavedAt={smtpDraft.lastSavedAt}
+                onReset={() => smtpDraft.clearDraft(initialSmtpForm)}
+              />
+            </div>
             <label className="space-y-1">
               <span className="font-semibold">{isAr ? "خادم SMTP (Host)" : "SMTP Host"}</span>
               <input
@@ -922,6 +964,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="tenant-smtp-username"
                 name="smtp_username"
+                autoComplete="username"
                 dir="ltr"
                 value={smtpForm.username}
                 onChange={(e) => setSmtpForm({ ...smtpForm, username: e.target.value })}
@@ -941,6 +984,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="tenant-smtp-password"
                 name="smtp_password"
+                autoComplete="new-password"
                 type="password"
                 dir="ltr"
                 value={smtpForm.password}
@@ -954,6 +998,8 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="tenant-smtp-from-email"
                 name="smtp_from_email"
+                type="email"
+                autoComplete="email"
                 dir="ltr"
                 value={smtpForm.from_email}
                 onChange={(e) => setSmtpForm({ ...smtpForm, from_email: e.target.value })}
@@ -1057,11 +1103,21 @@ export default function TenantUsersAndRolesPanel() {
         onSubmit={handleSaveUser}
         submitLabelAr={editingUser ? "حفظ التغييرات" : "إنشاء الحساب"}
         submitLabelEn={editingUser ? "Save Changes" : "Create User"}
+        hasUnsavedDraft={!editingUser && (userDraft.isDirty || userDraft.hasRestoredDraft)}
         busy={modalBusy}
         error={modalErr}
         maxWidthClass="max-w-2xl"
       >
         <div className="space-y-4 text-xs">
+          {!editingUser && (
+            <DraftStatusBar
+              isAr={isAr}
+              hasRestoredDraft={userDraft.hasRestoredDraft}
+              isDirty={userDraft.isDirty}
+              lastSavedAt={userDraft.lastSavedAt}
+              onReset={() => userDraft.clearDraft(initialUserForm)}
+            />
+          )}
           {/* Avatar Upload Preview */}
           <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-slate-800/50">
             {avatarPreview ? (
@@ -1097,6 +1153,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="user-modal-full-name-ar"
                 name="full_name_ar"
+                autoComplete="name"
                 required
                 dir="rtl"
                 value={userForm.full_name_ar}
@@ -1109,6 +1166,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="user-modal-full-name-en"
                 name="full_name_en"
+                autoComplete="name"
                 required
                 dir="ltr"
                 value={userForm.full_name_en}
@@ -1121,6 +1179,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="user-modal-email"
                 name="email"
+                autoComplete="email"
                 type="email"
                 dir="ltr"
                 value={userForm.email}
@@ -1134,6 +1193,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="user-modal-phone"
                 name="phone"
+                autoComplete="tel"
                 type="tel"
                 dir="ltr"
                 value={userForm.phone}
@@ -1147,6 +1207,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="user-modal-job-title-ar"
                 name="job_title_ar"
+                autoComplete="organization-title"
                 dir="rtl"
                 value={userForm.job_title_ar}
                 onChange={(e) => setUserForm({ ...userForm, job_title_ar: e.target.value })}
@@ -1158,6 +1219,7 @@ export default function TenantUsersAndRolesPanel() {
               <input
                 id="user-modal-job-title-en"
                 name="job_title_en"
+                autoComplete="organization-title"
                 dir="ltr"
                 value={userForm.job_title_en}
                 onChange={(e) => setUserForm({ ...userForm, job_title_en: e.target.value })}
@@ -1243,6 +1305,7 @@ export default function TenantUsersAndRolesPanel() {
                   <input
                     id="user-modal-initial-password"
                     name="initial_password"
+                    autoComplete="new-password"
                     aria-label={isAr ? "كلمة المرور المؤقتة" : "Temporary Password"}
                     type="text"
                     dir="ltr"

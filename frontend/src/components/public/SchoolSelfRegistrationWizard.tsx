@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import {
   INSTITUTION_TYPE_CATALOG,
   POLICY_LABELS,
@@ -103,7 +104,85 @@ function InstitutionIcon({ kind, active }: { kind: InstitutionTypeCatalogItem["i
 export default function SchoolSelfRegistrationWizard() {
   const { locale, dir, isAr, toggleLocale } = useLocale();
   const { runWithOverlay } = useNextThemeEngine();
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  // Persisted draft across steps 1–4 (strictly excludes passwords & OTP secrets)
+  const initialRegDraft = useMemo(
+    () => ({
+      step: 1 as 1 | 2 | 3 | 4,
+      schoolNameEn: "",
+      schoolNameAr: "",
+      slug: "",
+      institutionType: "K12_SCHOOL" as CanonicalInstitutionType,
+      sector: "PRIVATE" as CanonicalSectorType,
+      planCode: "GROWTH",
+      couponCode: "",
+      dbHostingMode: "MANAGED_CLUSTER" as NextDbHostingMode,
+      extHost: "",
+      extPort: 5432,
+      extDbName: "",
+      extUser: "",
+      extSslMode: "require" as "require" | "verify-full",
+      customDomain: "",
+      adminNameEn: "",
+      adminNameAr: "",
+      adminEmail: "",
+      adminPhone: "",
+    }),
+    [],
+  );
+  const regDraft = usePersistedFormDraft(
+    "public_school_registration",
+    initialRegDraft,
+    {
+      tenantSlug: "platform",
+      userId: "public",
+      enabled: true,
+    },
+  );
+  const {
+    step,
+    schoolNameEn,
+    schoolNameAr,
+    slug,
+    institutionType,
+    sector,
+    planCode,
+    couponCode,
+    dbHostingMode,
+    extHost,
+    extPort,
+    extDbName,
+    extUser,
+    extSslMode,
+    customDomain,
+    adminNameEn,
+    adminNameAr,
+    adminEmail,
+    adminPhone,
+  } = regDraft.values;
+
+  const setStep = (v: 1 | 2 | 3 | 4) => regDraft.patchValues({ step: v });
+  const setSchoolNameEn = (v: string) => regDraft.patchValues({ schoolNameEn: v });
+  const setSchoolNameAr = (v: string) => regDraft.patchValues({ schoolNameAr: v });
+  const setSlug = (v: string) => regDraft.patchValues({ slug: v });
+  const setInstitutionType = (v: CanonicalInstitutionType) => regDraft.patchValues({ institutionType: v });
+  const setSector = (v: CanonicalSectorType) => regDraft.patchValues({ sector: v });
+  const setPlanCode = (v: string) => regDraft.patchValues({ planCode: v });
+  const setCouponCode = (v: string) => regDraft.patchValues({ couponCode: v });
+  const setDbHostingMode = (v: NextDbHostingMode) => regDraft.patchValues({ dbHostingMode: v });
+  const setExtHost = (v: string) => regDraft.patchValues({ extHost: v });
+  const setExtPort = (v: number) => regDraft.patchValues({ extPort: v });
+  const setExtDbName = (v: string) => regDraft.patchValues({ extDbName: v });
+  const setExtUser = (v: string) => regDraft.patchValues({ extUser: v });
+  const setExtSslMode = (v: "require" | "verify-full") => regDraft.patchValues({ extSslMode: v });
+  const setCustomDomain = (v: string) => regDraft.patchValues({ customDomain: v });
+  const setAdminNameEn = (v: string) => regDraft.patchValues({ adminNameEn: v });
+  const setAdminNameAr = (v: string) => regDraft.patchValues({ adminNameAr: v });
+  const setAdminEmail = (v: string) => regDraft.patchValues({ adminEmail: v });
+  const setAdminPhone = (v: string) => regDraft.patchValues({ adminPhone: v });
+
+  // Ephemeral secrets — NEVER stored in Web Storage
+  const [extPassword, setExtPassword] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
   const [plans, setPlans] = useState<NextSaasPlan[]>([]);
   const [plansLoading, setPlansLoading] = useState(true);
   const [requireOtp, setRequireOtp] = useState<boolean>(false);
@@ -117,12 +196,6 @@ export default function SchoolSelfRegistrationWizard() {
   const [pollTick, setPollTick] = useState(0);
   const [serverDnsInstructions, setServerDnsInstructions] = useState<Record<string, unknown> | null>(null);
   const [probeErr, setProbeErr] = useState<string | null>(null);
-
-  // Step 1
-  const [schoolNameEn, setSchoolNameEn] = useState("");
-  const [schoolNameAr, setSchoolNameAr] = useState("");
-  const [slug, setSlug] = useState("");
-  const [institutionType, setInstitutionType] = useState<CanonicalInstitutionType>("K12_SCHOOL");
   const [slugStatus, setSlugStatus] = useState<{
     available: boolean;
     reason?: string;
@@ -133,29 +206,7 @@ export default function SchoolSelfRegistrationWizard() {
     available: false,
     checking: false,
   });
-
-  // Step 2
-  const [sector, setSector] = useState<CanonicalSectorType>("PRIVATE");
-  const [planCode, setPlanCode] = useState("GROWTH");
-  const [couponCode, setCouponCode] = useState("");
-
-  // Step 3
-  const [dbHostingMode, setDbHostingMode] = useState<NextDbHostingMode>("MANAGED_CLUSTER");
-  const [extHost, setExtHost] = useState("");
-  const [extPort, setExtPort] = useState(5432);
-  const [extDbName, setExtDbName] = useState("");
-  const [extUser, setExtUser] = useState("");
-  const [extPassword, setExtPassword] = useState("");
-  const [extSslMode, setExtSslMode] = useState<"require" | "verify-full">("require");
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
-  const [customDomain, setCustomDomain] = useState("");
-
-  // Step 4
-  const [adminNameEn, setAdminNameEn] = useState("");
-  const [adminNameAr, setAdminNameAr] = useState("");
-  const [adminEmail, setAdminEmail] = useState("");
-  const [adminPhone, setAdminPhone] = useState("");
-  const [adminPassword, setAdminPassword] = useState("");
   const [regToken, setRegToken] = useState<string | null>(null);
   const [devOtp, setDevOtp] = useState<string | null>(null);
   const [otpInput, setOtpInput] = useState("");
@@ -455,6 +506,7 @@ export default function SchoolSelfRegistrationWizard() {
             locale,
           );
           setRegToken(res.registration_token);
+          regDraft.clearDraft({ ...regDraft.values, step: 4 });
           if (res.dev_otp_code) setDevOtp(res.dev_otp_code);
           if (res.dns_instructions) setServerDnsInstructions(res.dns_instructions);
 
@@ -713,14 +765,28 @@ export default function SchoolSelfRegistrationWizard() {
               </div>
 
               {/* Dynamic Name Inputs */}
+              <DraftStatusBar
+                isAr={isAr}
+                hasRestoredDraft={regDraft.hasRestoredDraft}
+                isDirty={regDraft.isDirty}
+                lastSavedAt={regDraft.lastSavedAt}
+                onReset={() => {
+                  regDraft.clearDraft(initialRegDraft);
+                  setExtPassword("");
+                  setAdminPassword("");
+                }}
+              />
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-1.5">
+                <label htmlFor="reg-school-name-ar" className="space-y-1.5">
                   <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
                     {isAr
                       ? `اسم ${selectedTerms.entityDefiniteAr} بالعربية`
                       : `${selectedTerms.entityName} Name (Arabic)`}
                   </span>
                   <input
+                    id="reg-school-name-ar"
+                    name="school_name_ar"
+                    autoComplete="organization"
                     type="text"
                     dir="rtl"
                     value={schoolNameAr}
@@ -734,13 +800,16 @@ export default function SchoolSelfRegistrationWizard() {
                   />
                 </label>
 
-                <label className="space-y-1.5">
+                <label htmlFor="reg-school-name-en" className="space-y-1.5">
                   <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
                     {isAr
                       ? `اسم ${selectedTerms.entityDefiniteAr} بالإنجليزية`
                       : `${selectedTerms.entityName} Name (English)`}
                   </span>
                   <input
+                    id="reg-school-name-en"
+                    name="school_name_en"
+                    autoComplete="organization"
                     type="text"
                     dir="ltr"
                     value={schoolNameEn}
@@ -757,7 +826,7 @@ export default function SchoolSelfRegistrationWizard() {
 
               {/* Subdomain Input Group (strict LTR, non-wrapping suffix) & Live Availability Pill */}
               <div className="space-y-2.5">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <label htmlFor="reg-school-slug" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
                   {isAr ? "النطاق الفرعي المعزول (Subdomain)" : "Isolated Subdomain Address"}
                 </label>
                 <div
@@ -768,6 +837,8 @@ export default function SchoolSelfRegistrationWizard() {
                     https://
                   </span>
                   <input
+                    id="reg-school-slug"
+                    name="slug"
                     type="text"
                     dir="ltr"
                     value={slug}
@@ -1046,6 +1117,8 @@ export default function SchoolSelfRegistrationWizard() {
               )}
 
               <input
+                id="reg-coupon-code"
+                name="coupon_code"
                 type="text"
                 value={couponCode}
                 onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
@@ -1098,6 +1171,8 @@ export default function SchoolSelfRegistrationWizard() {
                 <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-white/10">
                   <div className="grid gap-3 sm:grid-cols-3">
                     <input
+                      id="reg-ext-host"
+                      name="ext_db_host"
                       dir="ltr"
                       value={extHost}
                       onChange={(e) => setExtHost(e.target.value)}
@@ -1105,12 +1180,16 @@ export default function SchoolSelfRegistrationWizard() {
                       className="rounded-lg border px-3 py-2 text-xs sm:col-span-2 dark:bg-slate-950"
                     />
                     <input
+                      id="reg-ext-port"
+                      name="ext_db_port"
                       type="number"
                       value={extPort}
                       onChange={(e) => setExtPort(Number(e.target.value) || 5432)}
                       className="rounded-lg border px-3 py-2 text-xs dark:bg-slate-950"
                     />
                     <input
+                      id="reg-ext-db-name"
+                      name="ext_db_name"
                       dir="ltr"
                       value={extDbName}
                       onChange={(e) => setExtDbName(e.target.value)}
@@ -1118,6 +1197,8 @@ export default function SchoolSelfRegistrationWizard() {
                       className="rounded-lg border px-3 py-2 text-xs dark:bg-slate-950"
                     />
                     <input
+                      id="reg-ext-db-user"
+                      name="ext_db_user"
                       dir="ltr"
                       value={extUser}
                       onChange={(e) => setExtUser(e.target.value)}
@@ -1125,6 +1206,9 @@ export default function SchoolSelfRegistrationWizard() {
                       className="rounded-lg border px-3 py-2 text-xs dark:bg-slate-950"
                     />
                     <input
+                      id="reg-ext-db-password"
+                      name="ext_db_password"
+                      autoComplete="new-password"
                       type="password"
                       value={extPassword}
                       onChange={(e) => setExtPassword(e.target.value)}
@@ -1134,6 +1218,8 @@ export default function SchoolSelfRegistrationWizard() {
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <select
+                      id="reg-ext-ssl-mode"
+                      name="ext_db_ssl_mode"
                       value={extSslMode}
                       onChange={(e) => setExtSslMode(e.target.value as "require" | "verify-full")}
                       className="rounded-lg border px-3 py-1.5 text-xs dark:bg-slate-950"
@@ -1183,8 +1269,10 @@ export default function SchoolSelfRegistrationWizard() {
 
               {selectedPlan?.allow_custom_domain && (
                 <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-white/10">
-                  <div className="text-xs font-bold">{isAr ? "النطاق المخصص (اختياري)" : "Optional Custom Domain"}</div>
+                  <label htmlFor="reg-custom-domain" className="block text-xs font-bold">{isAr ? "النطاق المخصص (اختياري)" : "Optional Custom Domain"}</label>
                   <input
+                    id="reg-custom-domain"
+                    name="custom_domain"
                     type="text"
                     dir="ltr"
                     value={customDomain}
@@ -1226,9 +1314,33 @@ export default function SchoolSelfRegistrationWizard() {
               </div>
 
               {!regToken ? (
-                <div className="space-y-3">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSubmitRegistration(
+                      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                        ? crypto.randomUUID()
+                        : `${Date.now()}`,
+                    );
+                  }}
+                  className="space-y-3"
+                >
+                  <DraftStatusBar
+                    isAr={isAr}
+                    hasRestoredDraft={regDraft.hasRestoredDraft}
+                    isDirty={regDraft.isDirty}
+                    lastSavedAt={regDraft.lastSavedAt}
+                    onReset={() => {
+                      regDraft.clearDraft(initialRegDraft);
+                      setExtPassword("");
+                      setAdminPassword("");
+                    }}
+                  />
                   <div className="grid gap-3 sm:grid-cols-2">
                     <input
+                      id="reg-admin-name-ar"
+                      name="admin_name_ar"
+                      autoComplete="name"
                       dir="rtl"
                       value={adminNameAr}
                       onChange={(e) => setAdminNameAr(e.target.value)}
@@ -1236,6 +1348,9 @@ export default function SchoolSelfRegistrationWizard() {
                       className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm dark:border-white/15 dark:bg-slate-950"
                     />
                     <input
+                      id="reg-admin-name-en"
+                      name="admin_name_en"
+                      autoComplete="name"
                       dir="ltr"
                       value={adminNameEn}
                       onChange={(e) => setAdminNameEn(e.target.value)}
@@ -1243,6 +1358,9 @@ export default function SchoolSelfRegistrationWizard() {
                       className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm dark:border-white/15 dark:bg-slate-950"
                     />
                     <input
+                      id="reg-admin-email"
+                      name="admin_email"
+                      autoComplete="email"
                       type="email"
                       dir="ltr"
                       value={adminEmail}
@@ -1251,6 +1369,9 @@ export default function SchoolSelfRegistrationWizard() {
                       className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm dark:border-white/15 dark:bg-slate-950"
                     />
                     <input
+                      id="reg-admin-phone"
+                      name="admin_phone"
+                      autoComplete="tel"
                       type="tel"
                       dir="ltr"
                       value={adminPhone}
@@ -1260,6 +1381,9 @@ export default function SchoolSelfRegistrationWizard() {
                     />
                   </div>
                   <input
+                    id="reg-admin-password"
+                    name="admin_password"
+                    autoComplete="new-password"
                     type="password"
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
@@ -1270,7 +1394,7 @@ export default function SchoolSelfRegistrationWizard() {
                     }
                     className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
-                  <NextActionButton pill onAction={handleSubmitRegistration}>
+                  <NextActionButton type="submit" pill>
                     {requireOtp
                       ? isAr
                         ? "إرسال رمز التحقق OTP"
@@ -1279,7 +1403,7 @@ export default function SchoolSelfRegistrationWizard() {
                         ? "إنشاء وتشغيل النظام التعليمي"
                         : "Create & Launch Workspace"}
                   </NextActionButton>
-                </div>
+                </form>
               ) : provIdx < 0 && requireOtp ? (
                 <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 dark:border-indigo-500/30 dark:bg-indigo-500/10">
                   <div className="text-xs font-semibold">
@@ -1293,6 +1417,9 @@ export default function SchoolSelfRegistrationWizard() {
                   </div>
                   <div className="flex gap-3">
                     <input
+                      id="reg-otp-code"
+                      name="otp_code"
+                      autoComplete="one-time-code"
                       dir="ltr"
                       value={otpInput}
                       onChange={(e) => setOtpInput(e.target.value)}

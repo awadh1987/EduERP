@@ -16,6 +16,7 @@ import React, {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { clientApiFetch } from "@/lib/api";
+import { clearAllFormDrafts } from "@/lib/useFormDraft";
 import { useLocale } from "@/lib/i18n";
 import { getInstitutionTerms } from "@/lib/institutionTerms";
 
@@ -784,6 +785,7 @@ export function NextMyProfileDrawer({
   }
 
   async function handleLogout() {
+    clearAllFormDrafts();
     try {
       await clientApiFetch("/api/v1/auth/logout", { method: "POST", locale });
     } catch {
