@@ -35,6 +35,7 @@ import PhaseE91LandingMotionStudio from "@/components/shared/PhaseE91LandingMoti
 import TenantBillingInfraHub, {
   NextTenantBillingStatusBanner,
 } from "@/components/dashboard/TenantBillingInfraHub";
+import CommsWebhooksPanel from "@/components/dashboard/CommsWebhooksPanel";
 import InstitutionPolicySettingsPanel from "@/components/dashboard/InstitutionPolicySettingsPanel";
 import TenantUsersAndRolesPanel from "@/components/dashboard/TenantUsersAndRolesPanel";
 import InstitutionSetupGuideBanner from "@/components/dashboard/InstitutionSetupGuideBanner";
@@ -2323,6 +2324,7 @@ export default function SchoolAdminDashboard({
                   )}
                 </div>
               </div>
+              <CommsWebhooksPanel />
             </div>
           )}
 

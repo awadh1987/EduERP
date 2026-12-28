@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -488,6 +488,7 @@ async def public_upload_admission_document(
 @higher_ed_router.post("/public/admissions/apply", status_code=status.HTTP_201_CREATED)
 async def public_submit_university_admission(
     request: Request,
+    background_tasks: BackgroundTasks,
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
@@ -645,9 +646,41 @@ async def public_submit_university_admission(
         )
     ).mappings().first()
 
+    from app.modules.communications.notification_engine import enqueue_domain_event_notifications
+    from app.modules.sis.router import build_application_status_token
+    from app.modules.users.service import tenant_public_base_url
+
+    tracking_token = build_application_status_token(tenant.slug, inserted["application_no"])
+    base_url = tenant_public_base_url(tenant.slug, tenant.custom_domain)
+    tracking_url = f"{base_url}/apply/status/{tracking_token}"
+    applicant_name = f"{payload.first_name_ar.strip()} {payload.last_name_ar.strip()}".strip()
+
+    await enqueue_domain_event_notifications(
+        db,
+        tenant,
+        event_code="ADMISSION_SUBMITTED",
+        email=payload.email.strip().lower() if payload.email else None,
+        phone=payload.phone_whatsapp.strip(),
+        locale=tenant.default_locale or "ar",
+        variables={
+            "student_name": applicant_name,
+            "application_no": inserted["application_no"],
+            "tracking_url": tracking_url,
+            "course_name": spec_dict["name_ar"],
+        },
+        metadata={
+            "application_id": inserted["id"],
+            "application_no": inserted["application_no"],
+            "status_tracking_token": tracking_token,
+        },
+        background_tasks=background_tasks,
+    )
+
     return {
         "id": inserted["id"],
         "application_no": inserted["application_no"],
+        "status_tracking_token": tracking_token,
+        "tracking_url": tracking_url,
         "status": inserted["status"],
         "eligibility_passed": bool(inserted["eligibility_passed"]),
         "specialization": spec_dict,
@@ -1237,6 +1270,7 @@ async def review_university_admission_application(
 @higher_ed_router.post("/admissions/applications/{application_id}/accept-and-provision")
 async def accept_and_provision_university_student(
     application_id: str,
+    background_tasks: BackgroundTasks,
     payload: AdmissionProvisionIn | None = None,
     current_user: AuthenticatedUser = Depends(require_permission("higher_ed.admissions.provision")),
     tenant: TenantContext = Depends(resolve_tenant),
@@ -1524,23 +1558,33 @@ async def accept_and_provision_university_student(
         },
     )
 
-    # 7. Queue bilingual welcome dispatch to notification_outbox
-    if app_row["phone_whatsapp"]:
-        await db.execute(
-            text(
-                """
-                INSERT INTO notification_outbox (channel, recipient, subject, body, status)
-                VALUES ('WHATSAPP', :recipient, NULL, :body, 'QUEUED')
-                """
-            ),
-            {
-                "recipient": app_row["phone_whatsapp"],
-                "body": (
-                    f"تهانينا {full_name_ar}! تم قبولك رسمياً في تخصص ({app_row['spec_name_ar']}). "
-                    f"رقمك الأكاديمي: {academic_no} — يمكنك الدخول إلى بوابة الطالب الإلكترونية الآن وتفعيل كلمة المرور الخاصة بك."
-                ),
-            },
-        )
+    # 7. Queue bilingual welcome dispatch (Email + WhatsApp) to notification_outbox + background dispatch
+    from app.modules.communications.notification_engine import enqueue_domain_event_notifications
+    from app.modules.users.service import tenant_public_base_url
+
+    portal_login_url = f"{tenant_public_base_url(tenant.slug, tenant.custom_domain)}/login"
+    await enqueue_domain_event_notifications(
+        db,
+        tenant,
+        event_code="ADMISSION_PROVISIONED",
+        email=app_row["email"] or candidate_email,
+        phone=app_row["phone_whatsapp"],
+        locale=tenant.default_locale or "ar",
+        variables={
+            "student_name": full_name_ar,
+            "application_no": app_row["application_no"],
+            "academic_no": academic_no,
+            "tracking_url": portal_login_url,
+            "course_name": app_row["spec_name_ar"],
+        },
+        metadata={
+            "application_id": application_id,
+            "application_no": app_row["application_no"],
+            "academic_no": academic_no,
+            "student_id": student_id,
+        },
+        background_tasks=background_tasks,
+    )
 
     return {
         "status": "PROVISIONED_STUDENT",

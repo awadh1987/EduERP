@@ -2,21 +2,16 @@
 """
 Off-Site Object Storage Mirror (AWS S3 / Cloudflare R2 / MinIO) for Encrypted Backups.
 
+- Reads encrypted off-site S3/R2 configuration from `erp_control_plane.platform_backup_settings`
+  when enabled, falling back cleanly to `.env` (`OFFSITE_S3_*`).
 - Mirrors `daily/`, `weekly/`, `monthly/`, and `per_school/` encrypted archives from
-  BACKUP_ROOT to an S3-compatible bucket with optional AES256 server-side encryption.
-- Prunes remote off-site objects that no longer exist locally (after GFS weekly cleanup)
-  so both VPS disk and cloud bucket storage stay lean and cost-effective.
-
-Required env vars in backend/.env:
-  OFFSITE_S3_ENABLED=true
-  OFFSITE_S3_ENDPOINT_URL=https://<account_id>.r2.cloudflarestorage.com   # Blank for AWS S3
-  OFFSITE_S3_BUCKET=school-erp-backups
-  OFFSITE_S3_ACCESS_KEY_ID=...
-  OFFSITE_S3_SECRET_ACCESS_KEY=...
-  OFFSITE_S3_REGION=auto
+  BACKUP_ROOT to an S3-compatible bucket with optional prefix and AES256 server-side encryption.
+- Provides `test_s3_r2_connection()` for live Super-Admin credential verification.
+- Prunes remote off-site objects that no longer exist locally (after GFS retention cleanup).
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import logging
@@ -35,19 +30,19 @@ except ImportError:  # pragma: no cover - allows pure validation helpers to run 
 
 logger = logging.getLogger(__name__)
 
-BACKUP_ROOT = Path(os.getenv("BACKUP_ROOT", "/var/backups/school-erp"))
+BACKUP_ROOT = Path(os.getenv("BACKUP_ROOT", "/opt/school-erp/backups"))
 OFFSITE_ENABLED = os.getenv("OFFSITE_S3_ENABLED", "false").lower() == "true"
 S3_ENDPOINT = os.getenv("OFFSITE_S3_ENDPOINT_URL") or None
 S3_BUCKET = os.getenv("OFFSITE_S3_BUCKET", "school-erp-backups")
 S3_ACCESS_KEY = os.getenv("OFFSITE_S3_ACCESS_KEY_ID", "")
 S3_SECRET_KEY = os.getenv("OFFSITE_S3_SECRET_ACCESS_KEY", "")
 S3_REGION = os.getenv("OFFSITE_S3_REGION", "auto")
+S3_PREFIX = os.getenv("OFFSITE_S3_PREFIX", "").strip("/")
 S3_SSE_ALGO = os.getenv("OFFSITE_S3_SSE", "AES256").strip()
 ALLOW_PRIVATE_S3_ENDPOINT = (
     os.getenv("OFFSITE_S3_ALLOW_PRIVATE_ENDPOINT", "false").lower() == "true"
 )
 
-# Only mirror known backup archive/checksum extensions (never stray temp files)
 ALLOWED_BACKUP_SUFFIXES = (".enc", ".sha256", ".json", ".manifest", ".gz", ".dump")
 _S3_BUCKET_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{1,61})[a-z0-9]$")
 _SHA256_HEX_RE = re.compile(r"^[a-fA-F0-9]{64}$")
@@ -137,7 +132,6 @@ def verify_encrypted_backup_bundles(backup_root: Path) -> dict[str, Any]:
         bundles_checked += 1
         rel_key = resolved.relative_to(root).as_posix()
 
-        # Accept either `<file>.dump.enc.sha256` or `<file>.sha256`
         sidecar_candidates = [
             resolved.with_name(f"{resolved.name}.sha256"),
             resolved.with_suffix(".sha256"),
@@ -172,7 +166,65 @@ def verify_encrypted_backup_bundles(backup_root: Path) -> dict[str, Any]:
     }
 
 
-def _load_runtime_config() -> dict[str, Any]:
+async def load_control_plane_s3_config() -> dict[str, Any] | None:
+    """Loads encrypted S3/R2 config from Control Plane `platform_backup_settings` if configured."""
+    try:
+        from sqlalchemy import text
+        from app.core.tenancy import ControlSessionLocal, decrypt_secret
+
+        async with ControlSessionLocal() as ctrl_db:
+            row = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT s3_enabled, endpoint_url, bucket, region, prefix,
+                               access_key_id, secret_access_key_encrypted, sse_algorithm,
+                               retention_days
+                        FROM platform_backup_settings
+                        WHERE singleton_key = 'default'
+                        LIMIT 1
+                        """
+                    )
+                )
+            ).mappings().first()
+            if not row:
+                return None
+            if not row["s3_enabled"] or not (row["bucket"] or "").strip():
+                return None
+            secret = ""
+            if row["secret_access_key_encrypted"]:
+                secret = decrypt_secret(row["secret_access_key_encrypted"])
+            return {
+                "source": "control_plane_db",
+                "backup_root": Path(os.getenv("BACKUP_ROOT", str(BACKUP_ROOT))).resolve(),
+                "enabled": True,
+                "endpoint": (row["endpoint_url"] or "").strip() or None,
+                "bucket": str(row["bucket"]).strip(),
+                "access_key": str(row["access_key_id"] or "").strip(),
+                "secret_key": secret,
+                "region": str(row["region"] or "auto").strip(),
+                "prefix": str(row["prefix"] or "").strip().strip("/"),
+                "sse": str(row["sse_algorithm"] or "AES256").strip(),
+                "retention_days": int(row["retention_days"] or 30),
+            }
+    except Exception as exc:
+        logger.debug("Control-plane S3 settings fallback to .env: %s", exc)
+        return None
+
+
+def _load_runtime_config(override: dict[str, Any] | None = None) -> dict[str, Any]:
+    if override:
+        return {
+            "backup_root": Path(override.get("backup_root") or os.getenv("BACKUP_ROOT", str(BACKUP_ROOT))).resolve(),
+            "enabled": bool(override.get("enabled", True)),
+            "endpoint": (override.get("endpoint") or override.get("endpoint_url") or None),
+            "bucket": str(override.get("bucket") or S3_BUCKET),
+            "access_key": str(override.get("access_key") or override.get("access_key_id") or ""),
+            "secret_key": str(override.get("secret_key") or override.get("secret_access_key") or ""),
+            "region": str(override.get("region") or S3_REGION),
+            "prefix": str(override.get("prefix") or "").strip().strip("/"),
+            "sse": str(override.get("sse") or override.get("sse_algorithm") or S3_SSE_ALGO).strip(),
+        }
     return {
         "backup_root": Path(os.getenv("BACKUP_ROOT", str(BACKUP_ROOT))).resolve(),
         "enabled": os.getenv("OFFSITE_S3_ENABLED", "false").lower() == "true",
@@ -181,6 +233,7 @@ def _load_runtime_config() -> dict[str, Any]:
         "access_key": os.getenv("OFFSITE_S3_ACCESS_KEY_ID", S3_ACCESS_KEY),
         "secret_key": os.getenv("OFFSITE_S3_SECRET_ACCESS_KEY", S3_SECRET_KEY),
         "region": os.getenv("OFFSITE_S3_REGION", S3_REGION),
+        "prefix": os.getenv("OFFSITE_S3_PREFIX", S3_PREFIX).strip().strip("/"),
         "sse": os.getenv("OFFSITE_S3_SSE", S3_SSE_ALGO).strip(),
     }
 
@@ -206,17 +259,51 @@ def get_s3_client(config_dict: dict[str, Any] | None = None):
     )
 
 
+def test_s3_r2_connection(config_override: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Tests S3 / Cloudflare R2 connectivity & bucket access (non-destructive)."""
+    cfg = _load_runtime_config(config_override)
+    bucket = validate_s3_bucket_name(cfg["bucket"])
+    endpoint = validate_s3_endpoint_url(cfg.get("endpoint"))
+    if not cfg.get("access_key") or not cfg.get("secret_key"):
+        raise ValueError("S3/R2 access_key_id and secret_access_key are required.")
+    s3 = get_s3_client(cfg)
+    try:
+        s3.head_bucket(Bucket=bucket)
+    except Exception:
+        # Some R2/S3 IAM policies permit ListBucket without HeadBucket
+        s3.list_objects_v2(Bucket=bucket, MaxKeys=1)
+    return {
+        "ok": True,
+        "bucket": bucket,
+        "endpoint_url": endpoint or "https://s3.amazonaws.com",
+        "region": cfg["region"],
+        "prefix": cfg.get("prefix") or "",
+    }
+
+
 def sync_backups_to_offsite(
     prune_remote: bool = True,
     *,
     dry_run: bool = False,
     require_checksum_pairs: bool = True,
+    config_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Mirrors local encrypted backup bundles to S3/R2 and prunes stale remote keys."""
-    cfg = _load_runtime_config()
+    cfg = _load_runtime_config(config_override)
+    if config_override is None and not cfg["enabled"]:
+        # Try Control Plane DB settings when env flag is off
+        try:
+            loop = asyncio.get_running_loop()
+            db_cfg = None  # Don't nest event loops; callers in async contexts pass config_override
+        except RuntimeError:
+            db_cfg = asyncio.run(load_control_plane_s3_config())
+        if db_cfg:
+            cfg = _load_runtime_config(db_cfg)
+
     backup_root: Path = cfg["backup_root"]
     bucket: str = validate_s3_bucket_name(cfg["bucket"])
     validate_s3_endpoint_url(cfg["endpoint"])
+    prefix: str = str(cfg.get("prefix") or "").strip().strip("/")
 
     if not cfg["enabled"]:
         logger.info("[OFFSITE] Skipping S3/R2 sync (OFFSITE_S3_ENABLED is false).")
@@ -262,16 +349,17 @@ def sync_backups_to_offsite(
 
     s3 = get_s3_client(cfg)
 
-    # 1. Fetch existing remote object keys
     remote_keys: set[str] = set()
     paginator = s3.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=bucket):
+    paginate_kwargs: dict[str, Any] = {"Bucket": bucket}
+    if prefix:
+        paginate_kwargs["Prefix"] = f"{prefix}/"
+    for page in paginator.paginate(**paginate_kwargs):
         for obj in page.get("Contents", []):
             key = obj.get("Key")
             if key:
                 remote_keys.add(key)
 
-    # 2. Walk local encrypted archives safely confined within BACKUP_ROOT
     local_keys: set[str] = set()
     uploaded = 0
     skipped_existing = 0
@@ -286,7 +374,8 @@ def sync_backups_to_offsite(
         if not resolved.name.endswith(ALLOWED_BACKUP_SUFFIXES):
             continue
 
-        rel_key = resolved.relative_to(backup_root).as_posix()
+        rel_part = resolved.relative_to(backup_root).as_posix()
+        rel_key = f"{prefix}/{rel_part}" if prefix else rel_part
         local_keys.add(rel_key)
 
         if rel_key in remote_keys:
@@ -300,7 +389,6 @@ def sync_backups_to_offsite(
 
         extra_args: dict[str, Any] = {}
         if cfg["sse"] and not cfg["endpoint"]:
-            # Standard AWS S3 server-side encryption (R2 encrypts at rest natively)
             extra_args["ServerSideEncryption"] = cfg["sse"]
 
         logger.info("[OFFSITE UPLOAD] %s -> s3://%s/%s", rel_key, bucket, rel_key)
@@ -319,7 +407,6 @@ def sync_backups_to_offsite(
             )
         uploaded += 1
 
-    # 3. Prune expired remote backups that were locally cleaned up by GFS retention
     deleted_remote = 0
     if prune_remote:
         stale_keys = sorted(remote_keys - local_keys)
@@ -350,6 +437,7 @@ def sync_backups_to_offsite(
     return {
         "enabled": True,
         "bucket": bucket,
+        "prefix": prefix,
         "uploaded": uploaded,
         "skipped_existing": skipped_existing,
         "deleted_remote": deleted_remote,

@@ -50,7 +50,11 @@ from app.modules.biometrics.router import biometrics_router
 from app.modules.branding.branding_router import branding_router, platform_branding_router
 from app.modules.campus_life.router import campus_life_router
 from app.modules.cefr.router import cefr_router
-from app.modules.communications.communications_service import comms_router
+from app.modules.communications.communications_service import (
+    comms_router,
+    super_admin_notifications_router,
+    super_admin_notifications_v1_router,
+)
 from app.modules.credentials.router import credentials_router, public_credentials_router
 from app.modules.curricula.router import curricula_router
 from app.modules.documents.batch_router import batch_documents_router
@@ -251,6 +255,8 @@ app.add_api_route(
 app.include_router(platform_branding_router)
 app.include_router(branding_router)
 app.include_router(comms_router)
+app.include_router(super_admin_notifications_router)
+app.include_router(super_admin_notifications_v1_router)
 app.include_router(super_admin_router)
 app.include_router(super_admin_ops_router)
 app.include_router(super_admin_billing_router)

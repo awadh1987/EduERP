@@ -40,6 +40,10 @@ import {
 import SuperAdminCommercialConsole from "./SuperAdminCommercialConsole";
 import SuperAdminTemplatePacksPanel from "./SuperAdminTemplatePacksPanel";
 import {
+  SuperAdminBackupHealthPanel,
+  SuperAdminNotificationProvidersPanel,
+} from "./SuperAdminCommsAndBackupConsole";
+import {
   rollbackManagedDbApi,
   runRemoteMigrationsApi,
   verifyTenantDomainApi,
@@ -264,7 +268,7 @@ export default function SuperAdminDashboard({
   const [opsBanner, setOpsBanner] = useState<string | null>(null);
   const [opsError, setOpsError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<
-    "fleet" | "platform_users" | "billing_plans" | "branding_cms" | "template_packs" | "health_backups" | "audit_logs"
+    "fleet" | "platform_users" | "billing_plans" | "branding_cms" | "template_packs" | "notifications" | "health_backups" | "audit_logs"
   >("fleet");
 
   // Edit / Archive Tenant Modals
@@ -1013,6 +1017,7 @@ export default function SuperAdminDashboard({
               ["billing_plans", "Billing, Plans & Gateways", "الفوترة والباقات وبوابات الدفع"],
               ["branding_cms", "Platform Branding & CMS", "هوية المنصة والموقع"],
               ["template_packs", "Global Template Packs", "مكتبة القوالب العالمية"],
+              ["notifications", "SMTP, WhatsApp & Webhooks", "البريد والواتساب والويب هوك"],
               ["health_backups", "System Health & Backups", "صحة النظام والنسخ الاحتياطي"],
               ["audit_logs", "Audit Logs", "سجل التدقيق"],
             ] as const
@@ -1166,6 +1171,8 @@ export default function SuperAdminDashboard({
           </div>
         )}
 
+        {activeSection === "notifications" && <SuperAdminNotificationProvidersPanel />}
+
         {activeSection === "health_backups" && (
           <div className="space-y-6">
             {loadingSubTab ? (
@@ -1203,60 +1210,7 @@ export default function SuperAdminDashboard({
                   </div>
                 )}
 
-                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h2 className="text-sm font-bold">{isAr ? "النسخ الاحتياطي الشامل للمنصة (GFS)" : "Platform GFS System Backups"}</h2>
-                    <div className="flex gap-2">
-                      <NextActionButton
-                        onAction={async () => {
-                          setOpsBanner(null);
-                          setOpsError(null);
-                          try {
-                            await clientApiFetch("/api/v1/super-admin/backups/trigger-system", { method: "POST", locale });
-                            setOpsBanner(isAr ? "تم جدولة نسخة احتياطية شاملة للنظام." : "Full system backup scheduled.");
-                          } catch (err: unknown) {
-                            setOpsError(err instanceof Error ? err.message : "Failed to trigger backup.");
-                          }
-                        }}
-                      >
-                        {isAr ? "تشغيل نسخة احتياطية الآن" : "Trigger System Backup"}
-                      </NextActionButton>
-                      <NextActionButton
-                        variant="secondary"
-                        onAction={async () => {
-                          setOpsBanner(null);
-                          setOpsError(null);
-                          try {
-                            await clientApiFetch("/api/v1/super-admin/backups/cleanup-now", { method: "POST", locale });
-                            setOpsBanner(isAr ? "تم تنظيف النسخ المنتهية بنجاح." : "GFS retention cleanup completed.");
-                          } catch (err: unknown) {
-                            setOpsError(err instanceof Error ? err.message : "Cleanup failed.");
-                          }
-                        }}
-                      >
-                        {isAr ? "تنظيف GFS" : "Run Retention Cleanup"}
-                      </NextActionButton>
-                    </div>
-                  </div>
-                  <div className="mt-4 grid gap-4 md:grid-cols-3">
-                    {(["daily", "weekly", "monthly"] as const).map((tier) => (
-                      <div key={tier} className="rounded-lg border p-3 dark:border-white/10">
-                        <div className="text-xs font-bold uppercase text-slate-500">{tier}</div>
-                        {!backups?.[tier]?.length ? (
-                          <div className="mt-2 text-xs text-slate-400">{isAr ? "لا توجد نسخ" : "No bundles"}</div>
-                        ) : (
-                          <ul className="mt-2 space-y-1 text-xs font-mono">
-                            {backups[tier].map((b) => (
-                              <li key={b.bundle_name}>
-                                {b.bundle_name} ({b.size_mb} MB)
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <SuperAdminBackupHealthPanel />
               </>
             )}
           </div>

@@ -526,6 +526,12 @@ export default function YemeniUniversityPublicPortal({
               </button>
               <NextThemeSwitcher compact />
               <Link
+                href="/apply"
+                className="hidden rounded-full border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 sm:inline-flex"
+              >
+                {isAr ? "التقديم الإلكتروني (/apply)" : "Apply Online"}
+              </Link>
+              <Link
                 href="/login"
                 style={{ backgroundColor: "var(--brand-primary)" }}
                 className="rounded-full px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-90"
@@ -558,10 +564,22 @@ export default function YemeniUniversityPublicPortal({
               );
             })}
             <Link
+              href="/apply"
+              className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-extrabold text-sky-800 transition hover:bg-sky-100 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300"
+            >
+              🎓 {isAr ? "استمارة القبول المباشر" : "Direct Application"}
+            </Link>
+            <Link
               href="/verify"
               className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
             >
               ✓ {isAr ? "التحقق من الشهادات" : "Verify Certificate"}
+            </Link>
+            <Link
+              href="/portal"
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {isAr ? "بوابة الطالب" : "Student Portal"}
             </Link>
             <Link
               href="/for-teams"
@@ -1220,8 +1238,10 @@ export default function YemeniUniversityPublicPortal({
 
               <form onSubmit={handleTrackLookup} className="mt-5 grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-bold mb-1">{isAr ? "رقم الاستمارة *" : "Application No. *"}</label>
+                  <label htmlFor="uni-portal-track-app-no" className="block text-xs font-bold mb-1">{isAr ? "رقم الاستمارة *" : "Application No. *"}</label>
                   <input
+                    id="uni-portal-track-app-no"
+                    name="track_application_no"
                     required
                     dir="ltr"
                     value={trackAppNo}
@@ -1231,8 +1251,10 @@ export default function YemeniUniversityPublicPortal({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">{isAr ? "رقم الهاتف المسجل *" : "Registered Phone *"}</label>
+                  <label htmlFor="uni-portal-track-phone" className="block text-xs font-bold mb-1">{isAr ? "رقم الهاتف المسجل *" : "Registered Phone *"}</label>
                   <input
+                    id="uni-portal-track-phone"
+                    name="track_phone"
                     required
                     dir="ltr"
                     value={trackPhone}
@@ -1358,10 +1380,13 @@ export default function YemeniUniversityPublicPortal({
 
               <form onSubmit={handlePortalLogin} className="mt-5 space-y-4 text-sm">
                 <div>
-                  <label className="block text-xs font-bold mb-1">
+                  <label htmlFor="uni-portal-academic-id" className="block text-xs font-bold mb-1">
                     {isAr ? "الرقم الأكاديمي / اسم المستخدم" : "University Academic ID / Username"}
                   </label>
                   <input
+                    id="uni-portal-academic-id"
+                    name="academic_id"
+                    autoComplete="username"
                     required
                     dir="ltr"
                     value={academicId}
@@ -1371,8 +1396,11 @@ export default function YemeniUniversityPublicPortal({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">{isAr ? "كلمة المرور" : "Password"}</label>
+                  <label htmlFor="uni-portal-password" className="block text-xs font-bold mb-1">{isAr ? "كلمة المرور" : "Password"}</label>
                   <input
+                    id="uni-portal-password"
+                    name="password"
+                    autoComplete="current-password"
                     required
                     type="password"
                     dir="ltr"
@@ -1383,8 +1411,10 @@ export default function YemeniUniversityPublicPortal({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">{isAr ? "نوع الحساب" : "Account Role"}</label>
+                  <label htmlFor="uni-portal-role" className="block text-xs font-bold mb-1">{isAr ? "نوع الحساب" : "Account Role"}</label>
                   <select
+                    id="uni-portal-role"
+                    name="role"
                     value={portalRole}
                     onChange={(e) => setPortalRole(e.target.value as "STUDENT" | "TEACHER" | "ADMIN")}
                     className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
@@ -1427,10 +1457,13 @@ export default function YemeniUniversityPublicPortal({
             )}
             <form onSubmit={handleCompleteFirstLoginPassword} className="mt-4 space-y-3 text-sm">
               <div>
-                <label className="block text-xs font-bold mb-1">
+                <label htmlFor="uni-first-new-pwd" className="block text-xs font-bold mb-1">
                   {isAr ? "كلمة المرور الشخصية الجديدة *" : "New Personal Password *"}
                 </label>
                 <input
+                  id="uni-first-new-pwd"
+                  name="new_personal_password"
+                  autoComplete="new-password"
                   required
                   type="password"
                   minLength={8}
@@ -1442,10 +1475,13 @@ export default function YemeniUniversityPublicPortal({
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">
+                <label htmlFor="uni-first-confirm-pwd" className="block text-xs font-bold mb-1">
                   {isAr ? "تأكيد كلمة المرور *" : "Confirm Password *"}
                 </label>
                 <input
+                  id="uni-first-confirm-pwd"
+                  name="confirm_personal_password"
+                  autoComplete="new-password"
                   required
                   type="password"
                   minLength={8}

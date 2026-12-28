@@ -1266,6 +1266,52 @@ async def verify_saas_bank_transfer_slip(
         payment_id=payment_id,
         audit_action="SAAS_BANK_SLIP_VERIFIED",
     )
+
+    # Enqueue SaaS subscription payment approval notification to control-plane notification_outbox
+    try:
+        from app.modules.communications.notification_engine import (
+            OMNICHANNEL_DEFAULT_TEMPLATES,
+            render_notification_template,
+        )
+
+        contact_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT t.name_ar, t.name_en,
+                           (SELECT tr.admin_email FROM tenant_registrations tr WHERE tr.slug = t.slug ORDER BY tr.created_at DESC LIMIT 1) AS admin_email
+                    FROM tenants t
+                    WHERE t.id = CAST(:tid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"tid": pay["tenant_id"]},
+            )
+        ).mappings().first()
+        recipient_email = (contact_row["admin_email"] if contact_row else None) or f"admin@{pay['tenant_slug']}.edu-ye.online"
+        tpl = OMNICHANNEL_DEFAULT_TEMPLATES["SAAS_SUBSCRIPTION_APPROVED"]
+        vars_map = {
+            "institution_name": (contact_row["name_ar"] if contact_row else pay["tenant_slug"]),
+            "receipt_no": pay["invoice_number"],
+            "amount": f"{quantize_saas_money(pay['amount'])} {pay['currency_code']}",
+        }
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO notification_outbox (channel, recipient, subject, body, status)
+                VALUES ('EMAIL', :rcpt, :sub, :body, 'QUEUED')
+                """
+            ),
+            {
+                "rcpt": recipient_email,
+                "sub": render_notification_template(tpl["subject_ar"], vars_map),
+                "body": render_notification_template(tpl["body_ar"], vars_map),
+            },
+        )
+        await ctrl_db.commit()
+    except Exception:
+        pass
+
     return {
         "payment_id": payment_id,
         "verification_status": "VERIFIED",

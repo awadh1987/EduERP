@@ -239,7 +239,9 @@ def classify_outbox_failure(
 # ------------------------------------------------------------------
 async def _load_active_tenants(slug_filter: str | None = None) -> list[TenantContext]:
     """Fetches active tenant contexts directly from erp_control_plane."""
-    async with ControlSessionLocal() as session:
+    import app.core.tenancy as _tenancy_mod
+
+    async with _tenancy_mod.ControlSessionLocal() as session:
         if slug_filter:
             rows = (
                 await session.execute(
@@ -534,16 +536,51 @@ async def _dispatch_single_notification(
     channel_cfg: dict[str, Any],
     row: dict[str, Any],
 ) -> str:
+    from app.modules.communications.notification_engine import (
+        send_smtp_message_sync,
+        send_whatsapp_or_webhook_message,
+    )
+
     encrypted = channel_cfg.get("api_key_encrypted") or ""
-    api_key = decrypt_secret(encrypted) if encrypted else ""
+    api_key = decrypt_secret(encrypted) if encrypted else str(channel_cfg.get("api_token") or channel_cfg.get("password") or "")
     channel_type = str(row["channel"]).upper()
     attachments = _parse_attachments_list(row.get("attachments_json"))
+    meta = _parse_extra_config(row.get("metadata_json"))
 
     if channel_type == "WHATSAPP":
+        prov_raw = str(channel_cfg.get("provider") or channel_cfg.get("provider_name") or "META_CLOUD").strip().upper()
+        if prov_raw == "META_WHATSAPP":
+            prov_raw = "META_CLOUD"
+        if prov_raw in {"EVOLUTION_API", "META_CLOUD", "ULTRAMSG", "TWILIO", "WEBHOOK_HMAC"}:
+            return await send_whatsapp_or_webhook_message(
+                client,
+                {
+                    "provider": prov_raw,
+                    "endpoint_url": channel_cfg.get("endpoint_url") or "",
+                    "sender_id": channel_cfg.get("sender_id") or "",
+                    "api_token": api_key,
+                    "webhook_secret": channel_cfg.get("webhook_secret") or api_key,
+                    "extra_config": _parse_extra_config(channel_cfg.get("extra_config")),
+                },
+                recipient=row["recipient"],
+                body=row["body"],
+                subject=row.get("subject"),
+                event_code=str(meta.get("event_code") or "NOTIFICATION"),
+                tenant_slug=str(meta.get("tenant_slug") or "tenant"),
+                metadata=meta,
+            )
         return await _send_whatsapp(client, channel_cfg, api_key, row["recipient"], row["body"])
     if channel_type == "SMS":
         return await _send_http_sms(client, channel_cfg, api_key, row["recipient"], row["body"])
     if channel_type == "EMAIL":
+        if channel_cfg.get("host"):
+            return await asyncio.to_thread(
+                send_smtp_message_sync,
+                channel_cfg,
+                recipient=row["recipient"],
+                subject=row.get("subject"),
+                body=row["body"],
+            )
         return await asyncio.to_thread(
             _send_smtp_email_sync,
             channel_cfg,
@@ -580,6 +617,11 @@ dispatch_provider_notification = _dispatch_single_notification
 async def _process_tenant_outbox_async(
     tenant: TenantContext, batch_size: int = 50
 ) -> dict[str, Any]:
+    from app.modules.communications.notification_engine import (
+        resolve_effective_tenant_smtp,
+        resolve_effective_tenant_whatsapp,
+    )
+
     session_maker = get_tenant_sessionmaker(tenant)
     sent = 0
     retried = 0
@@ -601,11 +643,21 @@ async def _process_tenant_outbox_async(
         ).mappings().all()
         channels_by_type = {str(r["channel"]).upper(): dict(r) for r in channel_rows}
 
+        if "EMAIL" not in channels_by_type:
+            eff_smtp = await resolve_effective_tenant_smtp(db)
+            if eff_smtp:
+                channels_by_type["EMAIL"] = eff_smtp
+        if "WHATSAPP" not in channels_by_type:
+            eff_wa = await resolve_effective_tenant_whatsapp(db)
+            if eff_wa:
+                channels_by_type["WHATSAPP"] = eff_wa
+
         queued_rows = (
             await db.execute(
                 text(
                     """
-                    SELECT id, channel, recipient, subject, body, status, retry_count
+                    SELECT id, channel, recipient, subject, body, status, retry_count,
+                           attachments_json, metadata_json
                     FROM notification_outbox
                     WHERE status = 'QUEUED'
                       AND scheduled_at <= NOW()

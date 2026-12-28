@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -750,10 +750,123 @@ async def get_lecture_session_roster(
     return {"session": dict(sess), "roster": roster}
 
 
+async def _enqueue_deprivation_alerts_for_session(
+    db: AsyncSession,
+    tenant: TenantContext,
+    *,
+    session_id: str,
+    affected_student_ids: list[str],
+    background_tasks: BackgroundTasks | None = None,
+) -> int:
+    """Checks updated absence ratios for affected students and queues WARNING_15 / DEPRIVED_DN alerts."""
+    if not affected_student_ids:
+        return 0
+    try:
+        from app.modules.communications.notification_engine import enqueue_domain_event_notifications
+
+        async with db.begin_nested():
+            sess_meta = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT cs.subject_course_id::text AS subject_course_id,
+                               cs.lms_course_id::text AS lms_course_id,
+                               COALESCE(sc.name_ar, lc.title_ar, 'المقرر') AS course_name_ar,
+                               COALESCE(sc.name_en, lc.title_en, 'Course') AS course_name_en
+                        FROM course_lecture_attendance_sessions cs
+                        LEFT JOIN subjects_courses sc ON sc.id = cs.subject_course_id
+                        LEFT JOIN lms_courses lc ON lc.id = cs.lms_course_id
+                        WHERE cs.id = CAST(:sid AS uuid)
+                        LIMIT 1
+                        """
+                    ),
+                    {"sid": session_id},
+                )
+            ).mappings().first()
+            if not sess_meta:
+                return 0
+
+            report = await build_deprivation_report(
+                db,
+                subject_course_id=UUID(sess_meta["subject_course_id"]) if sess_meta["subject_course_id"] else None,
+                lms_course_id=UUID(sess_meta["lms_course_id"]) if sess_meta["lms_course_id"] else None,
+                allowed_student_ids=affected_student_ids,
+            )
+            queued_total = 0
+            for row in report.get("rows", []):
+                dep = row.get("deprivation_status")
+                if dep not in {"WARNING_15", "DEPRIVED_DN"}:
+                    continue
+                event_code = "ATTENDANCE_DEPRIVED_DN" if dep == "DEPRIVED_DN" else "ATTENDANCE_WARNING_15"
+                stu_id = row["student_id"]
+                already = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT 1 FROM notification_outbox
+                            WHERE metadata_json->>'event_code' = :ev
+                              AND metadata_json->>'student_id' = :stu
+                              AND COALESCE(metadata_json->>'course_code', '') = :cc
+                              AND created_at >= NOW() - INTERVAL '24 hours'
+                            LIMIT 1
+                            """
+                        ),
+                        {"ev": event_code, "stu": stu_id, "cc": str(row.get("course_code") or "")},
+                    )
+                ).scalar_one_or_none()
+                if already:
+                    continue
+
+                contact = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT u.email, u.phone, s.emergency_contact_json->>'phone_whatsapp' AS wa_phone
+                            FROM students s
+                            LEFT JOIN users u ON u.id = s.user_id
+                            WHERE s.id = CAST(:stu AS uuid)
+                            LIMIT 1
+                            """
+                        ),
+                        {"stu": stu_id},
+                    )
+                ).mappings().first()
+                if not contact:
+                    continue
+                loc = tenant.default_locale or "ar"
+                course_label = row.get("course_name_ar") if loc == "ar" else row.get("course_name_en")
+                res = await enqueue_domain_event_notifications(
+                    db,
+                    tenant,
+                    event_code=event_code,
+                    email=contact.get("email"),
+                    phone=contact.get("wa_phone") or contact.get("phone"),
+                    locale=loc,
+                    variables={
+                        "student_name": row.get("full_name_ar") if loc == "ar" else row.get("full_name_en"),
+                        "course_name": course_label or sess_meta["course_name_ar"],
+                        "absence_pct": str(row.get("absence_percent") or 0),
+                    },
+                    metadata={
+                        "student_id": stu_id,
+                        "course_code": str(row.get("course_code") or ""),
+                        "deprivation_status": dep,
+                        "absence_percent": row.get("absence_percent"),
+                    },
+                    background_tasks=background_tasks,
+                )
+                queued_total += len(res)
+        return queued_total
+    except Exception:
+        return 0
+
+
 @attendance_matrix_router.post("/lecture-attendance/sessions/{session_id}/mark-bulk")
 async def mark_lecture_attendance_bulk(
     session_id: UUID,
     payload: LectureBulkMarkPayload,
+    background_tasks: BackgroundTasks,
+    tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
@@ -821,11 +934,21 @@ async def mark_lecture_attendance_bulk(
         if st_val in counts:
             counts[st_val] += 1
 
+    absent_ids = [sid for sid, (st_val, _, _) in to_save.items() if st_val == "ABSENT"]
+    alerts_queued = await _enqueue_deprivation_alerts_for_session(
+        db,
+        tenant,
+        session_id=str(session_id),
+        affected_student_ids=absent_ids,
+        background_tasks=background_tasks,
+    )
+
     await db.commit()
     return {
         "session_id": str(session_id),
         "saved_count": len(to_save),
         "summary": counts,
+        "alerts_queued": alerts_queued,
     }
 
 

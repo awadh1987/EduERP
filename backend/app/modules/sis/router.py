@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -53,10 +53,12 @@ class GuardianInfoPayload(BaseModel):
     full_name_ar: str = Field(..., min_length=2, max_length=255)
     phone_primary: str = Field(..., min_length=6, max_length=50)
     phone_whatsapp: str | None = Field(default=None, max_length=50)
+    email: str | None = Field(default=None, max_length=180)
     national_id: str | None = Field(default=None, max_length=50)
     relationship: Literal["FATHER", "MOTHER", "GUARDIAN", "SPONSOR"] = "FATHER"
     occupation: str | None = Field(default=None, max_length=100)
     address: str | None = Field(default=None, max_length=500)
+    previous_school: str | None = Field(default=None, max_length=220)
 
 
 class DocumentChecklistItem(BaseModel):
@@ -378,9 +380,39 @@ async def deactivate_tenant_campus(
     return dict(row)
 
 
+@sis_router.post("/api/v1/public/admissions/upload-document", status_code=status.HTTP_201_CREATED)
+async def public_upload_school_admission_document(
+    file: UploadFile = File(...),
+    document_type: str = Query(default="STUDENT_DOCUMENT", max_length=60),
+    tenant: TenantContext = Depends(resolve_tenant),
+) -> dict[str, Any]:
+    """Uploads an applicant admission document (.pdf/.png/.jpg/.webp) with magic-byte validation for K-12/Kindergarten/Training."""
+    from app.modules.higher_ed.service import validate_and_store_admission_document
+
+    raw_bytes = await file.read()
+    try:
+        stored = validate_and_store_admission_document(
+            media_root=MEDIA_ROOT,
+            tenant_slug=tenant.slug,
+            raw_bytes=raw_bytes,
+            content_type=file.content_type or "",
+            original_filename=file.filename,
+            media_base_url=MEDIA_BASE_URL,
+        )
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    return {**stored, "document_type": document_type.strip().upper()}
+
+
 @sis_router.post("/api/v1/public/admissions", status_code=status.HTTP_201_CREATED)
 async def submit_public_admission(
     payload: PublicAdmissionPayload,
+    background_tasks: BackgroundTasks,
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
@@ -508,34 +540,40 @@ async def submit_public_admission(
         )
     ).mappings().first()
 
-    # Queue bilingual receipt confirmation to guardian WhatsApp/SMS
+    # Queue bilingual receipt confirmation to guardian Email & WhatsApp/SMS + non-blocking dispatch
+    from app.modules.communications.notification_engine import enqueue_domain_event_notifications
+    from app.modules.users.service import tenant_public_base_url
+
+    base_url = tenant_public_base_url(tenant.slug, tenant.custom_domain)
+    tracking_url = f"{base_url}/apply/status/{inserted['status_tracking_token']}"
     guardian_contact = payload.guardian_info.phone_whatsapp or payload.guardian_info.phone_primary
-    if guardian_contact:
-        channel = "WHATSAPP" if payload.guardian_info.phone_whatsapp else "SMS"
-        if tenant.default_locale == "ar":
-            body = (
-                f"تم استلام طلب القبول للطالب/ة {payload.student_name_ar} بنجاح. "
-                f"رقم الطلب: {application_no}."
-            )
-        else:
-            body = (
-                f"Admission application received for {payload.student_name_en}. "
-                f"Reference No: {application_no}."
-            )
-        await db.execute(
-            text(
-                """
-                INSERT INTO notification_outbox (channel, recipient, body, status)
-                VALUES (:channel, :recipient, :body, 'QUEUED')
-                """
-            ),
-            {"channel": channel, "recipient": guardian_contact, "body": body},
-        )
+    guardian_email = payload.guardian_info.email.strip().lower() if payload.guardian_info.email else None
+
+    await enqueue_domain_event_notifications(
+        db,
+        tenant,
+        event_code="ADMISSION_SUBMITTED",
+        email=guardian_email,
+        phone=guardian_contact,
+        locale=tenant.default_locale or "ar",
+        variables={
+            "student_name": payload.student_name_ar if (tenant.default_locale or "ar") == "ar" else payload.student_name_en,
+            "application_no": application_no,
+            "tracking_url": tracking_url,
+        },
+        metadata={
+            "application_id": inserted["id"],
+            "application_no": application_no,
+            "status_tracking_token": inserted["status_tracking_token"],
+        },
+        background_tasks=background_tasks,
+    )
 
     return {
         "application_id": inserted["id"],
         "application_no": inserted["application_no"],
         "status_tracking_token": inserted["status_tracking_token"],
+        "tracking_url": tracking_url,
         "status": inserted["status"],
         "campus": dict(campus),
         "program_grade": dict(program),
@@ -1628,13 +1666,42 @@ class InterviewSchedulePayload(BaseModel):
     jitsi_room_url: str | None = Field(default=None, max_length=500)
 
 
+@sis_router.get("/api/v1/public/admissions/qr/{tracking_token}")
+async def public_admission_tracking_qr_svg(
+    tracking_token: str,
+    tenant: TenantContext = Depends(resolve_tenant),
+) -> HTMLResponse:
+    """Returns a self-hosted scannable SVG QR code linking to `/apply/status/{tracking_token}`."""
+    import io
+    import qrcode
+    import qrcode.image.svg
+    from app.modules.users.service import tenant_public_base_url
+
+    clean_tok = "".join(ch for ch in tracking_token.strip() if ch.isalnum() or ch in "-_")[:80]
+    if not clean_tok:
+        raise HTTPException(status_code=400, detail="Invalid tracking token.")
+    target_url = f"{tenant_public_base_url(tenant.slug, tenant.custom_domain)}/apply/status/{clean_tok}"
+    qr = qrcode.QRCode(version=2, box_size=8, border=2)
+    qr.add_data(target_url)
+    qr.make(fit=True)
+    img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    return HTMLResponse(
+        content=buf.getvalue().decode("utf-8"),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
 @sis_router.get("/api/v1/sis/admissions/status/{tracking_token}")
 async def public_track_admission_status(
     tracking_token: str,
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Unauthenticated QR application status endpoint exposing status metadata only (zero PII)."""
+    """Unauthenticated QR application status endpoint supporting both K-12/Institute and Higher-Ed (zero PII)."""
+    tok = tracking_token.strip()
     row = (
         await db.execute(
             text(
@@ -1643,7 +1710,8 @@ async def public_track_admission_status(
                        aa.interview_scheduled_at, aa.seat_deposit_status,
                        aa.linked_sibling_student_id, aa.submitted_at AS created_at,
                        aa.updated_at, aa.status_tracking_token,
-                       c.code AS campus_code, pg.code AS grade_code, pg.name_en AS grade_label
+                       c.code AS campus_code, c.name_en AS campus_name_en, c.name_ar AS campus_name_ar,
+                       pg.code AS grade_code, pg.name_en AS grade_label, pg.name_ar AS grade_label_ar
                 FROM admission_applications aa
                 LEFT JOIN campuses c ON c.id = aa.campus_id
                 LEFT JOIN programs_or_grades pg ON pg.id = aa.target_program_grade_id
@@ -1652,29 +1720,101 @@ async def public_track_admission_status(
                 LIMIT 1
                 """
             ),
-            {"tok": tracking_token.strip()},
+            {"tok": tok},
         )
     ).mappings().first()
 
-    if not row:
+    if row:
+        payload = dict(row)
+        payload["institution_sector"] = tenant.institution_sector
+        view = build_public_application_status_view(payload)
+        view["application_type"] = "SCHOOL_INSTITUTE"
+        view["institution_type"] = tenant.institution_type
+        view["tracking_token"] = payload.get("status_tracking_token") or tok
+        view["grade_code"] = payload.get("grade_code") or view.get("grade_label")
+        view["grade_label_ar"] = payload.get("grade_label_ar") or view.get("grade_label")
+        view["campus_name_en"] = payload.get("campus_name_en")
+        view["campus_name_ar"] = payload.get("campus_name_ar")
+        view["sector"] = tenant.institution_sector
+        updated_at = payload.get("updated_at")
+        view["updated_at"] = updated_at.isoformat() if hasattr(updated_at, "isoformat") else str(updated_at or "")
+        if hasattr(view.get("submitted_at"), "isoformat"):
+            view["submitted_at"] = view["submitted_at"].isoformat()
+        if hasattr(view.get("interview_scheduled_at"), "isoformat"):
+            view["interview_scheduled_at"] = view["interview_scheduled_at"].isoformat()
+        return view
+
+    # Fallback: resolve Higher-Ed `university_admission_applications` by APPTRK token or application_no
+    candidate_app_no = tok
+    if tok.upper().startswith("APPTRK-"):
+        parts = tok.split("-")
+        if len(parts) >= 3:
+            candidate_app_no = "-".join(parts[1:-1])
+
+    uni_row = (
+        await db.execute(
+            text(
+                """
+                SELECT a.application_no, a.academic_year_label, a.status,
+                       a.eligibility_passed, a.issued_academic_no, a.reviewer_notes,
+                       a.created_at, a.updated_at,
+                       s.code AS specialization_code, s.name_ar AS specialization_name_ar,
+                       s.name_en AS specialization_name_en, s.degree_level,
+                       f.code AS faculty_code, f.name_ar AS faculty_name_ar, f.name_en AS faculty_name_en
+                FROM university_admission_applications a
+                JOIN university_specializations s ON s.id = a.primary_specialization_id
+                JOIN university_faculties f ON f.id = s.faculty_id
+                WHERE UPPER(a.application_no) = UPPER(:app_no)
+                   OR UPPER(a.application_no) = UPPER(:raw_tok)
+                LIMIT 1
+                """
+            ),
+            {"app_no": candidate_app_no, "raw_tok": tok},
+        )
+    ).mappings().first()
+
+    if not uni_row:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application status token not found.",
         )
 
-    payload = dict(row)
-    payload["institution_sector"] = tenant.institution_sector
-    view = build_public_application_status_view(payload)
-    view["tracking_token"] = payload.get("status_tracking_token") or tracking_token.strip()
-    view["grade_code"] = payload.get("grade_code") or view.get("grade_label")
-    view["sector"] = tenant.institution_sector
-    updated_at = payload.get("updated_at")
-    view["updated_at"] = updated_at.isoformat() if hasattr(updated_at, "isoformat") else str(updated_at or "")
-    if hasattr(view.get("submitted_at"), "isoformat"):
-        view["submitted_at"] = view["submitted_at"].isoformat()
-    if hasattr(view.get("interview_scheduled_at"), "isoformat"):
-        view["interview_scheduled_at"] = view["interview_scheduled_at"].isoformat()
-    return view
+    expected_token = build_application_status_token(tenant.slug, uni_row["application_no"])
+    if tok.upper().startswith("APPTRK-") and tok.upper() != expected_token.upper():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Application status token not found.",
+        )
+
+    return {
+        "valid": True,
+        "application_type": "UNIVERSITY",
+        "institution_type": tenant.institution_type,
+        "institution_sector": tenant.institution_sector,
+        "sector": tenant.institution_sector,
+        "reference_no": uni_row["application_no"],
+        "tracking_token": expected_token,
+        "status": uni_row["status"],
+        "academic_year_label": uni_row["academic_year_label"],
+        "eligibility_passed": bool(uni_row["eligibility_passed"]),
+        "issued_academic_no": uni_row["issued_academic_no"],
+        "reviewer_notes": uni_row["reviewer_notes"],
+        "campus_code": uni_row["faculty_code"],
+        "campus_name_ar": uni_row["faculty_name_ar"],
+        "campus_name_en": uni_row["faculty_name_en"],
+        "grade_code": uni_row["specialization_code"],
+        "grade_label": uni_row["specialization_name_en"],
+        "grade_label_ar": uni_row["specialization_name_ar"],
+        "faculty_name_ar": uni_row["faculty_name_ar"],
+        "faculty_name_en": uni_row["faculty_name_en"],
+        "specialization_name_ar": uni_row["specialization_name_ar"],
+        "specialization_name_en": uni_row["specialization_name_en"],
+        "degree_level": uni_row["degree_level"],
+        "seat_deposit_status": "NOT_REQUIRED",
+        "interview_scheduled_at": None,
+        "submitted_at": uni_row["created_at"].isoformat() if hasattr(uni_row["created_at"], "isoformat") else str(uni_row["created_at"] or ""),
+        "updated_at": uni_row["updated_at"].isoformat() if hasattr(uni_row["updated_at"], "isoformat") else str(uni_row["updated_at"] or ""),
+    }
 
 
 @sis_router.post("/api/v1/sis/admissions/{application_id}/waitlist")

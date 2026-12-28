@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     SMTP_FROM_NAME: str = "EduCloud ERP"
     SMTP_USE_TLS: bool = True
     SMTP_USE_SSL: bool = False
+    # Optional Platform-Wide WhatsApp / Webhook Fallback
+    WHATSAPP_PROVIDER: str = "NONE"
+    WHATSAPP_ENDPOINT_URL: str = ""
+    WHATSAPP_API_TOKEN: str = ""
+    WHATSAPP_SENDER_ID: str = ""
+    NOTIFICATION_WEBHOOK_URL: str = ""
+    NOTIFICATION_WEBHOOK_SECRET: str = ""
 
     class Config:
         env_file = ".env"

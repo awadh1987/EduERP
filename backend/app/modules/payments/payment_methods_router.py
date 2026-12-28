@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -1088,6 +1088,7 @@ async def list_student_payment_submissions(
 @tenant_payment_methods_router.post("/payment-submissions/{submission_id}/approve")
 async def approve_student_payment_submission(
     submission_id: UUID,
+    background_tasks: BackgroundTasks,
     payload: PaymentSubmissionReviewRequest | None = None,
     tenant: TenantContext = Depends(resolve_tenant),
     current_user: AuthenticatedUser = Depends(get_current_user),
@@ -1133,6 +1134,55 @@ async def approve_student_payment_submission(
         reviewer_user_id=current_user.user_id,
         review_note=payload.review_note if payload else None,
     )
+
+    # Enqueue tuition receipt approved notification (Email + WhatsApp) + non-blocking dispatch
+    try:
+        async with db.begin_nested():
+            from app.modules.communications.notification_engine import enqueue_domain_event_notifications
+            from app.modules.users.service import tenant_public_base_url
+
+            stu_contact = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT s.full_name_ar, s.full_name_en, u.email, u.phone,
+                               s.emergency_contact_json->>'phone_whatsapp' AS wa_phone
+                        FROM students s
+                        LEFT JOIN users u ON u.id = s.user_id
+                        WHERE s.id = :sid
+                        LIMIT 1
+                        """
+                    ),
+                    {"sid": sub["student_id"]},
+                )
+            ).mappings().first()
+            if stu_contact:
+                base_url = tenant_public_base_url(tenant.slug, tenant.custom_domain)
+                receipt_url = f"{base_url}{result.get('portal_receipt_pdf_url') or ''}"
+                amt_str = f"{sub['amount']} {sub.get('currency_code') or tenant.currency_code}"
+                await enqueue_domain_event_notifications(
+                    db,
+                    tenant,
+                    event_code="TUITION_PAYMENT_APPROVED",
+                    email=stu_contact.get("email"),
+                    phone=stu_contact.get("wa_phone") or stu_contact.get("phone"),
+                    locale=tenant.default_locale or "ar",
+                    variables={
+                        "student_name": stu_contact.get("full_name_ar") or stu_contact.get("full_name_en") or "",
+                        "receipt_no": result.get("receipt_number") or "",
+                        "amount": amt_str,
+                        "tracking_url": receipt_url,
+                    },
+                    metadata={
+                        "submission_id": str(submission_id),
+                        "receipt_id": result.get("receipt_id"),
+                        "receipt_number": result.get("receipt_number"),
+                    },
+                    background_tasks=background_tasks,
+                )
+    except Exception:
+        pass
+
     await db.commit()
     return result
 

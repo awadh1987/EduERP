@@ -4,12 +4,28 @@ export interface PublicApplicationStatusPayload {
   reference_no: string;
   tracking_token: string;
   status: string;
-  campus_code: string;
-  grade_code: string;
-  sector: "PRIVATE" | "PUBLIC";
+  application_type?: "UNIVERSITY" | "SCHOOL_INSTITUTE";
+  institution_type?: string;
+  campus_code?: string;
+  campus_name_ar?: string | null;
+  campus_name_en?: string | null;
+  grade_code?: string;
+  grade_label?: string | null;
+  grade_label_ar?: string | null;
+  faculty_name_ar?: string | null;
+  faculty_name_en?: string | null;
+  specialization_name_ar?: string | null;
+  specialization_name_en?: string | null;
+  degree_level?: string | null;
+  academic_year_label?: string | null;
+  eligibility_passed?: boolean;
+  issued_academic_no?: string | null;
+  reviewer_notes?: string | null;
+  sector: "PRIVATE" | "PUBLIC" | "NON_PROFIT";
   waitlist_position?: number | null;
   interview_scheduled_at?: string | null;
   seat_deposit_status?: string;
+  submitted_at?: string;
   updated_at?: string;
 }
 

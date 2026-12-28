@@ -790,6 +790,7 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                     {
                         "0009_sector_policy_and_nonprofit",
                         "0010_global_credential_registry",
+                        "0011_platform_notification_and_backup_settings",
                     },
                 )
                 plan_id = (

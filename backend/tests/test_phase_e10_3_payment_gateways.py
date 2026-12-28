@@ -219,7 +219,11 @@ def _sign_hmac(secret: str, raw_body: bytes, *, ts: int | None = None) -> tuple[
 class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
     def test_single_head_control_0007_and_tenant_0016(self) -> None:
         ctrl_heads, ctrl_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_control" / "versions")
-        self.assertEqual(ctrl_heads, ["0010_global_credential_registry"])
+        self.assertEqual(ctrl_heads, ["0011_platform_notification_and_backup_settings"])
+        self.assertEqual(
+            ctrl_revs["0011_platform_notification_and_backup_settings"],
+            "0010_global_credential_registry",
+        )
         self.assertEqual(
             ctrl_revs["0010_global_credential_registry"],
             "0009_sector_policy_and_nonprofit",

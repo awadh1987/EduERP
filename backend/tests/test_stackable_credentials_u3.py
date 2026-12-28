@@ -373,7 +373,13 @@ class TestStackableCredentialsPhaseU3(unittest.IsolatedAsyncioTestCase):
         # 1. Verify Control 0010 & Tenant 0032 heads and audit triggers
         async with self.test_ctrl_sm() as cdb:
             ctrl_ver = (await cdb.execute(text("SELECT version_num FROM alembic_version_control"))).scalar_one()
-            self.assertEqual(ctrl_ver, "0010_global_credential_registry")
+            self.assertIn(
+                ctrl_ver,
+                {
+                    "0010_global_credential_registry",
+                    "0011_platform_notification_and_backup_settings",
+                },
+            )
             reg_exists = (await cdb.execute(text("SELECT to_regclass('public.global_credential_registry') IS NOT NULL"))).scalar_one()
             self.assertTrue(reg_exists)
 

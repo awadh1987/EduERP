@@ -750,11 +750,13 @@ async def get_tenant_smtp_settings(
     _user: AuthenticatedUser = Depends(require_permission("users.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
+    from app.modules.communications.notification_engine import mask_secret
+
     row = (
         await db.execute(
             text(
                 """
-                SELECT host, port, username, (password_encrypted IS NOT NULL AND password_encrypted <> '') AS has_password,
+                SELECT host, port, username, password_encrypted,
                        from_email, from_name, use_tls, use_ssl, is_enabled,
                        last_tested_at, last_test_status, updated_at
                 FROM tenant_smtp_settings
@@ -774,6 +776,7 @@ async def get_tenant_smtp_settings(
             "port": 587,
             "username": "",
             "has_password": False,
+            "password_masked": None,
             "from_email": "",
             "from_name": "",
             "use_tls": True,
@@ -786,11 +789,13 @@ async def get_tenant_smtp_settings(
             "platform_smtp_fallback_available": platform_available,
         }
 
+    has_pwd, pwd_masked = mask_secret(row["password_encrypted"])
     return {
         "host": row["host"] or "",
         "port": int(row["port"] or 587),
         "username": row["username"] or "",
-        "has_password": bool(row["has_password"]),
+        "has_password": has_pwd,
+        "password_masked": pwd_masked,
         "from_email": row["from_email"] or "",
         "from_name": row["from_name"] or "",
         "use_tls": bool(row["use_tls"]),

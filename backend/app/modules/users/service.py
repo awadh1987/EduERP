@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -277,59 +278,10 @@ def validate_smtp_host(raw_host: str) -> str:
 
 
 async def get_effective_smtp_config(db: AsyncSession) -> dict[str, Any] | None:
-    """Returns active Tenant SMTP settings, falling back to Platform `.env` SMTP if configured."""
-    row = (
-        await db.execute(
-            text(
-                """
-                SELECT host, port, username, password_encrypted, from_email, from_name,
-                       use_tls, use_ssl, is_enabled
-                FROM tenant_smtp_settings
-                WHERE singleton_key = 'default'
-                LIMIT 1
-                """
-            )
-        )
-    ).mappings().first()
+    """Returns active Tenant SMTP settings, falling back to Platform Control-Plane DB or `.env` SMTP."""
+    from app.modules.communications.notification_engine import resolve_effective_tenant_smtp
 
-    if row and row["is_enabled"] and (row["host"] or "").strip():
-        password = ""
-        if row["password_encrypted"]:
-            try:
-                password = decrypt_secret(row["password_encrypted"])
-            except Exception:
-                password = ""
-        return {
-            "source": "tenant",
-            "host": str(row["host"]).strip(),
-            "port": int(row["port"] or 587),
-            "username": str(row["username"] or "").strip(),
-            "password": password,
-            "from_email": str(row["from_email"] or row["username"] or "").strip(),
-            "from_name": str(row["from_name"] or "").strip(),
-            "use_tls": bool(row["use_tls"]),
-            "use_ssl": bool(row["use_ssl"]),
-        }
-
-    env_host = (os.getenv("SMTP_HOST") or settings.SMTP_HOST or "").strip()
-    if env_host:
-        env_port = int(os.getenv("SMTP_PORT") or settings.SMTP_PORT or 587)
-        env_user = (os.getenv("SMTP_USERNAME") or settings.SMTP_USERNAME or "").strip()
-        env_pass = (os.getenv("SMTP_PASSWORD") or settings.SMTP_PASSWORD or "").strip()
-        env_from = (os.getenv("SMTP_FROM_EMAIL") or settings.SMTP_FROM_EMAIL or env_user).strip()
-        env_name = (os.getenv("SMTP_FROM_NAME") or settings.SMTP_FROM_NAME or "EduCloud ERP").strip()
-        return {
-            "source": "platform",
-            "host": env_host,
-            "port": env_port,
-            "username": env_user,
-            "password": env_pass,
-            "from_email": env_from,
-            "from_name": env_name,
-            "use_tls": bool(settings.SMTP_USE_TLS),
-            "use_ssl": bool(settings.SMTP_USE_SSL or env_port == 465),
-        }
-    return None
+    return await resolve_effective_tenant_smtp(db)
 
 
 def _send_smtp_sync(
@@ -504,6 +456,22 @@ async def issue_user_password_token(
     else:
         cfg = await get_effective_smtp_config(db)
         smtp_configured = cfg is not None
+
+    if phone and len("".join(c for c in phone if c.isdigit())) >= 6:
+        await db.execute(
+            text(
+                """
+                INSERT INTO notification_outbox (channel, recipient, subject, body, status, metadata_json)
+                VALUES ('WHATSAPP', :recipient, :subject, :body, 'QUEUED', CAST(:meta AS jsonb))
+                """
+            ),
+            {
+                "recipient": phone.strip(),
+                "subject": subject,
+                "body": wa_msg,
+                "meta": json.dumps({"event_code": "PASSWORD_RESET_OR_INVITE", "purpose": purpose, "tenant_slug": tenant.slug}),
+            },
+        )
 
     return {
         "token_id": row["id"],

@@ -120,7 +120,22 @@ export default function TenantBillingInfraHub({
       ? window.location.hostname.toLowerCase().slice(0, -(NEXT_PLATFORM_BASE_DOMAIN.length + 1))
       : "school");
   const fallbackUrl = `https://${slug}.${NEXT_PLATFORM_BASE_DOMAIN}`;
-  const [tab, setTab] = useState<"subscription" | "custom_domain" | "gateways" | "external_db">("subscription");
+  const [tab, setTab] = useState<"subscription" | "custom_domain" | "gateways" | "external_db" | "backups_health">("subscription");
+  const [backupHealth, setBackupHealth] = useState<{
+    encryption?: string;
+    timer?: { unit: string; schedule: string; active_state: string; next_run?: string | null };
+    snapshots?: Array<{ bundle_name: string; size_mb: number; created_at_utc?: string; database_sha256?: string | null }>;
+    system_snapshots?: Array<{
+      bundle_name: string;
+      tier: string;
+      created_at_utc?: string;
+      status?: string;
+      encryption?: string;
+      schema_version?: string | null;
+      db_sha256?: string | null;
+      total_size_mb?: number;
+    }>;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -187,7 +202,7 @@ export default function TenantBillingInfraHub({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [subRes, plRes, invRes, domRes, platMethodsRes, subPaysRes, dbRes] = await Promise.all([
+      const [subRes, plRes, invRes, domRes, platMethodsRes, subPaysRes, dbRes, bkpRes] = await Promise.all([
         clientApiFetch<TenantSubscriptionPayload>("/api/v1/billing/subscription", { locale }),
         clientApiFetch<NextSaasPlan[]>("/api/v1/billing/plans", { locale }).catch(() => []),
         clientApiFetch<TenantSaasInvoice[]>("/api/v1/billing/invoices", { locale }).catch(() => []),
@@ -204,7 +219,9 @@ export default function TenantBillingInfraHub({
           db_name?: string;
           db_user?: string;
         }>("/api/v1/tenant/infrastructure/external-db", { locale }).catch(() => ({})),
+        clientApiFetch<typeof backupHealth>("/api/v1/system/backups", { locale }).catch(() => null),
       ]);
+      setBackupHealth(bkpRes);
       setSubInfo(subRes);
       if (subRes?.entitlements?.status) {
         onSubscriptionStatusChange(subRes.entitlements.status);
@@ -267,6 +284,7 @@ export default function TenantBillingInfraHub({
               ["custom_domain", "Custom Domain", "النطاق المخصص"],
               ["gateways", "Payment Gateways", "بوابات الدفع"],
               ["external_db", "External PostgreSQL", "PostgreSQL خارجي"],
+              ["backups_health", "Backup Health", "سلامة النسخ الاحتياطي"],
             ] as const
           ).map(([id, en, ar]) => (
             <button
@@ -833,6 +851,55 @@ export default function TenantBillingInfraHub({
                   {isAr ? "عودة للمدارة" : "Rollback Managed"}
                 </NextActionButton>
               </div>
+            </div>
+          )}
+
+          {tab === "backups_health" && (
+            <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-white/10">
+                <div>
+                  <h3 className="text-sm font-extrabold">
+                    {isAr ? "سلامة النسخ الاحتياطي المشفر للمنشأة (للقراءة فقط)" : "Read-Only Tenant Encrypted Snapshot Health"}
+                  </h3>
+                  <p className="text-slate-500">
+                    {isAr
+                      ? `التشفير: ${backupHealth?.encryption || "AES-256-CBC-PBKDF2"} · الجدولة الليلية: ${backupHealth?.timer?.schedule || "02:45 UTC"} (${backupHealth?.timer?.active_state || "active"})`
+                      : `Encryption: ${backupHealth?.encryption || "AES-256-CBC-PBKDF2"} · Schedule: ${backupHealth?.timer?.schedule || "02:45 UTC"} (${backupHealth?.timer?.active_state || "active"})`}
+                  </p>
+                </div>
+              </div>
+
+              {!backupHealth?.system_snapshots?.length && !backupHealth?.snapshots?.length ? (
+                <div className="rounded-lg border border-dashed p-6 text-center text-slate-400">
+                  {isAr ? "لا توجد لقطات احتياطية مسجلة بعد." : "No encrypted snapshots recorded yet."}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {(backupHealth?.system_snapshots || []).map((s) => (
+                    <div
+                      key={`${s.tier}-${s.bundle_name}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-slate-950"
+                    >
+                      <div>
+                        <div className="font-mono font-bold">
+                          {s.bundle_name} <span className="uppercase text-indigo-600">[{s.tier}]</span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          {s.encryption || "AES-256"} · {s.total_size_mb ?? 0} MB · {s.schema_version || "0037+"}
+                        </div>
+                        {s.db_sha256 && (
+                          <div className="mt-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
+                            SHA-256: {s.db_sha256.slice(0, 24)}…
+                          </div>
+                        )}
+                      </div>
+                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                        {s.status || "OK"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </>

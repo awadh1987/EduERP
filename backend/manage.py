@@ -681,6 +681,20 @@ def build_parser() -> argparse.ArgumentParser:
         "verify-isolation",
         help="Audit unique DB ownership, connectivity, and zero control-plane table leakage",
     )
+
+    p_vb = sub.add_parser(
+        "verify-backup",
+        help="Non-destructive SHA-256 + decrypt + pg_restore --list verification of a backup bundle",
+    )
+    p_vb.add_argument("--bundle", type=Path, default=None, help="Backup bundle path (defaults to latest daily)")
+
+    p_rt = sub.add_parser(
+        "restore-tenant",
+        help="Guarded tenant restore (requires --confirm and takes pre-restore safety snapshot first)",
+    )
+    p_rt.add_argument("--slug", required=True, help="Target tenant slug")
+    p_rt.add_argument("--bundle", required=True, type=Path, help="Backup bundle directory")
+    p_rt.add_argument("--confirm", action="store_true", help="Explicit confirmation flag")
     return parser
 
 
@@ -696,6 +710,33 @@ async def _dispatch(args: argparse.Namespace) -> int:
             return await provision_tenant_cli(args)
         if args.command == "verify-isolation":
             return await verify_isolation()
+        if args.command == "verify-backup":
+            from backup_and_recovery_manager import BACKUP_ROOT, verify_backup_bundle
+
+            target = args.bundle
+            if target is None:
+                daily_dir = BACKUP_ROOT / "daily"
+                candidates = (
+                    sorted([p for p in daily_dir.iterdir() if p.is_dir()], reverse=True)
+                    if daily_dir.exists()
+                    else []
+                )
+                if not candidates:
+                    print("[ERROR] No daily backup bundle found.", file=sys.stderr)
+                    return 1
+                target = candidates[0]
+            res = verify_backup_bundle(target)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0 if res["valid"] else 1
+        if args.command == "restore-tenant":
+            if not args.confirm:
+                print("[ABORT] Refusing to restore tenant without --confirm.", file=sys.stderr)
+                return 2
+            from backup_and_recovery_manager import restore_school_from_bundle
+
+            res = await restore_school_from_bundle(slug=args.slug, bundle_dir=args.bundle, take_safety_snapshot=True)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
         return 1
     finally:
         await dispose_all_engines()
