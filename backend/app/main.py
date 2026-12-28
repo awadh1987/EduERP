@@ -38,6 +38,9 @@ from app.modules.admin_cms.super_admin_and_cms_router import (
 )
 from app.modules.ai.router import ai_router
 from app.modules.approvals.router import approvals_router
+from app.modules.assets_maintenance.assets_maintenance_router import (
+    assets_maintenance_router,
+)
 from app.modules.attendance.router import attendance_router
 from app.modules.auth.router import auth_router
 from app.modules.backups.backup_router import (
@@ -342,3 +345,4 @@ app.include_router(clearance_release_router)
 app.include_router(public_verify_document_router)
 app.include_router(campus_services_router)
 app.include_router(academic_hr_payroll_router)
+app.include_router(assets_maintenance_router)

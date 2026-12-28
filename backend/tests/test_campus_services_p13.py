@@ -1,8 +1,8 @@
 """Real PostgreSQL Integration Tests: Platform Refinement Phase P13 (ZERO Mocks).
 
 Verifies end-to-end against isolated live PostgreSQL databases (Control Plane `0014` +
-isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0043_academic_hr_workload_and_payroll_gl`):
-  1. Tenant migration head `0043_academic_hr_workload_and_payroll_gl`, table count parity,
+isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0044_fixed_assets_custody_store_and_qr_maintenance`):
+  1. Tenant migration head `0044_fixed_assets_custody_store_and_qr_maintenance`, table count parity,
      sector-adaptive UI scope (`msu` has `show_dorms=True`, `alwaha` K-12 has `show_dorms=False`),
      and strict cross-tenant isolation (`msu` vs `alwaha`).
   2. Student Transport & Bus Boarding:
@@ -206,7 +206,7 @@ class TestCampusServicesP13(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Modern Specialized University P13', 'الجامعة التخصصية الحديثة P13',
                             'COLLEGE_UNIVERSITY', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0043_academic_hr_workload_and_payroll_gl'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0044_fixed_assets_custody_store_and_qr_maintenance'
                         )
                         RETURNING id::text
                         """
@@ -235,7 +235,7 @@ class TestCampusServicesP13(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Al-Waha International School P13', 'مدارس الواحة الدولية P13',
                             'K12_SCHOOL', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0043_academic_hr_workload_and_payroll_gl'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0044_fixed_assets_custody_store_and_qr_maintenance'
                         )
                         RETURNING id::text
                         """
@@ -405,8 +405,8 @@ class TestCampusServicesP13(unittest.IsolatedAsyncioTestCase):
             r_alw_db = await client.get("/api/v1/tenant-settings/database-status", headers=alwaha_headers)
             self.assertEqual(r_msu_db.status_code, 200, r_msu_db.text)
             self.assertEqual(r_alw_db.status_code, 200, r_alw_db.text)
-            self.assertEqual(r_msu_db.json()["schema_revision"], "0043_academic_hr_workload_and_payroll_gl")
-            self.assertEqual(r_alw_db.json()["schema_revision"], "0043_academic_hr_workload_and_payroll_gl")
+            self.assertEqual(r_msu_db.json()["schema_revision"], "0044_fixed_assets_custody_store_and_qr_maintenance")
+            self.assertEqual(r_alw_db.json()["schema_revision"], "0044_fixed_assets_custody_store_and_qr_maintenance")
             self.assertEqual(r_msu_db.json()["table_count"], r_alw_db.json()["table_count"])
 
             r_ov_msu = await client.get("/api/v1/campus-services/overview", headers=msu_headers)

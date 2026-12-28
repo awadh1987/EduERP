@@ -991,6 +991,85 @@ async def _probe_transport_dorm_custody(db: AsyncSession, student_id: str) -> di
     }
 
 
+async def _probe_lab_equipment_custody(db: AsyncSession, student_id: str) -> dict[str, Any]:
+    """Phase P15 live probe: blocks LABS / LABS_CUSTODY clearance while student has unreturned
+    or damaged-unsettled lab/equipment custody in `asset_custody_assignments`."""
+    active_cnt = 0
+    unsettled_cnt = 0
+    unpaid_damage_due = Decimal("0.00")
+
+    has_custody_tbl = (
+        await db.execute(text("SELECT to_regclass('public.asset_custody_assignments') IS NOT NULL"))
+    ).scalar_one()
+    if has_custody_tbl:
+        row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active_cnt,
+                        COUNT(*) FILTER (
+                            WHERE status = 'DAMAGED_UNSETTLED'
+                               OR (COALESCE(damage_fee_due, 0) > 0 AND COALESCE(damage_fee_paid, FALSE) = FALSE)
+                        )::int AS unsettled_cnt,
+                        COALESCE(SUM(
+                            CASE
+                                WHEN COALESCE(damage_fee_due, 0) > 0 AND COALESCE(damage_fee_paid, FALSE) = FALSE
+                                THEN damage_fee_due
+                                ELSE 0
+                            END
+                        ), 0) AS unpaid_damage_due
+                    FROM asset_custody_assignments
+                    WHERE holder_type = 'STUDENT'
+                      AND student_id = CAST(:sid AS uuid)
+                      AND (
+                          status IN ('ACTIVE', 'DAMAGED_UNSETTLED')
+                          OR (COALESCE(damage_fee_due, 0) > 0 AND COALESCE(damage_fee_paid, FALSE) = FALSE)
+                      )
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().one()
+        active_cnt = int(row["active_cnt"] or 0)
+        unsettled_cnt = int(row["unsettled_cnt"] or 0)
+        unpaid_damage_due = Decimal(str(row["unpaid_damage_due"] or "0")).quantize(Decimal("0.01"))
+
+    blocked = active_cnt > 0 or unsettled_cnt > 0 or unpaid_damage_due > Decimal("0.00")
+    if blocked:
+        parts_ar: list[str] = []
+        parts_en: list[str] = []
+        if active_cnt > 0:
+            parts_ar.append(f"{active_cnt} جهاز/عهدة معملية غير مُعادة")
+            parts_en.append(f"{active_cnt} unreturned lab equipment custody item(s)")
+        if unsettled_cnt > 0 or unpaid_damage_due > Decimal("0.00"):
+            parts_ar.append(f"رسوم تلفيات معملية غير مسددة ({unpaid_damage_due:,.2f})")
+            parts_en.append(f"unsettled lab damage fee ({unpaid_damage_due:,.2f})")
+        detail_ar = "عهدة معامل معلقة: " + "، ".join(parts_ar) + "."
+        detail_en = "Pending lab equipment custody: " + ", ".join(parts_en) + "."
+        return {
+            "blocked": True,
+            "active_custody_count": active_cnt,
+            "unsettled_damage_count": unsettled_cnt,
+            "hold_amount": unpaid_damage_due,
+            "detail_ar": detail_ar,
+            "detail_en": detail_en,
+            "detail_combined": f"{detail_ar} | {detail_en}",
+        }
+
+    detail_ar = "لا توجد عهد معامل أو رسوم تلفيات أجهزة غير مسددة (تم التحقق آلياً)."
+    detail_en = "No unreturned lab equipment custody or unsettled damage fees (auto-verified)."
+    return {
+        "blocked": False,
+        "active_custody_count": 0,
+        "unsettled_damage_count": 0,
+        "hold_amount": Decimal("0.00"),
+        "detail_ar": detail_ar,
+        "detail_en": detail_en,
+        "detail_combined": f"{detail_ar} | {detail_en}",
+    }
+
+
 async def _evaluate_and_finalize_request(
     db: AsyncSession,
     *,
@@ -1639,11 +1718,12 @@ async def create_clearance_request(
     if not applicable:
         applicable = list(stations)
 
-    # Run real live probes against Finance GL, Library, Campus Security, and Transport/Dorms
+    # Run real live probes against Finance GL, Library, Campus Security, Transport/Dorms, and Lab Custody
     fin_probe = await _probe_finance_balance(db, student["id"])
     lib_probe = await _probe_library_loans(db, student["id"], student["user_id"])
     sec_probe = await _probe_security_passes(db, student["id"])
     custody_probe = await _probe_transport_dorm_custody(db, student["id"])
+    lab_probe = await _probe_lab_equipment_custody(db, student["id"])
 
     req_number = f"CLR-{datetime.now(timezone.utc).year}-{secrets.token_hex(3).upper()}"
     req_row = (
@@ -1710,6 +1790,10 @@ async def create_clearance_request(
             hold_detail = custody_probe["detail_combined"]
             hold_amt = custody_probe["hold_amount"]
             decision = "HOLD_ACTIVE"
+        elif st["station_code"] in ("LABS", "LABS_CUSTODY") and lab_probe["blocked"]:
+            hold_detail = lab_probe["detail_combined"]
+            hold_amt = lab_probe["hold_amount"]
+            decision = "HOLD_ACTIVE"
 
         await db.execute(
             text(
@@ -1755,6 +1839,7 @@ async def create_clearance_request(
             "library": {**lib_probe, "hold_amount": float(lib_probe["hold_amount"])},
             "security": sec_probe,
             "transport_dorms": {**custody_probe, "hold_amount": float(custody_probe["hold_amount"])},
+            "labs_custody": {**lab_probe, "hold_amount": float(lab_probe["hold_amount"])},
         },
         "automation": eval_res,
     }
@@ -1804,6 +1889,7 @@ async def reprobe_clearance_request(
     lib_probe = await _probe_library_loans(db, req["student_id"], req["student_user_id"])
     sec_probe = await _probe_security_passes(db, req["student_id"])
     custody_probe = await _probe_transport_dorm_custody(db, req["student_id"])
+    lab_probe = await _probe_lab_equipment_custody(db, req["student_id"])
 
     await db.execute(
         text(
@@ -1927,6 +2013,33 @@ async def reprobe_clearance_request(
                     "sgid": sg["id"],
                 },
             )
+        elif sg["station_code"] in ("LABS", "LABS_CUSTODY"):
+            if lab_probe["blocked"]:
+                new_dec = "HOLD_ACTIVE"
+            elif sg["decision"] == "HOLD_ACTIVE":
+                new_dec = "CLEARED"
+            else:
+                new_dec = sg["decision"]
+            await db.execute(
+                text(
+                    """
+                    UPDATE student_clearance_signoffs
+                    SET decision = :dec,
+                        auto_detected_hold_detail = :det,
+                        hold_amount = :hamt,
+                        decided_at = CASE WHEN :is_cleared THEN COALESCE(decided_at, NOW()) ELSE NULL END,
+                        updated_at = NOW()
+                    WHERE id = CAST(:sgid AS uuid)
+                    """
+                ),
+                {
+                    "dec": new_dec,
+                    "is_cleared": new_dec == "CLEARED",
+                    "det": lab_probe["detail_combined"],
+                    "hamt": lab_probe["hold_amount"],
+                    "sgid": sg["id"],
+                },
+            )
 
     eval_res = await _evaluate_and_finalize_request(
         db,
@@ -1946,6 +2059,7 @@ async def reprobe_clearance_request(
             "library": {**lib_probe, "hold_amount": float(lib_probe["hold_amount"])},
             "security": sec_probe,
             "transport_dorms": {**custody_probe, "hold_amount": float(custody_probe["hold_amount"])},
+            "labs_custody": {**lab_probe, "hold_amount": float(lab_probe["hold_amount"])},
         },
         "automation": eval_res,
     }
@@ -2089,7 +2203,10 @@ async def decide_clearance_station(
                 JOIN student_clearance_requests r ON r.id = sg.clearance_request_id
                 JOIN students s ON s.id = r.student_id
                 WHERE sg.clearance_request_id = CAST(:rid AS uuid)
-                  AND sg.station_code = :scode
+                  AND (
+                      sg.station_code = :scode
+                      OR (:scode = 'LABS' AND sg.station_code = 'LABS_CUSTODY')
+                  )
                 LIMIT 1
                 """
             ),
@@ -2201,6 +2318,29 @@ async def decide_clearance_station(
             hold_amt = Decimal("0.00")
         elif payload.decision == "HOLD_ACTIVE" and payload.hold_amount is None:
             hold_amt = custody_probe["hold_amount"]
+
+    # Hard Live Guard #4 (Phase P15): LABS / LABS_CUSTODY cannot be marked CLEARED while lab equipment
+    # is unreturned or has an unsettled damage fee in `asset_custody_assignments`.
+    if clean_code in ("LABS", "LABS_CUSTODY"):
+        lab_probe = await _probe_lab_equipment_custody(db, row["student_id"])
+        auto_detail = lab_probe["detail_combined"]
+        if payload.decision == "CLEARED" and lab_probe["blocked"]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "LAB_CUSTODY_UNRETURNED",
+                    "station_code": clean_code,
+                    "active_custody_count": lab_probe["active_custody_count"],
+                    "unsettled_damage_count": lab_probe["unsettled_damage_count"],
+                    "unpaid_damage_due": float(lab_probe["hold_amount"]),
+                    "message_ar": f"لا يمكن إخلاء طرف المعامل: {lab_probe['detail_ar']}",
+                    "message_en": f"Cannot mark {clean_code} as CLEARED: {lab_probe['detail_en']}",
+                },
+            )
+        if payload.decision == "CLEARED":
+            hold_amt = Decimal("0.00")
+        elif payload.decision == "HOLD_ACTIVE" and payload.hold_amount is None:
+            hold_amt = lab_probe["hold_amount"]
 
     if payload.decision == "CLEARED" and payload.hold_amount is None:
         hold_amt = Decimal("0.00")

@@ -68,6 +68,7 @@ import {
 import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
 import { AcademicHrAndPayrollHub } from "@/components/dashboard/AcademicHrAndPayrollHub";
+import { AssetsCustodyAndMaintenanceHub } from "@/components/dashboard/AssetsCustodyAndMaintenanceHub";
 import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
 import { CampusFacilitiesAndSecurityHub } from "@/components/dashboard/CampusFacilitiesAndSecurityHub";
 import { CampusServicesHub } from "@/components/dashboard/CampusServicesHub";
@@ -123,6 +124,7 @@ type ModuleId =
   | "canteen_wallet"
   | "campus_life_hub"
   | "facilities_security"
+  | "assets_maintenance"
   | "campus_services"
   | "clearance_release"
   | "users_roles"
@@ -195,6 +197,7 @@ const MODULE_NAV: Array<{
 
   // 6. Campus Operations & Platform
   { id: "campus_services", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Transport, Library, Dorms & Clinic", label_ar: "الخدمات الجامعية والمدرسية (النقل والمكتبة والسكن والعيادة)" },
+  { id: "assets_maintenance", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Assets, Custody, Store & QR Maintenance", label_ar: "الأصول الثابتة وعهد المعامل والمخازن وصيانة القاعات" },
   { id: "facilities_security", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Facilities & Campus Security", label_ar: "القاعات والأمن والبوابات" },
   { id: "campus_life_hub", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
   { id: "library_inventory", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية", moduleKey: "library" },
@@ -223,6 +226,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "finance_treasury",
     "finance_payables",
     "finance_assets_cc",
+    "assets_maintenance",
     "shareholders_equity",
     "corporate_teams",
     "academic_hr_payroll",
@@ -242,6 +246,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "finance_treasury",
     "finance_payables",
     "finance_assets_cc",
+    "assets_maintenance",
     "shareholders_equity",
     "corporate_teams",
     "academic_hr_payroll",
@@ -274,6 +279,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "approvals",
     "templates",
     "facilities_security",
+    "assets_maintenance",
   ]),
   ACADEMIC_COORDINATOR: new Set<ModuleId>([
     "academic_grades",
@@ -292,6 +298,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "attendance",
     "campus_life_hub",
     "facilities_security",
+    "assets_maintenance",
     "clearance_release",
     "approvals",
     "media",
@@ -343,6 +350,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
   ]),
   LIBRARIAN_STORE: new Set<ModuleId>([
     "campus_services",
+    "assets_maintenance",
     "library_inventory",
     "inventory_textbooks",
     "clearance_release",
@@ -350,6 +358,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
   ]),
   LIBRARIAN: new Set<ModuleId>([
     "campus_services",
+    "assets_maintenance",
     "library_inventory",
     "inventory_textbooks",
     "clearance_release",
@@ -357,6 +366,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
   ]),
   TRANSPORT_MANAGER: new Set<ModuleId>([
     "campus_services",
+    "assets_maintenance",
     "transport",
     "students",
     "attendance",
@@ -439,6 +449,13 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
       return hasPrefix("operations.transport") || hasPrefix("transport");
     case "facilities_security":
       return hasPrefix("facilities") || hasPrefix("security");
+    case "assets_maintenance":
+      return (
+        hasPrefix("assets") ||
+        hasPrefix("store") ||
+        hasPrefix("maintenance") ||
+        hasPrefix("facilities")
+      );
     case "campus_services":
       return (
         hasPrefix("transport") ||
@@ -1426,6 +1443,26 @@ export default function SchoolAdminDashboard({
         }
         return lang === "ar" ? "الفصول والمعامل وأمن البوابات" : "Classrooms, Labs & Gate Security";
       }
+      if (m.id === "assets_maintenance") {
+        if (institutionType === "COLLEGE_UNIVERSITY") {
+          return lang === "ar"
+            ? "🛠️ الأصول الجامعية وعهد المعامل والمكتبة وصيانة القاعات"
+            : "🛠️ University Assets, Lab Custody, Bookstore & QR Maintenance";
+        }
+        if (institutionType === "KINDERGARTEN_NURSERY") {
+          return lang === "ar"
+            ? "🛠️ أصول الروضة وحقائب التعلم والزي وصيانة القاعات"
+            : "🛠️ Playroom Assets, Learning Kits, Uniforms & Safety QR";
+        }
+        if (institutionType === "TRAINING_INSTITUTE") {
+          return lang === "ar"
+            ? "🛠️ أصول المعهد وعهد الورش والحقائب وصيانة القاعات"
+            : "🛠️ Workshop Assets, Lab Custody, Manuals & Hall QR";
+        }
+        return lang === "ar"
+          ? "🛠️ الأصول الثابتة وعهد المعامل والمخازن وصيانة القاعات"
+          : "🛠️ Assets, Lab Custody, Textbook/Uniform Store & QR Maintenance";
+      }
       if (m.id === "campus_services") {
         if (institutionType === "COLLEGE_UNIVERSITY") {
           return lang === "ar"
@@ -2127,6 +2164,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "canteen_wallet" && <LiveCampusLifeModulePanel mode="canteen_wallet" campusId={activeCampusId} />}
           {activeModule === "campus_life_hub" && <LiveCampusLifeModulePanel mode="campus_life_hub" campusId={activeCampusId} />}
           {activeModule === "facilities_security" && <CampusFacilitiesAndSecurityHub campusId={activeCampusId} />}
+          {activeModule === "assets_maintenance" && <AssetsCustodyAndMaintenanceHub />}
           {activeModule === "campus_services" && <CampusServicesHub />}
           {activeModule === "clearance_release" && <DigitalClearanceAndReleaseHub />}
 

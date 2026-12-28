@@ -411,6 +411,11 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.workload.view",
             "hr.payroll.manage",
             "hr.payroll.post_gl",
+            "assets.manage",
+            "assets.custody.manage",
+            "store.inventory.manage",
+            "maintenance.tickets.report",
+            "maintenance.tickets.manage",
         ],
     ),
     "REGISTRAR": (
@@ -462,6 +467,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "users.read",
             "users.create",
             "users.reset_password",
+            "assets.custody.manage",
+            "maintenance.tickets.report",
         ],
     ),
     "FINANCE_MANAGER": (
@@ -496,6 +503,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.workload.view",
             "hr.payroll.manage",
             "hr.payroll.post_gl",
+            "assets.manage",
+            "store.inventory.manage",
+            "maintenance.tickets.report",
         ],
     ),
     "ACCOUNTANT": (
@@ -528,6 +538,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.workload.view",
             "hr.payroll.manage",
             "hr.payroll.post_gl",
+            "assets.manage",
+            "store.inventory.manage",
         ],
     ),
     "HR_MANAGER": (
@@ -603,17 +615,32 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.workload.view",
             "cefr.attempts.write",
             "teams.licenses.read",
+            "maintenance.tickets.report",
         ],
     ),
     "TRANSPORT_MANAGER": (
         "Transport & Fleet Officer",
         "مشرف النقل والحافلات",
-        ["operations.transport.*", "attendance.bus_boarding.*", "clearance.signoff"],
+        [
+            "operations.transport.*",
+            "attendance.bus_boarding.*",
+            "clearance.signoff",
+            "maintenance.tickets.report",
+            "maintenance.tickets.manage",
+        ],
     ),
     "LIBRARIAN_STORE": (
         "Librarian & Storekeeper",
         "أمين المكتبة والمخازن",
-        ["operations.library.*", "operations.inventory.*", "library.read", "clearance.signoff"],
+        [
+            "operations.library.*",
+            "operations.inventory.*",
+            "library.read",
+            "clearance.signoff",
+            "assets.custody.manage",
+            "store.inventory.manage",
+            "maintenance.tickets.report",
+        ],
     ),
     "PARENT": (
         "Parent / Guardian",
@@ -683,6 +710,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "teams.licenses.read",
             "teams.seats.read",
             "teams.seats.write",
+            "maintenance.tickets.report",
         ],
     ),
 }
@@ -2102,6 +2130,185 @@ async def seed_tenant_database(
                                 "soc": vis_spec[10],
                             },
                         )
+
+        # ------------------------------------------------------------------
+        # Phase P15: Seed Facility Fixed Assets, Store SKUs & Sample QR Maintenance Tickets
+        # ------------------------------------------------------------------
+        has_p15_assets = (
+            await conn.execute(
+                text("SELECT to_regclass('public.facility_fixed_assets') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_p15_assets:
+            existing_assets_cnt = (
+                await conn.execute(text("SELECT COUNT(*)::int FROM facility_fixed_assets"))
+            ).scalar_one()
+            if int(existing_assets_cnt or 0) == 0:
+                first_room_id = (
+                    await conn.execute(
+                        text(
+                            """
+                            SELECT id::text FROM facility_rooms
+                            WHERE is_active = TRUE
+                            ORDER BY (room_type IN ('SCIENCE_LAB', 'COMPUTER_LAB')) DESC, created_at ASC
+                            LIMIT 1
+                            """
+                        )
+                    )
+                ).scalar_one_or_none()
+                second_room_id = (
+                    await conn.execute(
+                        text(
+                            """
+                            SELECT id::text FROM facility_rooms
+                            WHERE is_active = TRUE AND id::text <> COALESCE(:fid, '')
+                            ORDER BY created_at ASC
+                            LIMIT 1
+                            """
+                        ),
+                        {"fid": first_room_id or ""},
+                    )
+                ).scalar_one_or_none() or first_room_id
+
+                norm_inst_p15 = normalize_institution_type(institution_type or "K12_SCHOOL")
+                if norm_inst_p15 == "COLLEGE_UNIVERSITY":
+                    asset_rows = [
+                        ("AST-LAB-001", "SN-MIC-9001", "مجهر ضوئي بحثي متقدم", "Advanced Research Optical Microscope", "LAB_EQUIPMENT", first_room_id, "2025-09-01", 850000, 50000, 60, True),
+                        ("AST-LAB-002", "SN-OSC-4420", "جهاز راسم إشارة رقمي للمعامل", "Digital Storage Oscilloscope 200MHz", "LAB_EQUIPMENT", first_room_id, "2025-10-15", 620000, 40000, 60, True),
+                        ("AST-AV-003", "SN-PRJ-7712", "جهاز عرض ليزري لقاعة المحاضرات", "Lecture Hall Laser Projector 4K", "IT_AUDIOVISUAL", second_room_id, "2026-01-10", 480000, 30000, 48, False),
+                    ]
+                    store_rows = [
+                        ("BK-CS101", "المرجع الجامعي: هياكل البيانات والخوارزميات", "University Textbook: Data Structures & Algorithms", "TEXTBOOK", 12500, 45, 10),
+                        ("LAB-GLV-M", "قفازات ومعطف مختبر جامعي", "University Lab Coat & Safety Gloves Kit", "LAB_CONSUMABLE", 6500, 30, 8),
+                        ("SPR-PRJ-LMP", "مصباح احتياطي لجهاز العرض الليزري", "Replacement Laser Projector Lamp Module", "MAINTENANCE_SPARE", 35000, 6, 4),
+                    ]
+                    ticket_spec = ("MNT-2026-0001", "PROJECTOR", "HIGH", "ضعف إضاءة جهاز العرض في قاعة المحاضرات", "تم الإبلاغ عبر مسح رمز QR المثبت على باب القاعة.")
+                elif norm_inst_p15 == "KINDERGARTEN_NURSERY":
+                    asset_rows = [
+                        ("AST-KG-001", "SN-KG-101", "طقم مونتيسوري التعليمي الحسي", "Montessori Sensory Learning Kit", "SAFETY_MEDICAL", first_room_id, "2025-09-01", 180000, 10000, 36, True),
+                        ("AST-KG-002", "SN-KG-102", "جهاز تنقية هواء لغرفة الأطفال", "HEPA Nursery Room Air Purifier", "HVAC_ELECTRICAL", second_room_id, "2026-01-05", 220000, 20000, 48, False),
+                    ]
+                    store_rows = [
+                        ("UNI-KG-S", "الزي اليومي لرياض الأطفال (مقاس صغير)", "Nursery Daily Uniform Set (Small)", "UNIFORM", 8000, 40, 10),
+                        ("KIT-KG-ART", "حقيبة الأنشطة والألوان الآمنة للأطفال", "Child-Safe Early Learning & Art Kit", "STATIONERY", 4500, 55, 12),
+                    ]
+                    ticket_spec = ("MNT-2026-0001", "AC_HVAC", "MEDIUM", "فحص تكييف وتنقية هواء قاعة الروضة", "بلاغ صيانة وقائية عبر رمز QR للقاعة.")
+                elif norm_inst_p15 == "TRAINING_INSTITUTE":
+                    asset_rows = [
+                        ("AST-TRN-001", "SN-WRK-301", "حقيبة فحص الشبكات والألياف الضوئية", "Fiber & Network Diagnostics Toolkit", "LAB_EQUIPMENT", first_room_id, "2025-11-01", 450000, 30000, 48, True),
+                        ("AST-TRN-002", "SN-TRN-502", "شاشة عرض تفاعلية لقاعة التدريب", "Interactive Smart Display 75-inch", "IT_AUDIOVISUAL", second_room_id, "2026-01-15", 720000, 50000, 60, False),
+                    ]
+                    store_rows = [
+                        ("MAN-IT-01", "الحقيبة التدريبية المعتمدة لهندسة الشبكات", "Accredited Networking Workshop Manual", "TEXTBOOK", 9000, 35, 10),
+                        ("SPR-HDMI-01", "كابل عرض HDMI احتياطي للقاعات", "High-Speed HDMI 2.1 Training Hall Cable", "MAINTENANCE_SPARE", 4500, 12, 5),
+                    ]
+                    ticket_spec = ("MNT-2026-0001", "IT_NETWORK", "HIGH", "انقطاع منفذ الشبكة في معمل التدريب", "تم الإبلاغ عبر مسح رمز QR الخاص بالقاعة.")
+                else:
+                    asset_rows = [
+                        ("AST-SCH-001", "SN-SCI-3011", "مجهر مختبر العلوم المدرسي", "School Science Lab Binocular Microscope", "LAB_EQUIPMENT", first_room_id, "2025-09-01", 320000, 20000, 60, True),
+                        ("AST-SCH-002", "SN-KIT-2044", "حقيبة تجارب الروبوتات والبرمجة", "STEM Robotics & Electronics Lab Kit", "LAB_EQUIPMENT", first_room_id, "2025-10-01", 260000, 20000, 48, True),
+                        ("AST-SCH-003", "SN-PRJ-8820", "بروجكتر الفصل الذكي", "Smart Classroom Interactive Projector", "IT_AUDIOVISUAL", second_room_id, "2026-01-01", 390000, 30000, 48, False),
+                    ]
+                    store_rows = [
+                        ("TB-SCI-G10", "كتاب العلوم المتكاملة — الصف العاشر", "Integrated Science Textbook — Grade 10", "TEXTBOOK", 4500, 80, 15),
+                        ("UNI-SCH-M", "الزي المدرسي الرسمي (مقاس متوسط)", "Official School Uniform Set (Medium)", "UNIFORM", 11000, 50, 12),
+                        ("SPR-AC-CAP", "مكثف تكييف احتياطي للفصول", "Classroom Split-AC Replacement Capacitor", "MAINTENANCE_SPARE", 7500, 8, 4),
+                    ]
+                    ticket_spec = ("MNT-2026-0001", "AC_HVAC", "MEDIUM", "تنظيف فلاتر التكييف في الفصل الدراسي", "تم فتح البلاغ عبر مسح رمز QR الخاص بالغرفة.")
+
+                from datetime import date as _date
+
+                seeded_first_asset_id: str | None = None
+                for tag, serial, n_ar, n_en, cat, rid, pdate, cost, salvage, life_m, elig in asset_rows:
+                    aid = (
+                        await conn.execute(
+                            text(
+                                """
+                                INSERT INTO facility_fixed_assets (
+                                    asset_tag, serial_number, name_ar, name_en, category,
+                                    room_id, purchase_date, purchase_cost, salvage_value,
+                                    useful_life_months, condition_status, custody_eligible
+                                )
+                                VALUES (
+                                    :tag, :serial, :ar, :en, :cat,
+                                    CAST(:rid AS uuid), :pdate, :cost, :salvage,
+                                    :life_m, 'OPERATIONAL', :elig
+                                )
+                                ON CONFLICT (asset_tag) DO NOTHING
+                                RETURNING id::text
+                                """
+                            ),
+                            {
+                                "tag": tag,
+                                "serial": serial,
+                                "ar": n_ar,
+                                "en": n_en,
+                                "cat": cat,
+                                "rid": rid,
+                                "pdate": _date.fromisoformat(pdate) if pdate else None,
+                                "cost": cost,
+                                "salvage": salvage,
+                                "life_m": life_m,
+                                "elig": elig,
+                            },
+                        )
+                    ).scalar_one_or_none()
+                    if aid and seeded_first_asset_id is None:
+                        seeded_first_asset_id = aid
+
+                for sku, s_ar, s_en, s_cat, u_price, qty, reorder in store_rows:
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO campus_store_items (
+                                sku, name_ar, name_en, item_category,
+                                unit_price, stock_on_hand, reorder_threshold, is_active
+                            )
+                            VALUES (
+                                :sku, :ar, :en, :cat,
+                                :price, :qty, :reorder, TRUE
+                            )
+                            ON CONFLICT (sku) DO NOTHING
+                            """
+                        ),
+                        {
+                            "sku": sku,
+                            "ar": s_ar,
+                            "en": s_en,
+                            "cat": s_cat,
+                            "price": u_price,
+                            "qty": qty,
+                            "reorder": reorder,
+                        },
+                    )
+
+                if second_room_id:
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO room_maintenance_tickets (
+                                ticket_number, room_id, asset_id, issue_category,
+                                priority, title, description, reported_via_qr,
+                                reporter_name, status
+                            )
+                            VALUES (
+                                :tno, CAST(:rid AS uuid), CAST(:aid AS uuid), :icat,
+                                :prio, :title, :desc, TRUE,
+                                'Campus Facilities Inspector', 'OPEN'
+                            )
+                            ON CONFLICT (ticket_number) DO NOTHING
+                            """
+                        ),
+                        {
+                            "tno": ticket_spec[0],
+                            "rid": second_room_id,
+                            "aid": seeded_first_asset_id,
+                            "icat": ticket_spec[1],
+                            "prio": ticket_spec[2],
+                            "title": ticket_spec[3],
+                            "desc": ticket_spec[4],
+                        },
+                    )
 
     await engine.dispose()
 
