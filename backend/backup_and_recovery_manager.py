@@ -8,6 +8,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+
+def _run_cli_async(coro):
+    async def _runner():
+        try:
+            return await coro
+        finally:
+            import gc
+            from sqlalchemy.ext.asyncio import AsyncEngine
+            for obj in list(gc.get_objects()):
+                if isinstance(obj, AsyncEngine):
+                    try:
+                        await obj.dispose()
+                    except Exception:
+                        pass
+    return asyncio.run(_runner())
+
 import hashlib
 import json
 import os
@@ -875,12 +891,12 @@ def main() -> None:
         if not args.top_bundle:
             print("[ABORT] --bundle <path> is required with --restore-tenant.", file=sys.stderr)
             sys.exit(2)
-        res = asyncio.run(restore_school_from_bundle(slug=args.restore_tenant_slug, bundle_dir=args.top_bundle))
+        res = _run_cli_async(restore_school_from_bundle(slug=args.restore_tenant_slug, bundle_dir=args.top_bundle))
         print(json.dumps(res, indent=2))
         return
 
     if args.cmd == "backup-system":
-        bundle_dir = asyncio.run(backup_full_system(force_tier=args.tier))
+        bundle_dir = _run_cli_async(backup_full_system(force_tier=args.tier))
         ver = verify_backup_bundle(bundle_dir)
         print(f"[VERIFY] valid={ver['valid']} archives={ver['archives_passed']}/{ver['archives_checked']}")
         if not ver["valid"]:
@@ -898,7 +914,7 @@ def main() -> None:
             except Exception as exc:
                 print(f"[OFFSITE WARN] {exc}", file=sys.stderr)
     elif args.cmd == "backup-school":
-        asyncio.run(backup_single_school(slug=args.slug, tier=args.tier))
+        _run_cli_async(backup_single_school(slug=args.slug, tier=args.tier))
     elif args.cmd == "verify-backup":
         target = args.bundle
         if target is None:
@@ -918,13 +934,13 @@ def main() -> None:
         if not args.confirm:
             print("[ABORT] Refusing to restore school without --confirm flag.", file=sys.stderr)
             sys.exit(2)
-        res = asyncio.run(restore_school_from_bundle(slug=args.slug, bundle_dir=args.bundle))
+        res = _run_cli_async(restore_school_from_bundle(slug=args.slug, bundle_dir=args.bundle))
         print(json.dumps(res, indent=2))
     elif args.cmd == "restore-system":
         if not args.confirm:
             print("[ABORT] Refusing to restore full system without --confirm flag.", file=sys.stderr)
             sys.exit(2)
-        asyncio.run(restore_full_system(system_bundle_dir=args.bundle))
+        _run_cli_async(restore_full_system(system_bundle_dir=args.bundle))
     else:
         parser.print_help()
         sys.exit(2)

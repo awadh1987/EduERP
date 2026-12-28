@@ -12,6 +12,22 @@ Off-Site Object Storage Mirror (AWS S3 / Cloudflare R2 / MinIO) for Encrypted Ba
 from __future__ import annotations
 
 import asyncio
+
+def _run_cli_async(coro):
+    async def _runner():
+        try:
+            return await coro
+        finally:
+            import gc
+            from sqlalchemy.ext.asyncio import AsyncEngine
+            for obj in list(gc.get_objects()):
+                if isinstance(obj, AsyncEngine):
+                    try:
+                        await obj.dispose()
+                    except Exception:
+                        pass
+    return asyncio.run(_runner())
+
 import hashlib
 import ipaddress
 import logging
@@ -296,7 +312,7 @@ def sync_backups_to_offsite(
             loop = asyncio.get_running_loop()
             db_cfg = None  # Don't nest event loops; callers in async contexts pass config_override
         except RuntimeError:
-            db_cfg = asyncio.run(load_control_plane_s3_config())
+            db_cfg = _run_cli_async(load_control_plane_s3_config())
         if db_cfg:
             cfg = _load_runtime_config(db_cfg)
 
