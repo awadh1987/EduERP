@@ -619,13 +619,27 @@ async def upload_self_avatar(
     plat = await _resolve_platform_admin_row(request)
     if plat:
         row, ControlSessionLocal = plat
+        from app.modules.auth.router import (
+            MAX_AVATAR_BYTES,
+            MEDIA_BASE_URL,
+            MEDIA_ROOT,
+            store_confined_media_asset,
+        )
         try:
-            public_url, filename, _path, cleaned_old = store_user_avatar_bytes(
-                tenant_slug="platform",
+            public_url, path_obj, cleaned_old = store_confined_media_asset(
+                media_root=MEDIA_ROOT,
+                scope_prefix="platform",
+                category="avatars",
+                asset_prefix=f"avatar-{row['user_id'][:8]}",
                 raw_bytes=raw_bytes,
-                content_type=file.content_type,
-                old_avatar_url=row.get("avatar_url"),
+                content_type=file.content_type or "",
+                old_url=row.get("avatar_url"),
+                allow_svg=False,
+                allow_ico=False,
+                max_bytes=MAX_AVATAR_BYTES,
+                media_base_url=MEDIA_BASE_URL,
             )
+            filename = path_obj.name if hasattr(path_obj, "name") else str(path_obj)
         except ValueError as exc:
             code = (
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
@@ -682,10 +696,17 @@ async def delete_self_avatar(request: Request) -> dict[str, Any]:
     plat = await _resolve_platform_admin_row(request)
     if plat:
         row, ControlSessionLocal = plat
-        deleted_file = delete_stored_avatar_file(
-            tenant_slug="platform",
-            avatar_url=row.get("avatar_url"),
-        )
+        from app.modules.auth.router import MEDIA_BASE_URL, MEDIA_ROOT
+        old_url = (row.get("avatar_url") or "").strip()
+        deleted_file = False
+        prefix = f"{MEDIA_BASE_URL.rstrip('/')}/platform/avatars/"
+        if old_url.startswith(prefix):
+            fname = Path(old_url[len(prefix):]).name
+            target = (Path(MEDIA_ROOT) / "platform" / "avatars" / fname).resolve()
+            avatars_dir = (Path(MEDIA_ROOT) / "platform" / "avatars").resolve()
+            if target.parent == avatars_dir and target.is_file():
+                target.unlink(missing_ok=True)
+                deleted_file = True
         async with ControlSessionLocal() as ctrl_db:
             await ctrl_db.execute(
                 text("UPDATE platform_users SET avatar_url = NULL, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
