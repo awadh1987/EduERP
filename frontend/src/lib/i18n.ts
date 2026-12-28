@@ -151,6 +151,54 @@ export function LocaleProvider({
     }
   }, [locale, brand.brand_name_ar, brand.brand_name_en]);
 
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    if (window.location.pathname.startsWith("/super-admin") || brand.slug === "platform") return;
+
+    const isPlaceholder = (u?: string | null) => {
+      if (!u) return true;
+      const clean = u.trim().toLowerCase();
+      return (
+        !clean ||
+        clean.endsWith("/default-favicon.svg") ||
+        clean.endsWith("/default-school-logo.svg") ||
+        clean.endsWith("/favicon.svg") ||
+        clean.endsWith("/logo-light.svg") ||
+        clean === "/favicon.ico" ||
+        clean === "/brand/eduerp-logo.png" ||
+        clean === "/brand/eduerp-logo-128.png"
+      );
+    };
+
+    const targetIcon = !isPlaceholder(brand.favicon_url)
+      ? brand.favicon_url
+      : !isPlaceholder(brand.logo_light_url)
+        ? brand.logo_light_url
+        : null;
+
+    if (!targetIcon) return;
+
+    const upsertLink = (rel: string, href: string) => {
+      let el = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+      if (!el) {
+        el = document.createElement("link");
+        el.rel = rel;
+        document.head.appendChild(el);
+      }
+      if (el.getAttribute("href") !== href) {
+        el.href = href;
+      }
+    };
+
+    upsertLink("icon", targetIcon);
+    upsertLink("shortcut icon", targetIcon);
+    const appleHref =
+      brand.apple_touch_icon_url && !isPlaceholder(brand.apple_touch_icon_url)
+        ? brand.apple_touch_icon_url
+        : targetIcon;
+    upsertLink("apple-touch-icon", appleHref);
+  }, [brand.slug, brand.favicon_url, brand.logo_light_url, brand.apple_touch_icon_url]);
+
   const setLocale = useCallback((next: Locale) => setLocaleState(next), []);
   const toggleLocale = useCallback(
     () => setLocaleState((prev) => (prev === "ar" ? "en" : "ar")),

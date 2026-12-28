@@ -389,23 +389,41 @@ export async function generateMetadata(): Promise<Metadata> {
   const hasCustomTenantFavicon = Boolean(
     brand.favicon_url &&
       !brand.favicon_url.endsWith("/default-favicon.svg") &&
-      !brand.favicon_url.endsWith("/default-school-logo.svg"),
+      !brand.favicon_url.endsWith("/default-school-logo.svg") &&
+      !brand.favicon_url.endsWith("/favicon.svg") &&
+      brand.favicon_url !== "/favicon.ico",
   );
-  const tenantIco = hasCustomTenantFavicon ? brand.favicon_url : "/favicon.ico";
-  const tenantPng32 = "/brand/favicon-32x32.png";
+  const hasCustomTenantLogo = Boolean(
+    brand.logo_light_url &&
+      !brand.logo_light_url.endsWith("/default-school-logo.svg") &&
+      !brand.logo_light_url.endsWith("/logo-light.svg") &&
+      brand.logo_light_url !== "/brand/eduerp-logo.png" &&
+      brand.logo_light_url !== "/brand/eduerp-logo-128.png",
+  );
+  const preferredTenantIcon = hasCustomTenantFavicon
+    ? brand.favicon_url
+    : hasCustomTenantLogo
+      ? brand.logo_light_url
+      : "/favicon.ico";
+  const tenantIco = preferredTenantIcon;
+  const tenantPng32 = hasCustomTenantFavicon || hasCustomTenantLogo ? preferredTenantIcon : "/brand/favicon-32x32.png";
   const tenantAppleIcon =
     brand.apple_touch_icon_url && isRasterImageUrl(brand.apple_touch_icon_url)
       ? brand.apple_touch_icon_url
-      : "/brand/apple-touch-icon.png";
+      : hasCustomTenantLogo && isRasterImageUrl(brand.logo_light_url)
+        ? brand.logo_light_url
+        : "/brand/apple-touch-icon.png";
 
-  const iconList: Array<{ url: string; sizes?: string; type?: string }> = [
-    { url: tenantIco, sizes: "any" },
-    { url: tenantPng32, type: "image/png", sizes: "32x32" },
-  ];
-  if (brand.favicon_url && brand.favicon_url.toLowerCase().endsWith(".svg")) {
-    iconList.push({ url: brand.favicon_url, type: "image/svg+xml" });
-  } else if (brand.favicon_url && isRasterImageUrl(brand.favicon_url)) {
-    iconList.push({ url: brand.favicon_url, type: resolveRasterMimeType(brand.favicon_url) });
+  const iconList: Array<{ url: string; sizes?: string; type?: string }> = [];
+  if (preferredTenantIcon.toLowerCase().endsWith(".svg")) {
+    iconList.push({ url: preferredTenantIcon, type: "image/svg+xml" });
+  } else if (isRasterImageUrl(preferredTenantIcon)) {
+    iconList.push({ url: preferredTenantIcon, type: resolveRasterMimeType(preferredTenantIcon) });
+  } else {
+    iconList.push({ url: tenantIco, sizes: "any" });
+  }
+  if (!hasCustomTenantFavicon && !hasCustomTenantLogo) {
+    iconList.push({ url: tenantPng32, type: "image/png", sizes: "32x32" });
   }
 
   return {

@@ -76,6 +76,10 @@ export interface SchoolTenantSummary {
   edge_kit_entitled?: boolean;
   storage_quota_mb: number;
   currency_code?: string;
+  logo_light_url?: string | null;
+  effective_logo_url?: string | null;
+  has_custom_logo?: boolean;
+  branding_config?: Record<string, unknown>;
   created_at: string;
 }
 
@@ -289,6 +293,9 @@ export default function SuperAdminDashboard({
   });
   const [editTenantBusy, setEditTenantBusy] = useState(false);
   const [editTenantError, setEditTenantError] = useState<string | null>(null);
+  const [editTenantLogoBusy, setEditTenantLogoBusy] = useState(false);
+  const [editTenantLogoUrl, setEditTenantLogoUrl] = useState<string | null>(null);
+  const [provisionLogoFile, setProvisionLogoFile] = useState<File | null>(null);
   const [archivingTenant, setArchivingTenant] = useState<SchoolTenantSummary | null>(null);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -557,9 +564,27 @@ export default function SuperAdminDashboard({
     });
   }, [platformUsers, userSearch, userStatusFilter]);
 
+  function resolveSchoolLogo(school: SchoolTenantSummary): string {
+    const raw =
+      school.effective_logo_url ||
+      school.logo_light_url ||
+      (typeof school.branding_config?.logo_light_url === "string"
+        ? school.branding_config.logo_light_url
+        : null);
+    if (
+      raw &&
+      !raw.endsWith("/default-school-logo.svg") &&
+      !raw.endsWith("/logo-light.svg")
+    ) {
+      return raw;
+    }
+    return "/brand/eduerp-logo-128.png";
+  }
+
   function openEditTenant(school: SchoolTenantSummary) {
     setEditTenantError(null);
     setEditingTenant(school);
+    setEditTenantLogoUrl(resolveSchoolLogo(school));
     setEditTenantForm({
       name_en: school.name_en,
       name_ar: school.name_ar,
@@ -571,6 +596,46 @@ export default function SuperAdminDashboard({
       hide_platform_branding: Boolean(school.hide_platform_branding),
       edge_kit_entitled: Boolean(school.edge_kit_entitled),
     });
+  }
+
+  async function handleSuperAdminUploadTenantLogo(slug: string, file: File | null) {
+    if (!file) return;
+    setEditTenantLogoBusy(true);
+    setEditTenantError(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await clientApiFetch<{ url?: string; public_url?: string }>(
+        `/api/v1/super-admin/tenants/${encodeURIComponent(slug)}/branding/assets/logo-light`,
+        { method: "POST", locale, body: fd },
+      );
+      const uploadedUrl = res.url || res.public_url || null;
+      if (uploadedUrl) {
+        setEditTenantLogoUrl(uploadedUrl);
+        setSchools((prev) =>
+          prev.map((s) =>
+            s.slug === slug
+              ? {
+                  ...s,
+                  logo_light_url: uploadedUrl,
+                  effective_logo_url: uploadedUrl,
+                  has_custom_logo: true,
+                }
+              : s,
+          ),
+        );
+      }
+      await refreshTenants();
+      setOpsBanner(
+        isAr
+          ? `تم رفع الشعار الرسمي للمنشأة (${slug}) ومزامنته مع قاعدة البيانات والكاش.`
+          : `Uploaded official brand logo for "${slug}" and synced to control plane & tenant DB.`,
+      );
+    } catch (err: unknown) {
+      setEditTenantError(err instanceof Error ? err.message : "Failed to upload tenant logo.");
+    } finally {
+      setEditTenantLogoBusy(false);
+    }
   }
 
   async function handleToggleEdgeKitEntitlement(school: SchoolTenantSummary) {
@@ -929,8 +994,18 @@ export default function SuperAdminDashboard({
             : null,
         }),
       });
+      const createdSlug = form.slug.trim().toLowerCase();
+      if (provisionLogoFile && createdSlug) {
+        const fd = new FormData();
+        fd.append("file", provisionLogoFile);
+        await clientApiFetch(
+          `/api/v1/super-admin/tenants/${encodeURIComponent(createdSlug)}/branding/assets/logo-light`,
+          { method: "POST", locale, body: fd },
+        ).catch(() => {});
+      }
       await refreshTenants();
       provisionDraft.clearDraft(initialProvisionForm);
+      setProvisionLogoFile(null);
       setUseExternalDb(false);
       setShowProvisionModal(false);
       setOpsBanner(isAr ? "تم إنشاء المؤسسة التعليمية بنجاح." : "Educational institution registered.");
@@ -1558,8 +1633,27 @@ export default function SuperAdminDashboard({
                           />
                         </td>
                         <td className="px-5 py-3.5">
-                          <div className="font-semibold">{isAr ? school.name_ar : school.name_en}</div>
-                          <div className="text-xs text-slate-500">{isAr ? school.name_en : school.name_ar}</div>
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1 shadow-2xs dark:border-white/15">
+                              <img
+                                src={resolveSchoolLogo(school)}
+                                alt={isAr ? school.name_ar : school.name_en}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  const img = e.currentTarget;
+                                  if (!img.dataset.fallback) {
+                                    img.dataset.fallback = "1";
+                                    img.src = "/brand/eduerp-logo-128.png";
+                                  }
+                                }}
+                                className="h-full w-full object-contain"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-semibold">{isAr ? school.name_ar : school.name_en}</div>
+                              <div className="text-xs text-slate-500">{isAr ? school.name_en : school.name_ar}</div>
+                            </div>
+                          </div>
                         </td>
                         <td className="px-5 py-3.5 font-mono text-xs">
                           <a href={`https://${school.slug}.${baseDomain}`} target="_blank" rel="noreferrer" className="text-indigo-700 hover:underline">
@@ -1749,6 +1843,31 @@ export default function SuperAdminDashboard({
           <input id="sa-provision-currency" name="currency_code" value={form.currency_code} onChange={(e) => setForm({ ...form, currency_code: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} className="rounded-lg border px-3 py-2 font-mono" />
           <input id="sa-provision-storage-quota" name="storage_quota_mb" type="number" value={form.storage_quota_mb} onChange={(e) => setForm({ ...form, storage_quota_mb: Number(e.target.value) || 5120 })} className="rounded-lg border px-3 py-2" />
         </div>
+        <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 p-3 text-xs dark:border-white/15 dark:bg-slate-800/40">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-slate-700 dark:text-slate-200">
+                {isAr ? "الشعار الرسمي للمؤسسة (اختياري)" : "Official Institution Logo (Optional)"}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {provisionLogoFile
+                  ? provisionLogoFile.name
+                  : isAr
+                    ? "PNG / JPG / WebP / SVG بحد أقصى 2MB"
+                    : "PNG / JPG / WebP / SVG up to 2MB"}
+              </div>
+            </div>
+            <label className="cursor-pointer rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-500/30 dark:bg-slate-900 dark:text-indigo-300">
+              {isAr ? "اختيار شعار" : "Choose Logo"}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                className="hidden"
+                onChange={(e) => setProvisionLogoFile(e.target.files?.[0] || null)}
+              />
+            </label>
+          </div>
+        </div>
         <label htmlFor="sa-provision-hide-branding" className="flex items-center gap-2 text-xs">
           <input id="sa-provision-hide-branding" name="hide_platform_branding" type="checkbox" checked={form.hide_platform_branding} onChange={(e) => setForm({ ...form, hide_platform_branding: e.target.checked })} />
           <span>{isAr ? "تفعيل الهوية البيضاء الكاملة" : "Enable Full White-Label"}</span>
@@ -1783,6 +1902,58 @@ export default function SuperAdminDashboard({
         error={editTenantError}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
+          {editingTenant && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3 sm:col-span-2 dark:border-white/10 dark:bg-slate-800/50">
+              <div className="flex items-center gap-3">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+                  <img
+                    src={editTenantLogoUrl || resolveSchoolLogo(editingTenant)}
+                    alt={editingTenant.name_en}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallback) {
+                        img.dataset.fallback = "1";
+                        img.src = "/brand/eduerp-logo-128.png";
+                      }
+                    }}
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+                <div>
+                  <div className="font-bold text-slate-800 dark:text-slate-100">
+                    {isAr ? "الشعار الرسمي للمؤسسة (تحديث فوري ثنائي الاتجاه)" : "Official Tenant Brand Logo (Two-Way Sync)"}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {isAr
+                      ? "PNG / JPG / WebP / SVG ≤ 2MB · ينعكس تلقائياً في PDF والواجهات والأيقونة"
+                      : "PNG / JPG / WebP / SVG ≤ 2MB · Auto-syncs across PDFs, Portals & Favicon"}
+                  </div>
+                </div>
+              </div>
+              <label className="cursor-pointer rounded-lg bg-indigo-600 px-3.5 py-2 font-bold text-white shadow-2xs hover:bg-indigo-700">
+                {editTenantLogoBusy
+                  ? isAr
+                    ? "جاري الرفع..."
+                    : "Uploading..."
+                  : isAr
+                    ? "رفع / تغيير الشعار"
+                    : "Upload / Change Logo"}
+                <input
+                  id="sa-edit-tenant-logo-file"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  disabled={editTenantLogoBusy}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    e.target.value = "";
+                    void handleSuperAdminUploadTenantLogo(editingTenant.slug, f);
+                  }}
+                />
+              </label>
+            </div>
+          )}
           <label htmlFor="sa-edit-tenant-name-en" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "الاسم بالإنجليزية" : "Name (EN)"}</span>
             <input id="sa-edit-tenant-name-en" name="edit_name_en" required value={editTenantForm.name_en} onChange={(e) => setEditTenantForm({ ...editTenantForm, name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
@@ -1855,15 +2026,32 @@ export default function SuperAdminDashboard({
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-[110] flex justify-end bg-slate-950/50 backdrop-blur-xs">
           <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-white/10">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {isAr
-                    ? `فاحص سياسة المنشأة والوحدات (${policyDrawerTenant.slug})`
-                    : `Tenant Policy & Module Inspector (${policyDrawerTenant.slug})`}
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  {isAr ? policyDrawerTenant.name_ar : policyDrawerTenant.name_en}
-                </p>
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-white/15">
+                  <img
+                    src={resolveSchoolLogo(policyDrawerTenant)}
+                    alt={policyDrawerTenant.name_en}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallback) {
+                        img.dataset.fallback = "1";
+                        img.src = "/brand/eduerp-logo-128.png";
+                      }
+                    }}
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    {isAr
+                      ? `فاحص سياسة المنشأة والوحدات (${policyDrawerTenant.slug})`
+                      : `Tenant Policy & Module Inspector (${policyDrawerTenant.slug})`}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isAr ? policyDrawerTenant.name_ar : policyDrawerTenant.name_en}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"

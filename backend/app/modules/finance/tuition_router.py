@@ -3158,21 +3158,59 @@ async def export_student_account_statement(
             headers={"Content-Disposition": f'attachment; filename="statement_{adm}.csv"'},
         )
 
-    direction = "rtl" if lang == "ar" else "ltr"
-    title = "كشف حساب الطالب" if lang == "ar" else "Student Account Statement"
-    rows_html = "".join(
-        f"<tr><td>{e['date']}</td><td>{e['ref_no']}</td><td>{e['description_ar'] if lang == 'ar' else e['description_en']}</td>"
-        f"<td>{e['debit']:.2f}</td><td>{e['credit']:.2f}</td><td><b>{e['running_balance']:.2f}</b></td></tr>"
-        for e in stmt["entries"]
+    from app.modules.documents.pdf_engine import render_branded_pdf
+
+    is_ar = lang == "ar"
+    student_name = stmt["student"]["full_name_ar"] if is_ar else stmt["student"]["full_name_en"]
+    rendered = await render_branded_pdf(
+        db=db,
+        tenant=tenant,
+        doc_type="STUDENT_ACCOUNT_STATEMENT",
+        title_en=f"Student Account Statement — {stmt['student']['full_name_en']}",
+        title_ar=f"كشف حساب الطالب — {stmt['student']['full_name_ar']}",
+        locale=lang,
+        issued_to=student_name,
+        document_no=f"STMT-{adm}",
+        entity_id=str(student_id),
+        key_values=[
+            ("الرقم الأكاديمي" if is_ar else "Admission No", str(adm)),
+            ("العملة" if is_ar else "Currency", str(stmt["currency_code"])),
+            (
+                "الرصيد الختامي" if is_ar else "Closing AR Balance",
+                f"{stmt['closing_ar_balance']:.2f} {stmt['currency_code']}",
+            ),
+            (
+                "الرصيد الدائن المقدم" if is_ar else "Advance Credit",
+                f"{stmt['advance_credit_balance']:.2f} {stmt['currency_code']}",
+            ),
+        ],
+        table_columns=(
+            ["التاريخ", "المرجع", "البيان", "مدين", "دائن", "الرصيد"]
+            if is_ar
+            else ["Date", "Ref", "Description", "Debit", "Credit", "Balance"]
+        ),
+        table_rows=[
+            [
+                e["date"],
+                e["ref_no"],
+                e["description_ar"] if is_ar else e["description_en"],
+                f"{e['debit']:.2f}",
+                f"{e['credit']:.2f}",
+                f"{e['running_balance']:.2f}",
+            ]
+            for e in stmt["entries"]
+        ],
+        record_verification=True,
+        created_by=current_user.user_id,
     )
-    html = f"""<!doctype html><html dir="{direction}"><head><meta charset="utf-8"><style>
-    body{{font-family:sans-serif;padding:24px;color:#0f172a}}table{{width:100%;border-collapse:collapse;margin-top:16px}}
-    th,td{{border:1px solid #cbd5e1;padding:8px;text-align:start;font-size:12px}}th{{background:#f1f5f9}}
-    </style></head><body><h2>{title} — {stmt['student']['full_name_ar'] if lang=='ar' else stmt['student']['full_name_en']} ({adm})</h2>
-    <p>Closing Balance: <b>{stmt['closing_ar_balance']:.2f} {stmt['currency_code']}</b> | Advance Credit: <b>{stmt['advance_credit_balance']:.2f}</b></p>
-    <table><thead><tr><th>Date</th><th>Ref</th><th>Description</th><th>Debit</th><th>Credit</th><th>Balance</th></tr></thead>
-    <tbody>{rows_html}</tbody></table></body></html>"""
-    return _render_html_to_pdf_or_html(html, f"statement_{adm}_{lang}")
+    return Response(
+        content=rendered.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="statement_{adm}_{lang}.pdf"',
+            "X-Document-Verification-Token": rendered.verification_token or "",
+        },
+    )
 
 
 @tuition_router.get("/reports/ar-aging/export")
@@ -3214,18 +3252,45 @@ async def export_ar_aging_report(
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="ar_aging_{report["as_of_date"]}.csv"'},
         )
-    rows_html = "".join(
-        f"<tr><td>{it['invoice_no']}</td><td>{it['student_name_en']}</td><td>{it['due_date']}</td><td>{it['days_overdue']}</td><td>{it['bucket']}</td><td>{it['open_base_amount']:.2f}</td></tr>"
-        for it in report["items"]
+    from app.modules.documents.pdf_engine import render_branded_pdf
+
+    rendered = await render_branded_pdf(
+        db=db,
+        tenant=tenant,
+        doc_type="AR_AGING_REPORT",
+        title_en=f"AR Aging Report as of {report['as_of_date']}",
+        title_ar=f"تقرير أعمار الذمم المدينة حتى {report['as_of_date']}",
+        locale="ar",
+        campus_id=str(eff_campus) if eff_campus else None,
+        document_no=f"AR-AGING-{report['as_of_date']}",
+        key_values=[
+            ("تاريخ التقرير / As Of", str(report["as_of_date"])),
+            ("إجمالي الذمم / Total Receivable", f"{report['total_receivable']:.2f} {report['base_currency']}"),
+        ],
+        table_columns=["Invoice", "Student", "Due Date", "Days Overdue", "Bucket", "Open Balance"],
+        table_rows=[
+            [
+                it["invoice_no"],
+                it["student_name_ar"] or it["student_name_en"],
+                it["due_date"],
+                str(it["days_overdue"]),
+                it["bucket"],
+                f"{it['open_base_amount']:.2f} {report['base_currency']}",
+            ]
+            for it in report["items"]
+        ],
+        landscape=True,
+        record_verification=True,
+        created_by=current_user.user_id,
     )
-    html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
-    body{{font-family:sans-serif;padding:24px}}table{{width:100%;border-collapse:collapse}}
-    th,td{{border:1px solid #cbd5e1;padding:8px;font-size:12px}}th{{background:#f1f5f9}}
-    </style></head><body><h2>AR Aging Report as of {report['as_of_date']} ({report['base_currency']})</h2>
-    <p>Total Receivable: <b>{report['total_receivable']:.2f}</b></p>
-    <table><thead><tr><th>Invoice</th><th>Student</th><th>Due Date</th><th>Days Overdue</th><th>Bucket</th><th>Open Balance</th></tr></thead>
-    <tbody>{rows_html}</tbody></table></body></html>"""
-    return _render_html_to_pdf_or_html(html, f"ar_aging_{report['as_of_date']}")
+    return Response(
+        content=rendered.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="ar_aging_{report["as_of_date"]}.pdf"',
+            "X-Document-Verification-Token": rendered.verification_token or "",
+        },
+    )
 
 
 # ------------------------------------------------------------------

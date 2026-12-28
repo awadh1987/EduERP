@@ -1200,6 +1200,12 @@ export default function SchoolAdminDashboard({
       const uploadedUrl = res.url || res.public_url || "";
       if (assetType === "logo-light" && uploadedUrl) {
         updateBrandMeta({ logo_light_url: uploadedUrl });
+      } else if (assetType === "logo-dark" && uploadedUrl) {
+        updateBrandMeta({ logo_dark_url: uploadedUrl });
+      } else if (assetType === "favicon" && uploadedUrl) {
+        updateBrandMeta({ favicon_url: uploadedUrl });
+      } else if (assetType === "touch-icon" && uploadedUrl) {
+        updateBrandMeta({ apple_touch_icon_url: uploadedUrl });
       } else if (assetType === "stamp" && uploadedUrl) {
         setDocBrandForm((prev) => ({ ...prev, official_stamp_url: uploadedUrl }));
         updateBrandMeta({ official_stamp_url: uploadedUrl });

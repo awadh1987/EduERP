@@ -365,10 +365,27 @@ async def get_public_branding(
         }
 
     out = {"slug": tenant.slug, "institution_type": tenant.institution_type, **dict(row)}
-    if not out.get("logo_light_url") or str(out["logo_light_url"]).endswith("/default-school-logo.svg"):
+    raw_logo = out.get("logo_light_url")
+    has_custom_logo = bool(
+        raw_logo
+        and not str(raw_logo).endswith(("/default-school-logo.svg", "/logo-light.svg"))
+        and str(raw_logo) != "/brand/eduerp-logo.png"
+    )
+    if not has_custom_logo:
         out["logo_light_url"] = "/brand/eduerp-logo.png"
-    if not out.get("favicon_url") or str(out["favicon_url"]).endswith("/default-favicon.svg"):
-        out["favicon_url"] = "/favicon.ico"
+    out["effective_logo_url"] = out["logo_light_url"]
+    out["has_custom_logo"] = has_custom_logo
+
+    raw_fav = out.get("favicon_url")
+    has_custom_favicon = bool(
+        raw_fav
+        and not str(raw_fav).endswith(("/default-favicon.svg", "/default-school-logo.svg", "/favicon.svg"))
+        and str(raw_fav) != "/favicon.ico"
+    )
+    if not has_custom_favicon:
+        out["favicon_url"] = out["logo_light_url"] if has_custom_logo else "/favicon.ico"
+    out["effective_favicon_url"] = out["favicon_url"]
+    out["has_custom_favicon"] = has_custom_favicon or has_custom_logo
     return out
 
 
@@ -504,12 +521,14 @@ async def upload_brand_asset(
         ).mappings().first()
         old_url = existing_row["old_url"] if existing_row else None
 
+    active_media_root = Path(os.getenv("MEDIA_ROOT") or MEDIA_ROOT)
+    asset_prefix = "logo-light" if normalized_type == "logo" else normalized_type
     try:
         public_url, saved_path, cleaned_old = store_confined_media_asset(
-            media_root=MEDIA_ROOT,
+            media_root=active_media_root,
             scope_prefix=tenant.slug,
             category="branding",
-            asset_prefix=normalized_type,
+            asset_prefix=asset_prefix,
             raw_bytes=raw_bytes,
             content_type=file.content_type or "",
             old_url=old_url,
@@ -518,7 +537,7 @@ async def upload_brand_asset(
             max_bytes=MAX_BRANDING_ASSET_BYTES,
             media_base_url=MEDIA_BASE_URL,
         )
-        if not saved_path.resolve().is_relative_to(MEDIA_ROOT.resolve()):
+        if not saved_path.resolve().is_relative_to(active_media_root.resolve()):
             raise ValueError("Uploaded asset path escaped MEDIA_ROOT boundary.")
     except ValueError as exc:
         code = (
@@ -572,18 +591,26 @@ async def upload_brand_asset(
                     {"url": public_url},
                 )
 
-    # Sync tenant branding asset URL to control plane tenants.branding_config
+    await db.commit()
+
+    # Sync tenant branding asset URL two-way to control plane tenants.branding_config + top-level columns
+    extra_col_sql = ""
+    if column_name == "favicon_url":
+        extra_col_sql = ", favicon_url = :url"
+    elif column_name == "official_stamp_url":
+        extra_col_sql = ", stamp_image_url = :url"
+
     async with ControlSessionLocal() as ctrl_db:
         await ctrl_db.execute(
             text(
-                """
+                f"""
                 UPDATE tenants
                 SET branding_config = jsonb_set(
-                    COALESCE(branding_config, '{}'::jsonb),
+                    COALESCE(branding_config, '{{}}'::jsonb),
                     ARRAY[:key],
                     to_jsonb(CAST(:url AS text)),
                     true
-                ),
+                ){extra_col_sql},
                 updated_at = NOW()
                 WHERE id = CAST(:tid AS uuid)
                 """
@@ -592,7 +619,11 @@ async def upload_brand_asset(
         )
         await ctrl_db.commit()
 
-    await invalidate_tenant_cache(tenant.slug, tenant.custom_domain)
+    await invalidate_tenant_cache(
+        slug=tenant.slug,
+        custom_domain=tenant.custom_domain,
+        tenant_id=tenant.tenant_id,
+    )
     return {
         "branding_scope": "tenant",
         "tenant_slug": tenant.slug,

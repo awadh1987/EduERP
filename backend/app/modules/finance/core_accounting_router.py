@@ -75,6 +75,45 @@ def _csv_response(filename: str, headers: list[str], rows: list[list[Any]]) -> R
     )
 
 
+async def _branded_pdf_table_response(
+    db: AsyncSession,
+    tenant: TenantContext,
+    filename: str,
+    title: str,
+    subtitle: str,
+    headers: list[str],
+    rows: list[list[Any]],
+    footer_note: str = "",
+) -> Response:
+    """Renders an official tenant-branded financial statement PDF with real tenant logo via pdf_engine."""
+    from app.modules.documents.pdf_engine import render_branded_pdf
+
+    rendered = await render_branded_pdf(
+        db=db,
+        tenant=tenant,
+        doc_type="FINANCIAL_REPORT",
+        title_en=title,
+        title_ar=title,
+        subtitle_en=subtitle,
+        subtitle_ar=subtitle,
+        locale="en",
+        document_no=filename.replace(".pdf", "").upper()[:40],
+        table_columns=headers,
+        table_rows=rows,
+        body_html=f"<p style='font-weight:700;margin-top:8pt'>{html.escape(footer_note)}</p>" if footer_note else None,
+        landscape=True,
+        record_verification=True,
+    )
+    return Response(
+        content=rendered.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "X-Document-Verification-Token": rendered.verification_token or "",
+        },
+    )
+
+
 def _pdf_table_response(
     filename: str,
     title: str,
@@ -805,7 +844,9 @@ async def export_trial_balance_report(
     fname = f"trial_balance_{rep['as_of_date']}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         "Trial Balance",
         f"As of {rep['as_of_date']} · Currency: {rep['base_currency']} · Balanced: {'YES' if rep['is_balanced'] else 'NO'}",
@@ -870,7 +911,9 @@ async def export_income_statement_report(
     fname = f"income_statement_{start_date}_{end_date}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         "Income Statement (Profit & Loss)",
         f"Period: {start_date} to {end_date} · Currency: {rep['base_currency']} · Margin: {rep['profit_margin_pct']:.1f}%",
@@ -912,7 +955,9 @@ async def export_balance_sheet_report(
     fname = f"balance_sheet_{rep['as_of_date']}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         "Balance Sheet (Statement of Financial Position)",
         f"As of {rep['as_of_date']} · Currency: {rep['base_currency']} · Balanced: {'YES' if rep['is_balanced'] else 'NO'}",
@@ -955,7 +1000,9 @@ async def export_cash_flow_report(
     fname = f"cash_flow_{start_date}_{end_date}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         "Cash Flow Statement (IAS 7)",
         f"Period: {start_date} to {end_date} · Currency: {rep['base_currency']} · Reconciled: {'YES' if rep['is_reconciled'] else 'NO'}",
@@ -1008,7 +1055,9 @@ async def export_equity_changes_report(
     fname = f"equity_changes_{start_date}_{end_date}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         "Statement of Changes in Equity",
         f"Period: {start_date} to {end_date} · Currency: {rep['base_currency']}",
@@ -1054,7 +1103,9 @@ async def export_account_ledger_report(
     fname = f"account_ledger_{rep['account_code']}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         f"Account Ledger — {rep['account_code']} {rep['name_en']}",
         f"Currency: {rep['base_currency']} · Opening: {rep['opening_balance']:.2f} · Closing: {rep['closing_balance']:.2f}",
@@ -1567,7 +1618,9 @@ async def export_vendor_statement(
     fname = f"vendor_statement_{vcode}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         f"Vendor Statement — {vcode} {stmt['vendor']['name_en']}",
         f"Currency: {stmt['base_currency']} · Open Payable: {stmt['closing_balance']:.2f}",
@@ -1612,7 +1665,9 @@ async def export_ap_aging_report(
     fname = f"ap_aging_{rep['as_of_date']}.{format}"
     if format == "csv":
         return _csv_response(fname, headers, rows)
-    return _pdf_table_response(
+    return await _branded_pdf_table_response(
+        db,
+        tenant,
         fname,
         "Accounts Payable Aging Report",
         f"As of {rep['as_of_date']} · Currency: {rep['base_currency']} · Total Payable: {rep['total_payable']:.2f}",

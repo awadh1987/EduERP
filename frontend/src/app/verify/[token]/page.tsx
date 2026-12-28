@@ -24,6 +24,10 @@ interface PublicDocumentVerificationResult {
   campus_name_en?: string | null;
   campus_name_ar?: string | null;
   school_slug?: string | null;
+  institution_logo_url?: string | null;
+  logo_light_url?: string | null;
+  brand_name_ar?: string | null;
+  brand_name_en?: string | null;
 }
 
 export default function PublicDocumentVerifyPage() {
@@ -67,18 +71,43 @@ export default function PublicDocumentVerifyPage() {
   }, [token, locale, isAr]);
 
   const isValid = Boolean(result?.valid);
+  const rawLogo = result?.institution_logo_url || result?.logo_light_url || brand.logo_light_url;
+  const effectiveLogo =
+    rawLogo && !rawLogo.endsWith("/default-school-logo.svg") && !rawLogo.endsWith("/logo-light.svg")
+      ? rawLogo
+      : "/brand/eduerp-logo-128.png";
+  const instDisplayName = isAr
+    ? result?.brand_name_ar || brand.brand_name_ar
+    : result?.brand_name_en || brand.brand_name_en;
 
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 px-6 py-12 text-slate-900">
       <div className="mx-auto max-w-2xl space-y-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-xs font-bold text-indigo-700">
-              {isAr ? brand.brand_name_ar : brand.brand_name_en}
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+              <img
+                src={effectiveLogo}
+                alt={instDisplayName}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (!img.dataset.fallback) {
+                    img.dataset.fallback = "1";
+                    img.src = "/brand/eduerp-logo-128.png";
+                  }
+                }}
+                className="h-full w-full object-contain"
+              />
             </div>
-            <h1 className="text-2xl font-bold">
-              {isAr ? "التحقق الرسمي من الوثائق (QR)" : "Official Document QR Verification"}
-            </h1>
+            <div>
+              <div className="text-xs font-bold text-indigo-700">
+                {instDisplayName}
+              </div>
+              <h1 className="text-2xl font-bold">
+                {isAr ? "التحقق الرسمي من الوثائق (QR)" : "Official Document QR Verification"}
+              </h1>
+            </div>
           </div>
           <button
             type="button"

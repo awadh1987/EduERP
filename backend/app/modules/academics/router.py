@@ -194,10 +194,13 @@ def _safe_weasyprint_url_fetcher(url: str) -> dict[str, Any]:
     """Blocks SSRF & arbitrary file reads when WeasyPrint resolves embedded images."""
     from weasyprint import default_url_fetcher
 
+    if url.startswith("data:image/"):
+        return default_url_fetcher(url)
     parsed = urlparse(url)
     if parsed.scheme == "file":
         candidate = Path(parsed.path).resolve()
-        if not candidate.is_relative_to(MEDIA_ROOT):
+        active_root = Path(os.getenv("MEDIA_ROOT") or MEDIA_ROOT).resolve()
+        if not candidate.is_relative_to(active_root) and not candidate.is_relative_to(MEDIA_ROOT.resolve()):
             raise ValueError("Blocked local file access outside MEDIA_ROOT.")
         return default_url_fetcher(url)
     if _is_safe_public_url(url):
@@ -2538,64 +2541,24 @@ async def export_bilingual_report_card_pdf(
     if student_campus_id:
         assert_campus_access(current_user, student_campus_id)
 
-    branding_row = (
-        await db.execute(
-            text(
-                """
-                SELECT brand_name_en, brand_name_ar, logo_light_url,
-                       official_stamp_url, principal_signature_url,
-                       primary_color, secondary_color, accent_color,
-                       report_header_en, report_header_ar,
-                       report_footer_en, report_footer_ar,
-                       hide_platform_branding
-                FROM school_branding_settings
-                WHERE campus_id = CAST(:cid AS uuid) OR campus_id IS NULL
-                ORDER BY campus_id NULLS LAST
-                LIMIT 1
-                """
-            ),
-            {"cid": student_campus_id},
-        )
-    ).mappings().first()
+    from app.modules.documents.pdf_engine import resolve_tenant_branding_for_pdf_and_ui
+
+    resolved_brand = await resolve_tenant_branding_for_pdf_and_ui(
+        db, tenant, campus_id=str(student_campus_id) if student_campus_id else None
+    )
 
     is_ar = lang == "ar"
     branding_ctx = {
-        "brand_name": (
-            (branding_row["brand_name_ar"] if is_ar else branding_row["brand_name_en"])
-            if branding_row
-            else tenant.slug.upper()
-        ),
-        "logo_light_url": _resolve_branding_asset_for_pdf(
-            branding_row["logo_light_url"] if branding_row else None
-        ),
-        "official_stamp_url": _resolve_branding_asset_for_pdf(
-            branding_row["official_stamp_url"] if branding_row else None
-        ),
-        "principal_signature_url": _resolve_branding_asset_for_pdf(
-            branding_row["principal_signature_url"] if branding_row else None
-        ),
-        "primary_color": _sanitize_hex_color(
-            branding_row["primary_color"] if branding_row else None, "#1E3A8A"
-        ),
-        "secondary_color": _sanitize_hex_color(
-            branding_row["secondary_color"] if branding_row else None, "#0D9488"
-        ),
-        "accent_color": _sanitize_hex_color(
-            branding_row["accent_color"] if branding_row else None, "#D97706"
-        ),
-        "report_header": (
-            (branding_row["report_header_ar"] if is_ar else branding_row["report_header_en"])
-            if branding_row
-            else None
-        ),
-        "report_footer": (
-            (branding_row["report_footer_ar"] if is_ar else branding_row["report_footer_en"])
-            if branding_row
-            else None
-        ),
-        "hide_platform_branding": bool(
-            branding_row["hide_platform_branding"] if branding_row else tenant.hide_platform_branding
-        ),
+        "brand_name": resolved_brand["brand_name_ar"] if is_ar else resolved_brand["brand_name_en"],
+        "logo_light_url": resolved_brand["logo_file_uri"],
+        "official_stamp_url": resolved_brand["stamp_file_uri"],
+        "principal_signature_url": resolved_brand["principal_sig_file_uri"],
+        "primary_color": resolved_brand["primary_color"],
+        "secondary_color": resolved_brand["secondary_color"],
+        "accent_color": resolved_brand["accent_color"],
+        "report_header": resolved_brand["report_header_ar"] if is_ar else resolved_brand["report_header_en"],
+        "report_footer": resolved_brand["footer_note_ar"] if is_ar else resolved_brand["footer_note_en"],
+        "hide_platform_branding": resolved_brand["hide_platform_branding"],
     }
 
     from app.core.sector_rules import normalize_institution_type

@@ -264,41 +264,173 @@ def _get_platform_crest_fallback_data_uri() -> str | None:
     return None
 
 
-def resolve_confined_media_file_uri(
+def get_active_media_root(media_root: Path | None = None) -> Path:
+    """Resolves the active MEDIA_ROOT dynamically, honoring runtime env overrides."""
+    if media_root is not None:
+        return Path(media_root)
+    env_raw = (os.getenv("MEDIA_ROOT") or "").strip()
+    if env_raw:
+        return Path(env_raw)
+    opt_media = Path("/opt/school-erp/media")
+    if opt_media.is_dir():
+        return opt_media
+    return MEDIA_ROOT
+
+
+_PLACEHOLDER_LOGO_SUFFIXES = (
+    "/default-school-logo.svg",
+    "/default-favicon.svg",
+    "/logo-light.svg",
+    "/logo-dark.svg",
+    "/favicon.svg",
+    "/brand/eduerp-logo.png",
+    "/brand/eduerp-logo-128.png",
+)
+
+_EXT_TO_IMAGE_MIME: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+}
+
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_API_MEDIA_UUID_RE = re.compile(
+    r"^/api/v1/(?:media|branding|documents)/assets/([0-9a-fA-F-]{36})(?:/(?:download|content|raw))?$"
+)
+
+
+def is_placeholder_brand_logo(url: str | None) -> bool:
+    """Returns True when a logo URL is empty or points to a legacy/platform placeholder."""
+    if not url or not isinstance(url, str):
+        return True
+    cleaned = url.strip()
+    if not cleaned:
+        return True
+    if cleaned.startswith("data:image/"):
+        return False
+    parsed_path = urlparse(cleaned).path if cleaned.startswith(("http://", "https://")) else cleaned.split("?", 1)[0]
+    lower = parsed_path.lower()
+    return any(lower.endswith(suf) for suf in _PLACEHOLDER_LOGO_SUFFIXES)
+
+
+def _encode_image_bytes_as_data_uri(raw_bytes: bytes, mime_hint: str | None = None, ext_hint: str = "") -> str | None:
+    """Encodes image bytes as a WeasyPrint-safe base64 data URI (converting WEBP/ICO to PNG)."""
+    if not raw_bytes:
+        return None
+    mime = (mime_hint or "").split(";", 1)[0].strip().lower()
+    if not mime:
+        mime = _EXT_TO_IMAGE_MIME.get(ext_hint.lower(), "")
+
+    # Sniff magic bytes when MIME is missing or generic
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif raw_bytes.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        mime = "image/webp"
+    elif raw_bytes.lstrip().startswith((b"<svg", b"<?xml")):
+        mime = "image/svg+xml"
+    elif len(raw_bytes) >= 4 and raw_bytes[:4] in {b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"}:
+        mime = "image/x-icon"
+    elif raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+        mime = "image/gif"
+
+    if not mime.startswith("image/"):
+        return None
+
+    # Convert WEBP and ICO to crisp PNG via Pillow so WeasyPrint renders them 100% reliably
+    if mime in {"image/webp", "image/x-icon", "image/vnd.microsoft.icon"}:
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                if img.mode not in ("RGBA", "RGB"):
+                    img = img.convert("RGBA")
+                out_buf = io.BytesIO()
+                img.save(out_buf, format="PNG")
+                raw_bytes = out_buf.getvalue()
+                mime = "image/png"
+        except Exception:
+            if mime == "image/webp":
+                # Keep original only if Pillow conversion unexpectedly fails
+                pass
+            else:
+                return None
+
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _resolve_confined_media_path(
     url: str | None,
     *,
     scope_slug: str,
     media_root: Path | None = None,
-) -> str | None:
-    """Maps a `/media/{scope_slug}/...` URL to a strictly confined `file://` URI for WeasyPrint."""
+) -> Path | None:
+    """Resolves a media URL/path strictly to a confined file inside MEDIA_ROOT/{scope_slug}/."""
     if not url or not isinstance(url, str):
         return None
     cleaned = url.strip()
-    if not cleaned:
+    if not cleaned or cleaned.startswith("data:image/"):
         return None
-    if cleaned.startswith("data:image/"):
-        return cleaned
 
     scope = scope_slug.strip().lower()
     if cleaned.startswith(("http://", "https://")):
         parsed_u = urlparse(cleaned)
         cleaned = parsed_u.path or ""
+    else:
+        cleaned = cleaned.split("?", 1)[0].split("#", 1)[0]
 
-    base_prefix = f"{MEDIA_BASE_URL.rstrip('/')}/{scope}/"
-    if not cleaned.startswith(base_prefix):
+    # Strip /api/v1 prefix if a proxied media URL was stored
+    if cleaned.startswith("/api/v1/media/"):
+        cleaned = "/media/" + cleaned[len("/api/v1/media/") :]
+
+    # Platform public static assets (/brand/...)
+    if scope == "platform" and cleaned.startswith("/brand/"):
+        rel_brand = cleaned[len("/brand/") :].lstrip("/")
+        if rel_brand and ".." not in rel_brand and "\\" not in rel_brand:
+            repo_root = Path(__file__).resolve().parents[4]
+            brand_dir = (repo_root / "frontend" / "public" / "brand").resolve()
+            candidate = (brand_dir / rel_brand).resolve()
+            if candidate.is_relative_to(brand_dir) and candidate.is_file():
+                return candidate
+            plat_dir = (get_active_media_root(media_root).resolve() / "platform" / "branding").resolve()
+            cand2 = (plat_dir / rel_brand).resolve()
+            if cand2.is_relative_to(plat_dir) and cand2.is_file():
+                return cand2
         return None
 
-    rel_part = cleaned[len(base_prefix) :]
+    rel_part: str | None = None
+    base_prefix = f"{MEDIA_BASE_URL.rstrip('/')}/{scope}/"
+    alt_prefix = f"/media/{scope}/"
+    if cleaned.startswith(base_prefix):
+        rel_part = cleaned[len(base_prefix) :]
+    elif cleaned.startswith(alt_prefix):
+        rel_part = cleaned[len(alt_prefix) :]
+    elif cleaned.startswith(f"{scope}/"):
+        rel_part = cleaned[len(f"{scope}/") :]
+    elif not cleaned.startswith("/") and "/" in cleaned:
+        # Support relative storage paths stored without leading /media/{scope}/ (e.g. "branding/logo.png")
+        rel_part = cleaned
+    else:
+        return None
+
     if not rel_part or ".." in rel_part or "\\" in rel_part or rel_part.startswith("/"):
         return None
 
-    candidate_roots = [media_root] if media_root is not None else [MEDIA_ROOT]
-    if media_root is None:
-        env_root_raw = (os.getenv("MEDIA_ROOT") or "").strip()
-        if env_root_raw:
-            env_root = Path(env_root_raw)
-            if env_root != MEDIA_ROOT:
-                candidate_roots.append(env_root)
+    candidate_roots: list[Path] = []
+    if media_root is not None:
+        candidate_roots.append(Path(media_root))
+    else:
+        for cand_r in (get_active_media_root(), MEDIA_ROOT, Path("/opt/school-erp/media")):
+            if cand_r not in candidate_roots:
+                candidate_roots.append(cand_r)
 
     for raw_root in candidate_roots:
         root = raw_root.resolve()
@@ -307,22 +439,150 @@ def resolve_confined_media_file_uri(
             continue
         candidate = (scope_dir / rel_part).resolve()
         if candidate.is_relative_to(scope_dir) and candidate.is_file():
-            return candidate.as_uri()
+            return candidate
 
     return None
+
+
+def resolve_logo_data_uri_sync(
+    url: str | None,
+    *,
+    scope_slug: str,
+    media_root: Path | None = None,
+    allow_placeholder: bool = False,
+) -> str | None:
+    """Synchronously resolves a confined brand/media asset into an inline base64 `data:image/...` URI."""
+    if not url or not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+
+    scope = scope_slug.strip().lower()
+    if scope != "platform" and not allow_placeholder and is_placeholder_brand_logo(cleaned):
+        return None
+
+    # Already an inline data:image/... URI (re-encode WEBP to PNG if needed)
+    if cleaned.startswith("data:image/"):
+        try:
+            header, b64_data = cleaned.split(",", 1)
+            if ";base64" not in header.lower():
+                return cleaned
+            mime = header[5:].split(";", 1)[0].strip().lower()
+            if mime in {"image/webp", "image/x-icon", "image/vnd.microsoft.icon"}:
+                raw = base64.b64decode(b64_data)
+                return _encode_image_bytes_as_data_uri(raw, mime_hint=mime)
+            return cleaned
+        except Exception:
+            return None
+
+    file_path = _resolve_confined_media_path(cleaned, scope_slug=scope, media_root=media_root)
+    if not file_path:
+        return None
+    try:
+        raw_bytes = file_path.read_bytes()
+    except OSError:
+        return None
+    return _encode_image_bytes_as_data_uri(raw_bytes, ext_hint=file_path.suffix)
+
+
+async def resolve_logo_data_uri(
+    url: str | None,
+    *,
+    scope_slug: str,
+    db: AsyncSession | None = None,
+    media_root: Path | None = None,
+    allow_placeholder: bool = False,
+) -> str | None:
+    """Authoritative async logo/asset resolver for WeasyPrint PDFs.
+
+    Accepts:
+      - Confined `/media/{scope}/...` paths or relative storage paths (`branding/logo.png`)
+      - Full tenant HTTPS URLs (`https://{tenant}.edu-ye.online/media/{scope}/...`)
+      - `/api/v1/media/assets/{uuid}` or bare `media_assets` UUIDs (resolved via DB)
+      - Existing `data:image/...;base64,...` URIs
+    Converts WEBP/ICO to PNG via Pillow and returns a self-contained `data:image/...;base64,...` URI.
+    """
+    if not url or not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+
+    # First try direct/confined resolution
+    direct = resolve_logo_data_uri_sync(
+        cleaned,
+        scope_slug=scope_slug,
+        media_root=media_root,
+        allow_placeholder=allow_placeholder,
+    )
+    if direct:
+        return direct
+
+    # Attempt media_assets UUID lookup when a DB session is provided
+    if db is not None and scope_slug.strip().lower() != "platform":
+        asset_uuid: str | None = None
+        parsed_path = urlparse(cleaned).path if cleaned.startswith(("http://", "https://")) else cleaned.split("?", 1)[0]
+        if _UUID_RE.fullmatch(parsed_path.strip()):
+            asset_uuid = parsed_path.strip()
+        else:
+            m = _API_MEDIA_UUID_RE.match(parsed_path.strip())
+            if m:
+                asset_uuid = m.group(1)
+
+        if asset_uuid:
+            try:
+                has_tbl = (
+                    await db.execute(text("SELECT to_regclass('public.media_assets') IS NOT NULL"))
+                ).scalar_one()
+                if has_tbl:
+                    row = (
+                        await db.execute(
+                            text("SELECT public_url FROM media_assets WHERE id = CAST(:aid AS uuid) LIMIT 1"),
+                            {"aid": asset_uuid},
+                        )
+                    ).mappings().first()
+                    if row and row.get("public_url"):
+                        return resolve_logo_data_uri_sync(
+                            str(row["public_url"]),
+                            scope_slug=scope_slug,
+                            media_root=media_root,
+                            allow_placeholder=allow_placeholder,
+                        )
+            except Exception:
+                return None
+
+    return None
+
+
+def resolve_confined_media_file_uri(
+    url: str | None,
+    *,
+    scope_slug: str,
+    media_root: Path | None = None,
+) -> str | None:
+    """Maps a confined `/media/{scope_slug}/...` URL to a strictly confined `file://` URI for WeasyPrint."""
+    if not url or not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("data:image/"):
+        return cleaned
+    file_path = _resolve_confined_media_path(cleaned, scope_slug=scope_slug, media_root=media_root)
+    return file_path.as_uri() if file_path else None
 
 
 def _build_confined_url_fetcher(scope_slug: str, media_root: Path | None = None):
     """Creates a WeasyPrint URL fetcher confined strictly to `MEDIA_ROOT/{scope_slug}` and `data:`."""
     from weasyprint import default_url_fetcher
 
-    roots = [(media_root or MEDIA_ROOT).resolve()]
-    if media_root is None:
-        env_root_raw = (os.getenv("MEDIA_ROOT") or "").strip()
-        if env_root_raw:
-            env_r = Path(env_root_raw).resolve()
-            if env_r not in roots:
-                roots.append(env_r)
+    roots: list[Path] = []
+    for raw_r in ([media_root] if media_root is not None else [get_active_media_root(), MEDIA_ROOT, Path("/opt/school-erp/media")]):
+        if raw_r is not None:
+            r = Path(raw_r).resolve()
+            if r not in roots:
+                roots.append(r)
     allowed_dirs = [(r / scope_slug.strip().lower()).resolve() for r in roots]
 
     def _fetcher(url: str) -> dict[str, Any]:
@@ -468,7 +728,8 @@ _COMPACT_SINGLE_PAGE_DOC_TYPES = {
 _UPPER_SNAKE_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,48}$")
 _BIDI_LTR_TOKEN_RE = re.compile(
     r"(?:"
-    r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\s*UTC)?)?"
+    r"\([A-Za-z0-9._:/#+&,\-–—\s]*[A-Za-z0-9][A-Za-z0-9._:/#+&,\-–—\s]*\)"
+    r"|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\s*UTC)?)?"
     r"|(?:VER|PASS|PERMIT|ROSTER|FAR|QRP|BDG|BUS|PR|PS|CLR|DOC|INV|REC|EXAM|SEAT|LAB|RM)-[A-Za-z0-9._-]+"
     r"|\b[A-Z]{2,8}-\d{1,6}[A-Za-z0-9-]*\b"
     r"|\b\d{1,3}(?:,\d{3})*(?:\.\d{2})?\s*(?:YER|USD|SAR|AED|EUR|GBP|EGP|JOD|KWD|OMR|QAR|BHD)\b"
@@ -488,6 +749,21 @@ def humanize_doc_type(doc_type: str | None, locale: str = "ar") -> str:
     if (locale or "ar").lower().startswith("ar"):
         return f"وثيقة رسمية • {pretty_en}"
     return pretty_en
+
+
+def render_doc_type_badge_html(doc_type: str | None, locale: str = "ar") -> str:
+    """Renders bilingual doc-type pill with isolated <bdi dir='rtl'> and <bdi dir='ltr'> spans."""
+    badge = humanize_doc_type(doc_type, locale=locale)
+    if " • " in badge:
+        ar_part, en_part = badge.split(" • ", 1)
+        return (
+            f'<bdi dir="rtl" class="doc-type-part">{html.escape(ar_part.strip())}</bdi>'
+            f'<span class="doc-type-sep">&nbsp;•&nbsp;</span>'
+            f'<bdi dir="ltr" class="doc-type-part bidi-ltr">{html.escape(en_part.strip())}</bdi>'
+        )
+    is_ar = (locale or "ar").lower().startswith("ar")
+    d = "rtl" if is_ar else "ltr"
+    return f'<bdi dir="{d}" class="doc-type-part">{html.escape(badge)}</bdi>'
 
 
 def humanize_enum_value(value: Any, locale: str = "ar") -> str:
@@ -581,20 +857,25 @@ def _build_inline_crest_svg_data_uri(
     primary_color: str,
     accent_color: str,
     monogram: str,
+    institution_type: str | None = None,
 ) -> str:
-    """Builds a crisp, self-contained inline SVG institutional crest badge for PDFs without uploaded logos."""
-    p = _sanitize_hex(primary_color, "#3730A3")
+    """Builds a clean, sector-appropriate inline SVG institutional crest when no logo is uploaded."""
+    p = _sanitize_hex(primary_color, "#1E3A8A")
     a = _sanitize_hex(accent_color, "#D97706")
-    mono = html.escape((monogram or "ED")[:2].upper())
+    mono = html.escape((monogram or "ED")[:3].upper())
+    inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+    # Sector-appropriate geometric emblem accent at top of shield (clean heraldic lines, zero purple box)
+    top_mark = (
+        f'<polygon points="48,14 55,21 48,25 41,21" fill="{a}"/>'
+        if inst == "COLLEGE_UNIVERSITY"
+        else f'<circle cx="48" cy="20" r="4" fill="{a}"/>'
+    )
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
-        f'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
-        f'<stop offset="0%" stop-color="{p}"/>'
-        f'<stop offset="100%" stop-color="#1E1B4B"/>'
-        f"</linearGradient></defs>"
-        f'<path d="M48 6 L84 18 V46 C84 68 68 83 48 90 C28 83 12 68 12 46 V18 Z" fill="url(#g)" stroke="{a}" stroke-width="3"/>'
-        f'<path d="M48 13 L77 23 V46 C77 64 64 76 48 82 C32 76 19 64 19 46 V23 Z" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.5"/>'
-        f'<text x="48" y="56" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="28" font-weight="700" fill="#FFFFFF">{mono}</text>'
+        f'<path d="M48 6 L84 18 V46 C84 68 68 83 48 90 C28 83 12 68 12 46 V18 Z" fill="#FFFFFF" stroke="{p}" stroke-width="4"/>'
+        f'<path d="M48 12 L78 22 V46 C78 64 64 77 48 83 C32 77 18 64 18 46 V22 Z" fill="none" stroke="{a}" stroke-width="1.6"/>'
+        f"{top_mark}"
+        f'<text x="48" y="58" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="{22 if len(mono) >= 3 else 26}" font-weight="700" fill="{p}">{mono}</text>'
         f"</svg>"
     )
     b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
@@ -604,7 +885,7 @@ def _build_inline_crest_svg_data_uri(
 # ------------------------------------------------------------------
 # Branding Context Loaders (Strict Tenant vs Platform Isolation)
 # ------------------------------------------------------------------
-async def load_tenant_pdf_branding(
+async def resolve_tenant_branding_for_pdf_and_ui(
     db: AsyncSession,
     tenant: TenantContext,
     *,
@@ -613,12 +894,13 @@ async def load_tenant_pdf_branding(
     section_id: str | None = None,
     media_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Loads active tenant branding, document print settings, campus, academic year & section metadata."""
+    """Single authoritative branding resolver for WeasyPrint PDFs and UI surfaces."""
     brand_row = (
         await db.execute(
             text(
                 """
-                SELECT brand_name_en, brand_name_ar, logo_light_url,
+                SELECT brand_name_en, brand_name_ar, logo_light_url, logo_dark_url,
+                       favicon_url, apple_touch_icon_url,
                        official_stamp_url, principal_signature_url,
                        primary_color, secondary_color, accent_color,
                        report_header_en, report_header_ar,
@@ -760,7 +1042,16 @@ async def load_tenant_pdf_branding(
         or brand_name_en
     )
 
-    logo_url = (brand_row["logo_light_url"] if brand_row else None) or t_cfg.get("logo_light_url")
+    logo_candidates = [
+        brand_row["logo_light_url"] if brand_row else None,
+        t_cfg.get("logo_light_url"),
+        t_cfg.get("logo_url"),
+        brand_row.get("logo_dark_url") if brand_row else None,
+        t_cfg.get("logo_dark_url"),
+    ]
+    logo_url = next((c for c in logo_candidates if c and not is_placeholder_brand_logo(c)), None) or (
+        (brand_row["logo_light_url"] if brand_row else None) or t_cfg.get("logo_light_url")
+    )
     stamp_url = (
         (doc_brand_row["official_stamp_url"] if doc_brand_row else None)
         or (brand_row["official_stamp_url"] if brand_row else None)
@@ -803,15 +1094,39 @@ async def load_tenant_pdf_branding(
     accent_hex = _sanitize_hex(
         (brand_row["accent_color"] if brand_row else None) or t_cfg.get("accent_color"), "#D97706"
     )
-    resolved_logo_uri = resolve_confined_media_file_uri(
-        logo_url, scope_slug=tenant.slug, media_root=media_root
-    )
-    hide_plat = bool(
-        brand_row["hide_platform_branding"] if brand_row else tenant.hide_platform_branding
-    )
+    resolved_logo_uri: str | None = None
+    for cand_logo in logo_candidates:
+        if not cand_logo:
+            continue
+        resolved_logo_uri = await resolve_logo_data_uri(
+            cand_logo,
+            scope_slug=tenant.slug,
+            db=db,
+            media_root=media_root,
+            allow_placeholder=False,
+        )
+        if resolved_logo_uri:
+            break
+
+    has_custom_logo = bool(resolved_logo_uri)
     if not resolved_logo_uri:
-        initials = "".join(w[0] for w in str(brand_name_en).split()[:2] if w) or str(brand_name_en)[:2]
-        resolved_logo_uri = _build_inline_crest_svg_data_uri(primary_hex, accent_hex, initials)
+        initials = "".join(w[0] for w in str(brand_name_en).split()[:3] if w and w[0].isalnum()) or str(brand_name_en)[:2]
+        resolved_logo_uri = _build_inline_crest_svg_data_uri(
+            primary_hex,
+            accent_hex,
+            initials,
+            institution_type=inst_labels["institution_type"],
+        )
+
+    stamp_data_uri = await resolve_logo_data_uri(
+        stamp_url, scope_slug=tenant.slug, db=db, media_root=media_root, allow_placeholder=True
+    )
+    principal_sig_data_uri = await resolve_logo_data_uri(
+        principal_sig_url, scope_slug=tenant.slug, db=db, media_root=media_root, allow_placeholder=True
+    )
+    accountant_sig_data_uri = await resolve_logo_data_uri(
+        accountant_sig_url, scope_slug=tenant.slug, db=db, media_root=media_root, allow_placeholder=True
+    )
 
     return {
         "branding_scope": "tenant",
@@ -823,18 +1138,16 @@ async def load_tenant_pdf_branding(
         "brand_name_ar": brand_name_ar,
         "logo_light_url": logo_url,
         "logo_file_uri": resolved_logo_uri,
+        "logo_data_uri": resolved_logo_uri,
+        "has_custom_logo": has_custom_logo,
         "official_stamp_url": stamp_url,
-        "stamp_file_uri": resolve_confined_media_file_uri(stamp_url, scope_slug=tenant.slug, media_root=media_root),
+        "stamp_file_uri": stamp_data_uri,
         "principal_signature_url": principal_sig_url,
-        "principal_sig_file_uri": resolve_confined_media_file_uri(
-            principal_sig_url, scope_slug=tenant.slug, media_root=media_root
-        ),
+        "principal_sig_file_uri": principal_sig_data_uri,
         "principal_title_en": raw_p_en or inst_labels["principal_title_en"],
         "principal_title_ar": raw_p_ar or inst_labels["principal_title_ar"],
         "accountant_signature_url": accountant_sig_url,
-        "accountant_sig_file_uri": resolve_confined_media_file_uri(
-            accountant_sig_url, scope_slug=tenant.slug, media_root=media_root
-        ),
+        "accountant_sig_file_uri": accountant_sig_data_uri,
         "accountant_title_en": (doc_brand_row["accountant_title_en"] if doc_brand_row else None) or "Chief Accountant",
         "accountant_title_ar": (doc_brand_row["accountant_title_ar"] if doc_brand_row else None) or "المحاسب المالي",
         "primary_color": primary_hex,
@@ -870,6 +1183,26 @@ async def load_tenant_pdf_branding(
     }
 
 
+async def load_tenant_pdf_branding(
+    db: AsyncSession,
+    tenant: TenantContext,
+    *,
+    campus_id: str | None = None,
+    academic_year_id: str | None = None,
+    section_id: str | None = None,
+    media_root: Path | None = None,
+) -> dict[str, Any]:
+    """Alias to the single authoritative `resolve_tenant_branding_for_pdf_and_ui` helper."""
+    return await resolve_tenant_branding_for_pdf_and_ui(
+        db,
+        tenant,
+        campus_id=campus_id,
+        academic_year_id=academic_year_id,
+        section_id=section_id,
+        media_root=media_root,
+    )
+
+
 async def load_platform_pdf_branding(*, media_root: Path | None = None) -> dict[str, Any]:
     """Loads isolated ERP Platform branding (`edu-ye.online`) from Control Plane `platform_branding`."""
     data = dict(DEFAULT_PLATFORM_PDF_BRANDING)
@@ -903,11 +1236,13 @@ async def load_platform_pdf_branding(*, media_root: Path | None = None) -> dict[
         pass
 
     data["logo_file_uri"] = (
-        resolve_confined_media_file_uri(
-            data.get("logo_light_url"), scope_slug="platform", media_root=media_root
+        resolve_logo_data_uri_sync(
+            data.get("logo_light_url"), scope_slug="platform", media_root=media_root, allow_placeholder=True
         )
         or _get_platform_crest_fallback_data_uri()
     )
+    data["logo_data_uri"] = data["logo_file_uri"]
+    data["has_custom_logo"] = bool(data["logo_file_uri"])
     data["stamp_file_uri"] = None
     data["principal_sig_file_uri"] = None
     data["accountant_sig_file_uri"] = None
@@ -964,13 +1299,18 @@ def _render_single_document_body_fragment(
 
     logo_uri = branding.get("logo_file_uri")
     if not logo_uri:
-        initials = "".join(w[0] for w in str(branding["brand_name_en"]).split()[:2] if w) or str(branding["brand_name_en"])[:2]
+        initials = "".join(w[0] for w in str(branding["brand_name_en"]).split()[:3] if w and w[0].isalnum()) or str(branding["brand_name_en"])[:2]
         logo_uri = _build_inline_crest_svg_data_uri(
-            str(branding.get("primary_color") or "#3730A3"),
+            str(branding.get("primary_color") or "#1E3A8A"),
             str(branding.get("accent_color") or "#D97706"),
             initials,
+            institution_type=branding.get("institution_type"),
         )
-    logo_html = f'<img class="brand-logo" src="{esc(logo_uri)}" alt="{school_primary_name}" />'
+    logo_html = (
+        f'<div class="brand-logo-wrap">'
+        f'<img class="brand-logo" src="{esc(logo_uri)}" alt="{school_primary_name}" />'
+        f"</div>"
+    )
 
     pdf_labels = branding.get("pdf_labels") or _pdf_institution_labels(branding.get("institution_type"))
     meta_pills: list[str] = []
@@ -1115,8 +1455,9 @@ def _render_single_document_body_fragment(
         watermark_html = f'<div class="watermark">{wm_text}</div>'
 
     ts_label = "تاريخ الإصدار" if is_ar else "Generated"
-    doc_type_badge = esc(humanize_doc_type(doc_type, locale=locale))
+    doc_type_badge_html = render_doc_type_badge_html(doc_type, locale=locale)
     compact_cls = " compact-card" if (doc_type or "").strip().upper() in _COMPACT_SINGLE_PAGE_DOC_TYPES else ""
+    dir_attr = "rtl" if is_ar else "ltr"
 
     return (
         f'<div class="doc-sheet{compact_cls}">'
@@ -1134,11 +1475,11 @@ def _render_single_document_body_fragment(
         "</tr></table>"
         "</td>"
         '<td class="letterhead-badge-cell">'
-        f'<div class="doc-type-chip">{doc_type_badge}</div>'
+        f'<div class="doc-type-chip" dir="{dir_attr}">{doc_type_badge_html}</div>'
         f'<h2 class="doc-title">{doc_title}</h2>'
         f'<div class="doc-title-alt">{doc_title_alt}</div>'
         f'{f"<div class=doc-subtitle>{doc_subtitle}</div>" if doc_subtitle else ""}'
-        f'<div class="doc-timestamp">{ts_label}: <bdi dir="ltr" class="bidi-ltr">{esc(generated_at_iso)}</bdi></div>'
+        f'<div class="doc-timestamp" dir="{dir_attr}">{ts_label}: <bdi dir="ltr" class="bidi-ltr">{esc(generated_at_iso)}</bdi></div>'
         "</td>"
         "</tr></table>"
         "</header>"
@@ -1312,14 +1653,25 @@ def build_branded_document_html(
       overflow-wrap: break-word;
     }}
 
+    .brand-logo-wrap {{
+      width: 54pt;
+      height: 54pt;
+      background: #ffffff;
+      border: 0.75pt solid #e2e8f0;
+      border-radius: 7pt;
+      padding: 3pt;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }}
+
     .brand-logo {{
-      width: 50pt;
-      height: 50pt;
-      max-width: 50pt;
-      max-height: 50pt;
+      max-width: 48pt;
+      max-height: 48pt;
+      width: auto;
+      height: auto;
       object-fit: contain;
       display: block;
-      border-radius: 6pt;
     }}
 
     .school-name {{
@@ -1353,10 +1705,20 @@ def build_branded_document_html(
       border-radius: 4pt;
       font-size: 7.2pt;
       font-weight: 700;
-      line-height: 1.35;
+      line-height: 1.45;
       margin-bottom: 4pt;
       max-width: 100%;
-      word-wrap: break-word;
+      unicode-bidi: isolate;
+    }}
+
+    .doc-type-part {{
+      display: inline-block;
+      white-space: nowrap;
+    }}
+
+    .doc-type-sep {{
+      display: inline-block;
+      opacity: 0.85;
     }}
 
     .doc-title {{
@@ -1384,6 +1746,9 @@ def build_branded_document_html(
       font-size: 7.4pt;
       color: var(--ink-500);
       margin-top: 3pt;
+      direction: {direction};
+      text-align: {text_align};
+      unicode-bidi: isolate;
     }}
 
     /* Structured inline-block metadata ribbon with explicit padding & RTL/LTR dividers */

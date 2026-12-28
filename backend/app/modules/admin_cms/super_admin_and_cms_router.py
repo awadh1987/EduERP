@@ -650,6 +650,8 @@ async def list_tenants(
                            db_provisioning_mode, db_host, db_port, db_name, db_ssl_mode,
                            status, enabled_modules,
                            COALESCE(workspace_policy_json, '{{}}'::jsonb) AS workspace_policy_json,
+                           COALESCE(branding_config, '{{}}'::jsonb) AS branding_config,
+                           favicon_url, stamp_image_url,
                            hide_platform_branding, storage_quota_mb, currency_code,
                            COALESCE(edge_kit_entitled, FALSE) AS edge_kit_entitled,
                            schema_version, created_at
@@ -665,6 +667,18 @@ async def list_tenants(
     out: list[dict[str, Any]] = []
     for r in rows:
         item = dict(r)
+        bcfg = dict(item.get("branding_config") or {})
+        raw_logo = bcfg.get("logo_light_url") or bcfg.get("logo_url")
+        has_custom_logo = bool(
+            raw_logo
+            and not str(raw_logo).endswith(("/default-school-logo.svg", "/logo-light.svg"))
+            and str(raw_logo) != "/brand/eduerp-logo.png"
+        )
+        eff_logo = str(raw_logo) if has_custom_logo else "/brand/eduerp-logo.png"
+        item["logo_light_url"] = eff_logo
+        item["effective_logo_url"] = eff_logo
+        item["has_custom_logo"] = has_custom_logo
+        item["primary_color"] = bcfg.get("primary_color") or "#1E3A8A"
         policy = get_sector_institution_policy(item["institution_type"], item["institution_sector"])
         item["sector_type"] = policy.sector_type
         item["policy"] = policy.to_dict()
@@ -1951,6 +1965,273 @@ async def update_tenant_metadata_v1(
     result = dict(row)
     result["tenant_sync"] = tenant_sync
     return result
+
+
+@super_admin_ops_router.post("/tenants/{slug}/branding/assets/{asset_type}")
+@super_admin_router.post("/super-admin/tenants/{slug}/branding/assets/{asset_type}")
+async def super_admin_upload_tenant_brand_asset(
+    slug: str,
+    asset_type: str,
+    file: UploadFile = File(...),
+    admin_label: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    """Super-Admin direct logo/favicon/stamp upload with two-way sync to control plane & tenant DB."""
+    from app.modules.branding.asset_security import (
+        MAX_BRANDING_ASSET_BYTES,
+        TENANT_BRANDING_ASSET_COLUMNS,
+        store_confined_media_asset,
+    )
+
+    norm_type = asset_type.strip().lower()
+    column_name = TENANT_BRANDING_ASSET_COLUMNS.get(norm_type)
+    if not column_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid asset_type. Allowed: {sorted(TENANT_BRANDING_ASSET_COLUMNS.keys())}",
+        )
+
+    parsed_uuid = _try_parse_uuid(slug)
+    slug_clean = slug.strip().lower()
+    async with ControlSessionLocal() as ctrl_db:
+        if parsed_uuid:
+            current = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, slug, custom_domain, name_en, name_ar,
+                               institution_type, institution_sector, status,
+                               db_host, db_port, db_name, db_user, db_password_encrypted,
+                               COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                               default_locale, currency_code, enabled_modules,
+                               COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
+                               COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                               COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                        FROM tenants
+                        WHERE id = CAST(:ref_id AS uuid) OR LOWER(slug) = :slug
+                        LIMIT 1
+                        """
+                    ),
+                    {"ref_id": parsed_uuid, "slug": slug_clean},
+                )
+            ).mappings().first()
+        else:
+            current = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, slug, custom_domain, name_en, name_ar,
+                               institution_type, institution_sector, status,
+                               db_host, db_port, db_name, db_user, db_password_encrypted,
+                               COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                               default_locale, currency_code, enabled_modules,
+                               COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
+                               COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                               COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                        FROM tenants
+                        WHERE LOWER(slug) = :slug
+                        LIMIT 1
+                        """
+                    ),
+                    {"slug": slug_clean},
+                )
+            ).mappings().first()
+
+        if not current:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+        tenant_row = dict(current)
+
+    raw_bytes = await file.read()
+    content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if not content_type or content_type == "application/octet-stream":
+        fname = (file.filename or "").lower()
+        if fname.endswith(".png"):
+            content_type = "image/png"
+        elif fname.endswith((".jpg", ".jpeg")):
+            content_type = "image/jpeg"
+        elif fname.endswith(".webp"):
+            content_type = "image/webp"
+        elif fname.endswith(".svg"):
+            content_type = "image/svg+xml"
+        elif fname.endswith(".ico"):
+            content_type = "image/x-icon"
+
+    bcfg = dict(tenant_row.get("branding_config") or {})
+    old_url = bcfg.get(column_name)
+    active_media_root = Path(os.getenv("MEDIA_ROOT") or MEDIA_ROOT)
+    asset_prefix = "logo-light" if norm_type == "logo" else norm_type
+
+    try:
+        public_url, saved_path, cleaned_old = store_confined_media_asset(
+            media_root=active_media_root,
+            scope_prefix=tenant_row["slug"],
+            category="branding",
+            asset_prefix=asset_prefix,
+            raw_bytes=raw_bytes,
+            content_type=content_type,
+            old_url=old_url,
+            allow_svg=True,
+            allow_ico=True,
+            max_bytes=MAX_BRANDING_ASSET_BYTES,
+            media_base_url=MEDIA_BASE_URL,
+        )
+        if not saved_path.resolve().is_relative_to(active_media_root.resolve()):
+            raise ValueError("Uploaded asset path escaped MEDIA_ROOT.")
+    except ValueError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if "exceeds maximum" in str(exc).lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    # 1. Update Control Plane tenants.branding_config + top-level favicon/stamp columns
+    extra_col_sql = ""
+    if column_name == "favicon_url":
+        extra_col_sql = ", favicon_url = :url"
+    elif column_name == "official_stamp_url":
+        extra_col_sql = ", stamp_image_url = :url"
+
+    async with ControlSessionLocal() as ctrl_db:
+        await ctrl_db.execute(
+            text(
+                f"""
+                UPDATE tenants
+                SET branding_config = jsonb_set(
+                    COALESCE(branding_config, '{{}}'::jsonb),
+                    ARRAY[:key],
+                    to_jsonb(CAST(:url AS text)),
+                    true
+                ){extra_col_sql},
+                updated_at = NOW()
+                WHERE id = CAST(:tid AS uuid)
+                """
+            ),
+            {"key": column_name, "url": public_url, "tid": tenant_row["id"]},
+        )
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_logs (
+                    actor_label, tenant_id, action, resource_type, resource_id, new_values
+                )
+                VALUES (
+                    :actor, CAST(:tid AS uuid), 'TENANT_BRANDING_ASSET_UPLOADED', 'tenants', :tid,
+                    CAST(:vals AS jsonb)
+                )
+                """
+            ),
+            {
+                "actor": admin_label,
+                "tid": tenant_row["id"],
+                "vals": json.dumps({"asset_type": norm_type, "column": column_name, "url": public_url}),
+            },
+        )
+        await ctrl_db.commit()
+
+    # 2. Propagate immediately to isolated tenant DB (school_branding_settings + tenant_document_branding)
+    tenant_db_synced = False
+    doc_branding_only_cols = {"accountant_signature_url"}
+    doc_branding_synced_cols = {"official_stamp_url", "principal_signature_url", "accountant_signature_url"}
+    try:
+        plain_pwd = decrypt_secret(tenant_row["db_password_encrypted"])
+        tenant_db_uri = (
+            f"postgresql+asyncpg://{tenant_row['db_user']}:{plain_pwd}"
+            f"@{tenant_row['db_host']}:{tenant_row['db_port']}/{tenant_row['db_name']}"
+        )
+        tctx = TenantContext(
+            tenant_id=tenant_row["id"],
+            slug=tenant_row["slug"],
+            custom_domain=tenant_row["custom_domain"],
+            name_en=tenant_row.get("name_en"),
+            name_ar=tenant_row.get("name_ar"),
+            institution_type=tenant_row["institution_type"],
+            institution_sector=tenant_row["institution_sector"],
+            status=tenant_row["status"],
+            db_uri=tenant_db_uri,
+            db_ssl_mode=tenant_row.get("db_ssl_mode") or "prefer",
+            default_locale=tenant_row.get("default_locale") or "ar",
+            currency_code=tenant_row.get("currency_code") or "USD",
+            enabled_modules=tenant_row.get("enabled_modules") or {},
+            branding_config={**bcfg, column_name: public_url},
+            hide_platform_branding=bool(tenant_row.get("hide_platform_branding")),
+            workspace_policy_json=tenant_row.get("workspace_policy_json") or {},
+        )
+        maker = get_tenant_sessionmaker(tctx)
+        async with maker() as tdb:
+            if column_name not in doc_branding_only_cols:
+                has_brand = (
+                    await tdb.execute(text("SELECT to_regclass('public.school_branding_settings') IS NOT NULL"))
+                ).scalar_one()
+                if has_brand:
+                    res = await tdb.execute(
+                        text(
+                            f"""
+                            UPDATE school_branding_settings
+                            SET {column_name} = :url, updated_at = NOW()
+                            WHERE campus_id IS NULL
+                            """
+                        ),
+                        {"url": public_url},
+                    )
+                    if (res.rowcount or 0) == 0:
+                        await tdb.execute(
+                            text(
+                                f"""
+                                INSERT INTO school_branding_settings (
+                                    campus_id, brand_name_en, brand_name_ar, {column_name}
+                                )
+                                VALUES (NULL, :name_en, :name_ar, :url)
+                                """
+                            ),
+                            {
+                                "name_en": tenant_row.get("name_en") or tenant_row["slug"].title(),
+                                "name_ar": tenant_row.get("name_ar") or tenant_row["slug"],
+                                "url": public_url,
+                            },
+                        )
+            if column_name in doc_branding_synced_cols:
+                has_doc = (
+                    await tdb.execute(text("SELECT to_regclass('public.tenant_document_branding') IS NOT NULL"))
+                ).scalar_one()
+                if has_doc:
+                    doc_id = (
+                        await tdb.execute(
+                            text("SELECT id::text FROM tenant_document_branding WHERE campus_id IS NULL LIMIT 1")
+                        )
+                    ).scalar_one_or_none()
+                    if doc_id:
+                        await tdb.execute(
+                            text(
+                                f"UPDATE tenant_document_branding SET {column_name} = :url, updated_at = NOW() WHERE id = CAST(:id AS uuid)"
+                            ),
+                            {"url": public_url, "id": doc_id},
+                        )
+                    else:
+                        await tdb.execute(
+                            text(
+                                f"INSERT INTO tenant_document_branding (campus_id, {column_name}) VALUES (NULL, :url)"
+                            ),
+                            {"url": public_url},
+                        )
+            await tdb.commit()
+            tenant_db_synced = True
+    except Exception:
+        tenant_db_synced = False
+
+    await invalidate_tenant_cache(
+        slug=tenant_row["slug"],
+        custom_domain=tenant_row["custom_domain"],
+        tenant_id=tenant_row["id"],
+    )
+    return {
+        "status": "uploaded",
+        "tenant_slug": tenant_row["slug"],
+        "asset_type": norm_type,
+        "url": public_url,
+        "public_url": public_url,
+        "previous_file_cleaned": cleaned_old,
+        "tenant_db_synced": tenant_db_synced,
+    }
 
 
 async def _load_public_institutions_directory(

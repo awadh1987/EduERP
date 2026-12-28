@@ -589,9 +589,10 @@ async def upload_tenant_branding_studio_asset(
     old_url = current.get(tenant_col)
     asset_prefix = "logo-light" if norm == "logo" else norm
 
+    active_media_root = Path(os.getenv("MEDIA_ROOT") or MEDIA_ROOT)
     try:
         public_url, saved_path, cleaned_old = store_confined_media_asset(
-            media_root=MEDIA_ROOT,
+            media_root=active_media_root,
             scope_prefix=tenant.slug,
             category="branding",
             asset_prefix=asset_prefix,
@@ -603,7 +604,7 @@ async def upload_tenant_branding_studio_asset(
             max_bytes=MAX_BRANDING_ASSET_BYTES,
             media_base_url=MEDIA_BASE_URL,
         )
-        if not saved_path.resolve().is_relative_to(MEDIA_ROOT.resolve()):
+        if not saved_path.resolve().is_relative_to(active_media_root.resolve()):
             raise ValueError("Uploaded asset path escaped MEDIA_ROOT.")
     except ValueError as exc:
         code = (
@@ -688,10 +689,11 @@ async def delete_tenant_branding_studio_asset(
     current = await _ensure_branding_row(db, tenant)
     old_url = current.get(tenant_col)
 
+    active_media_root = Path(os.getenv("MEDIA_ROOT") or MEDIA_ROOT)
     cleaned = False
     if old_url:
         cleaned = cleanup_replaced_media_file(
-            media_root=MEDIA_ROOT,
+            media_root=active_media_root,
             scope_prefix=tenant.slug,
             category="branding",
             old_url=old_url,

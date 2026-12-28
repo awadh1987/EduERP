@@ -3293,6 +3293,12 @@ async def public_verify_official_document(
     is_valid = row["status"] == "VALID"
     inst_name_ar = (brand["brand_name_ar"] if brand else None) or tenant_ctx.slug
     inst_name_en = (brand["brand_name_en"] if brand else None) or tenant_ctx.slug
+    raw_logo = (brand["logo_light_url"] if brand else None) or (tenant_ctx.branding_config or {}).get("logo_light_url")
+    inst_logo_url = (
+        str(raw_logo)
+        if raw_logo and not str(raw_logo).endswith(("/default-school-logo.svg", "/logo-light.svg"))
+        else "/brand/eduerp-logo.png"
+    )
 
     return {
         "valid": is_valid,
@@ -3305,6 +3311,8 @@ async def public_verify_official_document(
         "holder_name_en": row["holder_name_en"],
         "institution_name_ar": inst_name_ar,
         "institution_name_en": inst_name_en,
+        "institution_logo_url": inst_logo_url,
+        "logo_light_url": inst_logo_url,
         "institution_type": normalize_institution_type(tenant_ctx.institution_type or "K12_SCHOOL"),
         "tenant_slug": tenant_ctx.slug,
         "issued_at": row["issued_at"].isoformat() if row["issued_at"] else None,

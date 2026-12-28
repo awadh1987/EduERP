@@ -177,12 +177,13 @@ def _safe_weasyprint_url_fetcher(url: str) -> dict[str, Any]:
     """Blocks SSRF & local file reads outside MEDIA_ROOT during PDF rendering."""
     from weasyprint import default_url_fetcher
 
-    if url.startswith("data:image/png;base64,"):
+    if url.startswith("data:image/"):
         return default_url_fetcher(url)
     parsed = urlparse(url)
     if parsed.scheme == "file":
         candidate = Path(parsed.path).resolve()
-        if not candidate.is_relative_to(MEDIA_ROOT):
+        active_root = Path(os.getenv("MEDIA_ROOT") or MEDIA_ROOT).resolve()
+        if not candidate.is_relative_to(active_root) and not candidate.is_relative_to(MEDIA_ROOT.resolve()):
             raise ValueError("Blocked local file access outside MEDIA_ROOT.")
         return default_url_fetcher(url)
     if _is_safe_public_url(url):
@@ -2388,62 +2389,28 @@ async def render_bilingual_fee_receipt_pdf_response(
     if current_user is not None:
         assert_campus_access(current_user, row["campus_id"])
 
-    brand_row = (
-        await db.execute(
-            text(
-                """
-                SELECT brand_name_en, brand_name_ar, logo_light_url, primary_color,
-                       secondary_color, accent_color, report_header_en, report_header_ar,
-                       report_footer_en, report_footer_ar, official_stamp_url, principal_signature_url
-                FROM school_branding_settings
-                WHERE campus_id = :campus_id OR campus_id IS NULL
-                ORDER BY CASE WHEN campus_id IS NOT NULL THEN 0 ELSE 1 END
-                LIMIT 1
-                """
-            ),
-            {"campus_id": row["campus_id"]},
-        )
-    ).mappings().first()
+    from app.modules.documents.pdf_engine import resolve_tenant_branding_for_pdf_and_ui
 
-    brand_cfg = tenant.branding_config or {}
+    resolved_brand = await resolve_tenant_branding_for_pdf_and_ui(
+        db, tenant, campus_id=str(row["campus_id"]) if row.get("campus_id") else None
+    )
     branding = {
         "brand_name": (
-            (brand_row["brand_name_ar"] if lang == "ar" else brand_row["brand_name_en"])
-            if brand_row
-            else tenant.slug
+            resolved_brand["brand_name_ar"] if lang == "ar" else resolved_brand["brand_name_en"]
         ),
-        "primary_color": _sanitize_hex_color(
-            (brand_row["primary_color"] if brand_row else brand_cfg.get("primary_color")),
-            "#1E3A8A",
-        ),
-        "secondary_color": _sanitize_hex_color(
-            (brand_row["secondary_color"] if brand_row else brand_cfg.get("secondary_color")),
-            "#0D9488",
-        ),
-        "accent_color": _sanitize_hex_color(
-            (brand_row["accent_color"] if brand_row else brand_cfg.get("accent_color")),
-            "#F59E0B",
-        ),
-        "logo_light_url": _resolve_branding_asset_for_pdf(
-            brand_row["logo_light_url"] if brand_row else brand_cfg.get("logo_light_url")
-        ),
-        "official_stamp_url": _resolve_branding_asset_for_pdf(
-            brand_row["official_stamp_url"] if brand_row else None
-        ),
-        "principal_signature_url": _resolve_branding_asset_for_pdf(
-            brand_row["principal_signature_url"] if brand_row else None
-        ),
+        "primary_color": resolved_brand["primary_color"],
+        "secondary_color": resolved_brand["secondary_color"],
+        "accent_color": resolved_brand["accent_color"],
+        "logo_light_url": resolved_brand["logo_file_uri"],
+        "official_stamp_url": resolved_brand["stamp_file_uri"],
+        "principal_signature_url": resolved_brand["principal_sig_file_uri"],
         "report_header": (
-            (brand_row["report_header_ar"] if lang == "ar" else brand_row["report_header_en"])
-            if brand_row
-            else None
+            resolved_brand["report_header_ar"] if lang == "ar" else resolved_brand["report_header_en"]
         ),
         "report_footer": (
-            (brand_row["report_footer_ar"] if lang == "ar" else brand_row["report_footer_en"])
-            if brand_row
-            else None
+            resolved_brand["footer_note_ar"] if lang == "ar" else resolved_brand["footer_note_en"]
         ),
-        "hide_platform_branding": tenant.hide_platform_branding,
+        "hide_platform_branding": resolved_brand["hide_platform_branding"],
     }
 
     labels = (

@@ -75,6 +75,7 @@ PLATFORM_BRANDING_ASSET_COLUMNS: dict[str, str] = {
 }
 
 TENANT_BRANDING_ASSET_COLUMNS: dict[str, str] = {
+    "logo": "logo_light_url",
     "logo-light": "logo_light_url",
     "logo-dark": "logo_dark_url",
     "favicon": "favicon_url",

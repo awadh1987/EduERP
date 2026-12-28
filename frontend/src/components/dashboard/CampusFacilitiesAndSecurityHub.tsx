@@ -1114,10 +1114,33 @@ export function CampusFacilitiesAndSecurityHub({ campusId }: { campusId?: string
               onSubmit={handleVerifyScan}
               className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900"
             >
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {isAr ? "محطة التحقق الفوري للبوابة (QR / Barcode)" : "Live Gate Verification Terminal"}
-                </h3>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-1 dark:border-white/15">
+                    <img
+                      src={
+                        brand.logo_light_url &&
+                        !brand.logo_light_url.endsWith("/default-school-logo.svg") &&
+                        !brand.logo_light_url.endsWith("/logo-light.svg")
+                          ? brand.logo_light_url
+                          : "/brand/eduerp-logo-128.png"
+                      }
+                      alt={isAr ? brand.brand_name_ar : brand.brand_name_en}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const img = e.currentTarget;
+                        if (!img.dataset.fallback) {
+                          img.dataset.fallback = "1";
+                          img.src = "/brand/eduerp-logo-128.png";
+                        }
+                      }}
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    {isAr ? "محطة التحقق الفوري للبوابة (QR / Barcode)" : "Live Gate Verification Terminal"}
+                  </h3>
+                </div>
                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                   {leaseEval.allowed
                     ? isAr

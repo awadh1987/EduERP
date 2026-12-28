@@ -305,6 +305,28 @@ export function NextPersistentTopbar({
                 ☰
               </button>
             )}
+            {brand?.logo_light_url && (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1 shadow-2xs dark:border-white/15 dark:bg-white/95">
+                <img
+                  src={
+                    brand.logo_light_url.endsWith("/default-school-logo.svg") ||
+                    brand.logo_light_url.endsWith("/logo-light.svg")
+                      ? "/brand/eduerp-logo-128.png"
+                      : brand.logo_light_url
+                  }
+                  alt={isAr ? brand.brand_name_ar : brand.brand_name_en}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (!img.dataset.fallback) {
+                      img.dataset.fallback = "1";
+                      img.src = "/brand/eduerp-logo-128.png";
+                    }
+                  }}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+            )}
             <div>
               <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 {isAr ? titleAr : titleEn}

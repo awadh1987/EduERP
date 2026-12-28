@@ -2566,28 +2566,49 @@ async def export_subledger_reconciliation_report(
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="subledger_reconciliation_{report["as_of_date"]}.csv"'},
         )
-    rows_html = "".join(
-        f"<tr><td>{s['control_account']}</td><td>{s['name_en']}</td><td>{s['subledger_total']:.2f}</td>"
-        f"<td>{s['gl_total']:.2f}</td><td><b>{s['variance']:.2f}</b></td><td>{'OK' if s['is_reconciled'] else 'VARIANCE'}</td></tr>"
-        for s in report["sections"]
-    )
-    html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
-    body{{font-family:sans-serif;padding:24px}}table{{width:100%;border-collapse:collapse;margin-top:16px}}
-    th,td{{border:1px solid #cbd5e1;padding:8px;font-size:12px}}th{{background:#f1f5f9}}
-    </style></head><body><h2>Subledger-to-GL Reconciliation ({report['as_of_date']} · {report['base_currency']})</h2>
-    <table><thead><tr><th>GL Code</th><th>Subledger</th><th>Subledger Total</th><th>GL Total</th><th>Variance</th><th>Status</th></tr></thead>
-    <tbody>{rows_html}</tbody></table></body></html>"""
-    try:
-        import weasyprint  # type: ignore[import-untyped]
+    from app.modules.documents.pdf_engine import render_branded_pdf
 
-        return Response(
-            content=weasyprint.HTML(string=html).write_pdf(),
-            media_type="application/pdf",
-            headers={"Content-Disposition": f'inline; filename="subledger_reconciliation_{report["as_of_date"]}.pdf"'},
-        )
-    except Exception:
-        return Response(
-            content=html.encode("utf-8"),
-            media_type="text/html; charset=utf-8",
-            headers={"Content-Disposition": f'inline; filename="subledger_reconciliation_{report["as_of_date"]}.html"'},
-        )
+    rendered = await render_branded_pdf(
+        db=db,
+        tenant=tenant,
+        doc_type="FINANCIAL_RECONCILIATION",
+        title_en=f"Subledger-to-GL Reconciliation ({report['as_of_date']})",
+        title_ar=f"مطابقة الدفاتر المساعدة مع الأستاذ العام ({report['as_of_date']})",
+        locale="ar",
+        campus_id=str(eff_campus) if eff_campus else None,
+        document_no=f"RECON-{report['as_of_date']}",
+        key_values=[
+            ("العملة الأساسية / Base Currency", str(report["base_currency"])),
+            ("تاريخ المطابقة / As Of", str(report["as_of_date"])),
+        ],
+        table_columns=[
+            "GL Code",
+            "Subledger",
+            "Subledger Total",
+            "GL Total",
+            "Variance",
+            "Status",
+        ],
+        table_rows=[
+            [
+                s["control_account"],
+                s["name_en"],
+                f"{s['subledger_total']:.2f}",
+                f"{s['gl_total']:.2f}",
+                f"{s['variance']:.2f}",
+                "OK" if s["is_reconciled"] else "VARIANCE",
+            ]
+            for s in report["sections"]
+        ],
+        landscape=True,
+        record_verification=True,
+        created_by=current_user.user_id,
+    )
+    return Response(
+        content=rendered.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="subledger_reconciliation_{report["as_of_date"]}.pdf"',
+            "X-Document-Verification-Token": rendered.verification_token or "",
+        },
+    )

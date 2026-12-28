@@ -13,6 +13,8 @@ export interface NextPanoramicDeckProps {
   config: NextLandingMotionConfig;
   locale: "ar" | "en";
   scope: "platform" | "tenant";
+  brandLogoUrl?: string | null;
+  brandName?: string;
   secondaryCta?: {
     labelEn: string;
     labelAr: string;
@@ -27,6 +29,8 @@ export default function PanoramicDeckLanding({
   config,
   locale,
   scope,
+  brandLogoUrl,
+  brandName,
   secondaryCta,
   compact = false,
   controlledIndex,
@@ -291,6 +295,30 @@ export default function PanoramicDeckLanding({
             boxShadow: "inset 0 1px 0 0 rgba(255,255,255,0.16), 0 24px 60px -20px rgba(2,6,23,0.75)",
           }}
         >
+          {brandLogoUrl && (
+            <div className="mb-3 flex items-center gap-3">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/25 bg-white/95 p-1.5 shadow-md">
+                <img
+                  src={brandLogoUrl}
+                  alt={brandName || "Institution Emblem"}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (!img.dataset.fallback) {
+                      img.dataset.fallback = "1";
+                      img.src = "/brand/eduerp-logo-128.png";
+                    }
+                  }}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+              {brandName && (
+                <span className="text-xs font-extrabold tracking-wide text-white/95 sm:text-sm">
+                  {brandName}
+                </span>
+              )}
+            </div>
+          )}
           {(isAr ? activeSlide.badge_ar : activeSlide.badge_en) && (
             <p className="text-xs font-semibold tracking-wide text-amber-300">
               {isAr ? activeSlide.badge_ar : activeSlide.badge_en}

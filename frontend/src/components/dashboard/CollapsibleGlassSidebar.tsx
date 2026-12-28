@@ -487,6 +487,13 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
                   src={effectiveLogoUrl}
                   alt={brandName}
                   style={{ transform: `scale(${clampedLogoScale})` }}
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (!img.dataset.fallback) {
+                      img.dataset.fallback = "1";
+                      img.src = "/brand/eduerp-logo-128.png";
+                    }
+                  }}
                   className="h-full w-full object-contain transition-transform"
                 />
               </div>
@@ -856,6 +863,13 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
             src={effectiveLogoUrl}
             alt={brandName}
             style={{ transform: `scale(${clampedLogoScale})` }}
+            onError={(e) => {
+              const img = e.currentTarget;
+              if (!img.dataset.fallback) {
+                img.dataset.fallback = "1";
+                img.src = "/brand/eduerp-logo-128.png";
+              }
+            }}
             className="h-full w-full object-contain"
           />
         </button>

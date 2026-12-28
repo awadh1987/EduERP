@@ -867,6 +867,31 @@ async def public_verify_document_qr(
     """Public unauthenticated QR verification endpoint exposing ONLY minimal authenticity fields."""
     cleaned_token = token.strip()
 
+    brand_row = (
+        await db.execute(
+            text(
+                """
+                SELECT brand_name_ar, brand_name_en, logo_light_url
+                FROM school_branding_settings
+                WHERE campus_id IS NULL
+                LIMIT 1
+                """
+            )
+        )
+    ).mappings().first()
+    raw_logo = (brand_row["logo_light_url"] if brand_row else None) or (tenant.branding_config or {}).get("logo_light_url")
+    inst_logo_url = (
+        str(raw_logo)
+        if raw_logo and not str(raw_logo).endswith(("/default-school-logo.svg", "/logo-light.svg"))
+        else "/brand/eduerp-logo.png"
+    )
+    inst_brand_meta = {
+        "brand_name_ar": (brand_row["brand_name_ar"] if brand_row else None) or tenant.name_ar or tenant.slug,
+        "brand_name_en": (brand_row["brand_name_en"] if brand_row else None) or tenant.name_en or tenant.slug,
+        "institution_logo_url": inst_logo_url,
+        "logo_light_url": inst_logo_url,
+    }
+
     # 1. Check Phase A unified `document_verifications` ledger first
     has_verif_tbl = (
         await db.execute(text("SELECT to_regclass('public.document_verifications') IS NOT NULL"))
@@ -910,6 +935,7 @@ async def public_verify_document_qr(
                 "campus_name_en": vrow["campus_name_en"] or meta.get("campus_name_en"),
                 "campus_name_ar": vrow["campus_name_ar"] or meta.get("campus_name_ar"),
                 "school_slug": tenant.slug,
+                **inst_brand_meta,
             }
 
     # 2. Fallback to legacy `document_records` lifecycle table

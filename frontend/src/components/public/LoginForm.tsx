@@ -207,6 +207,13 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
                 alt={displayName}
                 referrerPolicy="no-referrer"
                 style={{ transform: "scale(var(--logo-scale, 1))" }}
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (!img.dataset.fallback) {
+                    img.dataset.fallback = "1";
+                    img.src = "/brand/eduerp-logo-128.png";
+                  }
+                }}
                 className="h-9 w-auto object-contain transition-transform"
               />
             )}
@@ -226,7 +233,34 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
       </header>
 
       <main className="mx-auto flex w-full max-w-md flex-1 items-center px-6 py-12">
-        <div className="w-full rounded-lg border border-slate-200 bg-white p-7">
+        <div className="w-full rounded-xl border border-slate-200 bg-white p-7 shadow-xs">
+          {safeLogoUrl && (
+            <div className="mb-4 flex items-center gap-3 border-b border-slate-100 pb-4">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-2xs">
+                <img
+                  src={safeLogoUrl}
+                  alt={displayName}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (!img.dataset.fallback) {
+                      img.dataset.fallback = "1";
+                      img.src = "/brand/eduerp-logo-128.png";
+                    }
+                  }}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+              <div className="min-w-0">
+                <div className="truncate text-sm font-extrabold text-slate-900">{displayName}</div>
+                {!isPlatform && (
+                  <div className="truncate text-[11px] font-medium text-slate-500">
+                    {isAr ? brand.brand_name_en : brand.brand_name_ar}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           <h1
             style={{ color: "var(--brand-primary)" }}
             className="text-xl font-bold"

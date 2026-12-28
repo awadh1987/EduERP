@@ -402,11 +402,23 @@ export function NextThemeAndOverlayProvider({ children }: { children: ReactNode 
                 ))}
               </svg>
               <div
-                className="absolute flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl text-xs font-extrabold text-white shadow-sm"
-                style={{ backgroundColor: "var(--theme-cta-primary, var(--brand-primary, #1E3A8A))" }}
+                className="absolute flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white text-xs font-extrabold text-slate-800 shadow-sm"
               >
-                {activeLogoUrl && (activeLogoUrl.startsWith("blob:") || activeLogoUrl.startsWith("data:")) ? (
-                  <img src={activeLogoUrl} alt="Brand logo" className="h-full w-full object-contain p-1" />
+                {activeLogoUrl &&
+                !activeLogoUrl.endsWith("/default-school-logo.svg") &&
+                !activeLogoUrl.endsWith("/logo-light.svg") ? (
+                  <img
+                    src={activeLogoUrl}
+                    alt="Brand logo"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallback) {
+                        img.dataset.fallback = "1";
+                        img.src = "/brand/eduerp-logo-128.png";
+                      }
+                    }}
+                    className="h-full w-full object-contain p-1"
+                  />
                 ) : (
                   <span>{isPlatformScope ? "ERP" : (brand.brand_name_en || "SC").slice(0, 2).toUpperCase()}</span>
                 )}

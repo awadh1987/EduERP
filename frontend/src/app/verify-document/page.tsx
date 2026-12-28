@@ -16,6 +16,8 @@ interface OfficialVerifyResponse {
   holder_name_en: string;
   institution_name_ar: string;
   institution_name_en: string;
+  institution_logo_url?: string | null;
+  logo_light_url?: string | null;
   institution_type: string;
   tenant_slug: string;
   issued_at: string | null;
@@ -24,7 +26,7 @@ interface OfficialVerifyResponse {
 
 function VerifyDocumentContent() {
   const searchParams = useSearchParams();
-  const { dir, isAr, toggleLocale } = useLocale();
+  const { dir, isAr, brand, toggleLocale } = useLocale();
 
   const initialTenant = searchParams.get("tenant") || searchParams.get("tenant_slug") || "";
   const initialSerial = searchParams.get("serial") || "";
@@ -104,6 +106,12 @@ function VerifyDocumentContent() {
     void runVerification(tenantInput, serialInput, sigInput);
   };
 
+  const rawLogo = result?.institution_logo_url || result?.logo_light_url || brand.logo_light_url;
+  const effectiveLogo =
+    rawLogo && !rawLogo.endsWith("/default-school-logo.svg") && !rawLogo.endsWith("/logo-light.svg")
+      ? rawLogo
+      : "/brand/eduerp-logo-128.png";
+
   return (
     <div
       dir={dir}
@@ -112,13 +120,30 @@ function VerifyDocumentContent() {
       <div className="mx-auto max-w-2xl space-y-6">
         {/* Top Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-indigo-300">
-              {isAr ? "بوابة التحقق الرقمي المشفّر (HMAC-SHA256)" : "Cryptographic QR Authenticity Portal (HMAC-SHA256)"}
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/20 bg-white/95 p-1.5 shadow-sm">
+              <img
+                src={effectiveLogo}
+                alt={isAr ? result?.institution_name_ar || brand.brand_name_ar : result?.institution_name_en || brand.brand_name_en}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (!img.dataset.fallback) {
+                    img.dataset.fallback = "1";
+                    img.src = "/brand/eduerp-logo-128.png";
+                  }
+                }}
+                className="h-full w-full object-contain"
+              />
             </div>
-            <h1 className="mt-1 text-2xl font-black text-white">
-              {isAr ? "التحقق من صحة الوثائق والشهادات الرسمية" : "Official Document & Certificate Verification"}
-            </h1>
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+                {isAr ? "بوابة التحقق الرقمي المشفّر (HMAC-SHA256)" : "Cryptographic QR Authenticity Portal (HMAC-SHA256)"}
+              </div>
+              <h1 className="mt-1 text-2xl font-black text-white">
+                {isAr ? "التحقق من صحة الوثائق والشهادات الرسمية" : "Official Document & Certificate Verification"}
+              </h1>
+            </div>
           </div>
           <button
             type="button"

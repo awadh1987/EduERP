@@ -56,7 +56,13 @@ export default function SchoolLandingPage({
   const addressText = isAr
     ? page.contact_json?.address_ar
     : page.contact_json?.address_en;
-  const safeLogoUrl = sanitizePublicAssetUrl(brand.logo_light_url);
+  const rawLogo =
+    brand.logo_light_url &&
+    !brand.logo_light_url.endsWith("/default-school-logo.svg") &&
+    !brand.logo_light_url.endsWith("/logo-light.svg")
+      ? brand.logo_light_url
+      : "/brand/eduerp-logo.png";
+  const safeLogoUrl = sanitizePublicAssetUrl(rawLogo) || "/brand/eduerp-logo.png";
   const resolvedMotionConfig =
     motionConfig ??
     buildDefaultNextTenantDeck(
@@ -98,7 +104,14 @@ export default function SchoolLandingPage({
                 src={safeLogoUrl}
                 alt={schoolName}
                 referrerPolicy="no-referrer"
-                className="h-9 w-auto object-contain"
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (!img.dataset.fallback) {
+                    img.dataset.fallback = "1";
+                    img.src = "/brand/eduerp-logo-128.png";
+                  }
+                }}
+                className="h-9 w-auto rounded-lg object-contain"
               />
             )}
             <span>{schoolName}</span>
@@ -160,6 +173,8 @@ export default function SchoolLandingPage({
         config={resolvedMotionConfig}
         locale={locale}
         scope="tenant"
+        brandLogoUrl={safeLogoUrl}
+        brandName={schoolName}
         secondaryCta={{
           labelEn: "Online Admissions & Status Tracker",
           labelAr: "التقديم الإلكتروني ومتابعة القبول",
@@ -331,20 +346,39 @@ export default function SchoolLandingPage({
         className="px-6 py-12 text-white"
       >
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-6 sm:flex-row sm:items-center">
-          <div>
-            <h3 className="text-lg font-bold">{schoolName}</h3>
-            {addressText && <p className="mt-1 text-sm text-white/80">{addressText}</p>}
-            <div className="mt-2 flex flex-wrap gap-4 text-sm text-white/90 tabular-nums">
-              {page.contact_json?.phone && (
-                <span>
-                  {isAr ? "الهاتف:" : "Phone:"} {page.contact_json.phone}
-                </span>
-              )}
-              {page.contact_json?.email && (
-                <span>
-                  {isAr ? "البريد:" : "Email:"} {page.contact_json.email}
-                </span>
-              )}
+          <div className="flex items-start gap-3.5">
+            {safeLogoUrl && (
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/95 p-1.5 shadow-sm">
+                <img
+                  src={safeLogoUrl}
+                  alt={schoolName}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (!img.dataset.fallback) {
+                      img.dataset.fallback = "1";
+                      img.src = "/brand/eduerp-logo-128.png";
+                    }
+                  }}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+            )}
+            <div>
+              <h3 className="text-lg font-bold">{schoolName}</h3>
+              {addressText && <p className="mt-1 text-sm text-white/80">{addressText}</p>}
+              <div className="mt-2 flex flex-wrap gap-4 text-sm text-white/90 tabular-nums">
+                {page.contact_json?.phone && (
+                  <span>
+                    {isAr ? "الهاتف:" : "Phone:"} {page.contact_json.phone}
+                  </span>
+                )}
+                {page.contact_json?.email && (
+                  <span>
+                    {isAr ? "البريد:" : "Email:"} {page.contact_json.email}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 

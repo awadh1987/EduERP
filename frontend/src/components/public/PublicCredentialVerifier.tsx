@@ -155,6 +155,12 @@ export default function PublicCredentialVerifier() {
       : isAr
         ? "منصة سحابة التعليم المؤسسي"
         : "EduCloud Institutional Verification";
+  const headerLogoUrl =
+    brand?.logo_light_url &&
+    !brand.logo_light_url.endsWith("/default-school-logo.svg") &&
+    !brand.logo_light_url.endsWith("/logo-light.svg")
+      ? brand.logo_light_url
+      : "/brand/eduerp-logo-128.png";
 
   return (
     <div dir={dir} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -162,9 +168,21 @@ export default function PublicCredentialVerifier() {
       <header className="border-b border-slate-200 bg-white/95 backdrop-blur dark:border-white/10 dark:bg-slate-900/90">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-5 py-4">
           <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-sm font-extrabold text-white shadow-xs">
-              ✓
-            </span>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-white/15">
+              <img
+                src={headerLogoUrl}
+                alt={headerInstName}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (!img.dataset.fallback) {
+                    img.dataset.fallback = "1";
+                    img.src = "/brand/eduerp-logo-128.png";
+                  }
+                }}
+                className="h-full w-full object-contain"
+              />
+            </div>
             <div>
               <div className="text-xs font-bold text-indigo-700 dark:text-indigo-400">
                 {headerInstName}
