@@ -68,7 +68,11 @@
     }
 
     .receipt-meta {
-      text-align: {{ 'left' if lang == 'ar' else 'right' }};
+      text-align: right;
+    }
+
+    [dir="rtl"] .receipt-meta {
+      text-align: left;
     }
 
     .receipt-meta h2 {
@@ -144,7 +148,11 @@
       color: #ffffff;
       padding: 7pt 9pt;
       font-size: 9.5pt;
-      text-align: {{ 'right' if lang == 'ar' else 'left' }};
+      text-align: left;
+    }
+
+    [dir="rtl"] .summary-table th {
+      text-align: right;
     }
 
     .summary-table td {

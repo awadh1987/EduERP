@@ -16,3 +16,9 @@ frontend/tsconfig.tsbuildinfo
 frontend/next-env.d.ts
 media/
 celerybeat-schedule*
+
+# Automated tenant & control-plane backups
+/backups/
+backups/
+*.sql.gz
+*.dump
