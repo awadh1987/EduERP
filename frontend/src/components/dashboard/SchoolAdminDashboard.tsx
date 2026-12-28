@@ -69,6 +69,7 @@ import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
 import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
 import { CampusFacilitiesAndSecurityHub } from "@/components/dashboard/CampusFacilitiesAndSecurityHub";
+import { MasterTimetableAndExamSeatingHub } from "@/components/dashboard/MasterTimetableAndExamSeatingHub";
 import {
   LiveAcademicGradesPanel,
   LiveApprovalsPanel,
@@ -76,7 +77,6 @@ import {
   LiveCurriculaPanel,
   LiveHrPayrollPanel,
   LiveStudentsPanel,
-  LiveTimetablePanel,
   LiveTransportPanel,
 } from "@/components/dashboard/LiveModulePanels";
 import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
@@ -162,7 +162,7 @@ const MODULE_NAV: Array<{
   { id: "academic_grades", group: "academic", sectionId: "academics_lms", label_en: "Stages & Grades (K-12–PhD)", label_ar: "المراحل والصفوف" },
   { id: "subjects_studio", group: "academic", sectionId: "academics_lms", label_en: "Subjects Studio", label_ar: "استوديو المواد الدراسية" },
   { id: "curricula", group: "academic", sectionId: "academics_lms", label_en: "Curriculum Studio", label_ar: "استوديو المناهج العلمية" },
-  { id: "timetable", group: "academic", sectionId: "academics_lms", label_en: "Timetables & Halls", label_ar: "الجداول والقاعات الدراسية" },
+  { id: "timetable", group: "academic", sectionId: "academics_lms", label_en: "Timetabling & Exam Seating", label_ar: "الجداول الدراسية وتسكين القاعات والاختبارات" },
   { id: "online_learning", group: "academic", sectionId: "academics_lms", label_en: "LMS Course Studio", label_ar: "استوديو المقررات (LMS)", moduleKey: "lms" },
   { id: "live_classrooms", group: "academic", sectionId: "academics_lms", label_en: "Live Video Classrooms", label_ar: "الفصول الافتراضية المباشرة", moduleKey: "lms" },
   { id: "video_studio", group: "academic", sectionId: "academics_lms", label_en: "Video Media Studio", label_ar: "استوديو الفيديو والوسائط", moduleKey: "lms" },
@@ -394,6 +394,7 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
     case "subjects_studio":
     case "curricula":
     case "timetable":
+      return hasPrefix("academics") || hasPrefix("curricula") || hasPrefix("timetable") || hasPrefix("exams.seating");
     case "gradebook":
       return hasPrefix("academics") || hasPrefix("curricula");
     case "online_learning":
@@ -1356,6 +1357,26 @@ export default function SchoolAdminDashboard({
       if (m.id === "campus_life_hub") {
         return tLang.campusLifeHubTitle;
       }
+      if (m.id === "timetable") {
+        if (institutionType === "COLLEGE_UNIVERSITY") {
+          return lang === "ar"
+            ? "الجداول الدراسية وتسكين القاعات والاختبارات"
+            : "Lecture Schedules & Exam Hall Seating";
+        }
+        if (institutionType === "KINDERGARTEN_NURSERY") {
+          return lang === "ar"
+            ? "جدول الأنشطة اليومية وتناوب القاعات"
+            : "Daily Activity & Room Rotation";
+        }
+        if (institutionType === "TRAINING_INSTITUTE") {
+          return lang === "ar"
+            ? "جدول الدورات وحجز المعامل والاختبارات"
+            : "Cohort Schedule, Labs & Seating";
+        }
+        return lang === "ar"
+          ? "الحصص الأسبوعية ولجان الاختبارات"
+          : "Weekly Periods & Exam Seating";
+      }
       if (m.id === "facilities_security") {
         if (institutionType === "COLLEGE_UNIVERSITY") {
           return lang === "ar" ? "القاعات والأمن الجامعي والبوابات" : "Halls, Exam Security & Gates";
@@ -1837,7 +1858,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "subjects_studio" && <SubjectsStudioPanel />}
           {activeModule === "attendance" && <AdaptiveAttendanceAndBiometricsPanel campusId={activeCampusId} />}
           {activeModule === "nursery_care" && <NurseryCareLogPanel campusId={activeCampusId} />}
-          {activeModule === "timetable" && <LiveTimetablePanel campusId={activeCampusId} yearId={activeYearId} />}
+          {activeModule === "timetable" && <MasterTimetableAndExamSeatingHub campusId={activeCampusId} yearId={activeYearId} />}
           {activeModule === "gradebook" && (
             <GradebookStudioPanel
               campusId={activeCampusId}

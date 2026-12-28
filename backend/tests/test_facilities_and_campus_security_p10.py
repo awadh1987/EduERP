@@ -205,7 +205,7 @@ class TestFacilitiesAndCampusSecurityP10(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Modern Specialized University P10', 'الجامعة التخصصية الحديثة P10',
                             'COLLEGE_UNIVERSITY', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0039_facilities_and_campus_security'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0040_timetabling_and_exam_seating'
                         )
                         RETURNING id::text
                         """
@@ -234,7 +234,7 @@ class TestFacilitiesAndCampusSecurityP10(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Al-Waha International School P10', 'مدارس الواحة الدولية P10',
                             'K12_SCHOOL', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0039_facilities_and_campus_security'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0040_timetabling_and_exam_seating'
                         )
                         RETURNING id::text
                         """
@@ -390,8 +390,8 @@ class TestFacilitiesAndCampusSecurityP10(unittest.IsolatedAsyncioTestCase):
             r_alw_db = await client.get("/api/v1/tenant-settings/database-status", headers=alwaha_headers)
             self.assertEqual(r_msu_db.status_code, 200, r_msu_db.text)
             self.assertEqual(r_alw_db.status_code, 200, r_alw_db.text)
-            self.assertEqual(r_msu_db.json()["schema_revision"], "0039_facilities_and_campus_security")
-            self.assertEqual(r_alw_db.json()["schema_revision"], "0039_facilities_and_campus_security")
+            self.assertEqual(r_msu_db.json()["schema_revision"], "0040_timetabling_and_exam_seating")
+            self.assertEqual(r_alw_db.json()["schema_revision"], "0040_timetabling_and_exam_seating")
             self.assertGreaterEqual(r_msu_db.json()["table_count"], 215)
             self.assertEqual(r_msu_db.json()["table_count"], r_alw_db.json()["table_count"])
 

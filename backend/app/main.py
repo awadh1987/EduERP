@@ -109,6 +109,9 @@ from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
 from app.modules.sync.cloud_sync_router import cloud_sync_router, edge_node_lease_router
 from app.modules.teams.router import teams_router
+from app.modules.timetabling_exams.timetabling_exams_router import (
+    timetabling_exams_router,
+)
 from app.modules.users.router import users_router
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
@@ -326,3 +329,4 @@ app.include_router(super_admin_client_releases_router)
 app.include_router(public_client_releases_router)
 app.include_router(tenant_settings_router)
 app.include_router(facilities_security_router)
+app.include_router(timetabling_exams_router)

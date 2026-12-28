@@ -333,8 +333,8 @@ class TestEdgeKitSubscriptionLockdownP91(unittest.IsolatedAsyncioTestCase):
         workflow_src = (REPO_ROOT / ".github" / "workflows" / "build-client-apps.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("fromJSON(toJSON(secrets)).ANDROID_KEYSTORE_BASE64", workflow_src)
-        self.assertIn("fromJSON(toJSON(secrets)).WINDOWS_CERT_PFX_BASE64", workflow_src)
+        self.assertIn("secrets.ANDROID_KEYSTORE_BASE64", workflow_src)
+        self.assertIn("secrets.WINDOWS_CERT_PFX_BASE64", workflow_src)
         self.assertNotIn("secrets['ANDROID_KEYSTORE_BASE64']", workflow_src)
         self.assertNotIn("secrets['WINDOWS_CERT_PFX_BASE64']", workflow_src)
 

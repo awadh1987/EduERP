@@ -341,6 +341,7 @@ class TestHigherEdPhaseU1Integration(unittest.TestCase):
                             "0037_tenant_payment_methods_and_payment_submissions",
                         "0038_oxengl_org_hierarchy_and_api_keys",
                         "0039_facilities_and_campus_security",
+                        "0040_timetabling_and_exam_seating",
                         },
                     )
 
