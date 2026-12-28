@@ -68,6 +68,7 @@ import {
 import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
 import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
+import { CampusFacilitiesAndSecurityHub } from "@/components/dashboard/CampusFacilitiesAndSecurityHub";
 import {
   LiveAcademicGradesPanel,
   LiveApprovalsPanel,
@@ -117,6 +118,7 @@ type ModuleId =
   | "health_counseling"
   | "canteen_wallet"
   | "campus_life_hub"
+  | "facilities_security"
   | "users_roles"
   | "tenant_settings"
   | "enterprise_org"
@@ -184,6 +186,7 @@ const MODULE_NAV: Array<{
   { id: "hr_payroll", group: "finance_ops", sectionId: "hr_payroll", label_en: "Staff Profiles, Biometrics & Payroll", label_ar: "الموارد البشرية والبصمة والرواتب" },
 
   // 6. Campus Operations & Platform
+  { id: "facilities_security", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Facilities & Campus Security", label_ar: "القاعات والأمن والبوابات" },
   { id: "campus_life_hub", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
   { id: "library_inventory", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية", moduleKey: "library" },
   { id: "inventory_textbooks", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Inventory & Textbooks Studio", label_ar: "استوديو المخزون والكتب المدرسية", moduleKey: "textbook_kits" },
@@ -255,6 +258,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "media",
     "approvals",
     "templates",
+    "facilities_security",
   ]),
   ACADEMIC_COORDINATOR: new Set<ModuleId>([
     "academic_grades",
@@ -272,6 +276,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "students",
     "attendance",
     "campus_life_hub",
+    "facilities_security",
     "approvals",
     "media",
   ]),
@@ -334,6 +339,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "transport",
     "students",
     "attendance",
+    "facilities_security",
   ]),
   TRANSPORT_SUPERVISOR: new Set<ModuleId>([
     "transport",
@@ -402,6 +408,8 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
       return hasPrefix("library") || hasPrefix("inventory");
     case "transport":
       return hasPrefix("operations.transport") || hasPrefix("transport");
+    case "facilities_security":
+      return hasPrefix("facilities") || hasPrefix("security");
     case "approvals":
     case "approval_workflows":
       return hasPrefix("approvals");
@@ -1348,6 +1356,18 @@ export default function SchoolAdminDashboard({
       if (m.id === "campus_life_hub") {
         return tLang.campusLifeHubTitle;
       }
+      if (m.id === "facilities_security") {
+        if (institutionType === "COLLEGE_UNIVERSITY") {
+          return lang === "ar" ? "القاعات والأمن الجامعي والبوابات" : "Halls, Exam Security & Gates";
+        }
+        if (institutionType === "KINDERGARTEN_NURSERY") {
+          return lang === "ar" ? "قاعات الروضة وأمن استلام الأطفال" : "Nursery Rooms & Safe Pickup";
+        }
+        if (institutionType === "TRAINING_INSTITUTE") {
+          return lang === "ar" ? "قاعات التدريب والمعامل والبوابات" : "Training Rooms, Labs & Gates";
+        }
+        return lang === "ar" ? "الفصول والمعامل وأمن البوابات" : "Classrooms, Labs & Gate Security";
+      }
       if (m.id === "backups") {
         return lang === "ar" ? "النسخ الاحتياطي المشفّر" : "Encrypted Backups";
       }
@@ -1995,6 +2015,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "health_counseling" && <LiveCampusLifeModulePanel mode="health_counseling" campusId={activeCampusId} />}
           {activeModule === "canteen_wallet" && <LiveCampusLifeModulePanel mode="canteen_wallet" campusId={activeCampusId} />}
           {activeModule === "campus_life_hub" && <LiveCampusLifeModulePanel mode="campus_life_hub" campusId={activeCampusId} />}
+          {activeModule === "facilities_security" && <CampusFacilitiesAndSecurityHub campusId={activeCampusId} />}
 
           {/* 22. Billing & Infrastructure */}
           {activeModule === "billing_infra" && (

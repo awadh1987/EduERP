@@ -254,7 +254,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0038_oxengl_org_hierarchy_and_api_keys"])
+        self.assertEqual(tenant_heads, ["0039_facilities_and_campus_security"])
+        self.assertEqual(
+            tenant_revs["0039_facilities_and_campus_security"],
+            "0038_oxengl_org_hierarchy_and_api_keys",
+        )
         self.assertEqual(
             tenant_revs["0038_oxengl_org_hierarchy_and_api_keys"],
             "0037_tenant_payment_methods_and_payment_submissions",

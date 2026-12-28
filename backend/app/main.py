@@ -65,6 +65,9 @@ from app.modules.documents.vault_router import (
     super_admin_template_packs_router,
     vault_router,
 )
+from app.modules.facilities_security.facilities_security_router import (
+    facilities_security_router,
+)
 from app.modules.finance.cash_bank_router import cash_bank_router
 from app.modules.finance.core_accounting_router import core_accounting_router
 from app.modules.finance.budget_workbench_router import budget_workbench_router
@@ -322,3 +325,4 @@ app.include_router(edge_node_lease_router)
 app.include_router(super_admin_client_releases_router)
 app.include_router(public_client_releases_router)
 app.include_router(tenant_settings_router)
+app.include_router(facilities_security_router)
