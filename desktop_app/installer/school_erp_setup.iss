@@ -25,11 +25,17 @@
   #define OutputDistDir "..\dist\future_academy_ye"
 #endif
 
+#ifndef SetupIconPath
+  #define SetupIconPath "..\shell\assets\icon.ico"
+#endif
+
 [Setup]
 AppId={{8E2D4C9A-5B31-4E2A-9D4A-202600000001}
 AppName={#SchoolNameEn}
 AppVersion={#AppVersion}
 AppPublisher={#SchoolNameEn}
+SetupIconFile={#SetupIconPath}
+UninstallDisplayIcon={app}\{#ExeName}
 DefaultDirName={localappdata}\SchoolERP\{#FlavorSlug}
 DefaultGroupName={#SchoolNameEn}
 PrivilegesRequired=lowest

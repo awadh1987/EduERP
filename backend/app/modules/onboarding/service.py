@@ -47,6 +47,7 @@ from app.core.sector_rules import (
 from app.core.tenancy import PGBOUNCER_ASYNC_CONNECT_ARGS, decrypt_secret, encrypt_secret
 from app.modules.admin_cms.external_db_and_domains_router import (
     ALLOWED_EXTERNAL_SSL_MODES,
+    LATEST_TENANT_SCHEMA_VERSION,
     build_pgbouncer_safe_connect_args,
     validate_pem_ca_certificate,
 )
@@ -64,7 +65,6 @@ from app.modules.billing.service import (
 # Constants & Canonical Lists
 # ------------------------------------------------------------------
 DEFAULT_PLATFORM_BASE_DOMAIN: Final[str] = "edu-ye.online"
-LATEST_TENANT_SCHEMA_VERSION: Final[str] = "0037_tenant_payment_methods_and_payment_submissions"
 
 REGISTRATION_OTP_TTL_MINUTES: Final[int] = 15
 REGISTRATION_OTP_MAX_ATTEMPTS: Final[int] = 5

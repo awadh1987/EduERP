@@ -25,6 +25,9 @@ export interface SchoolBranding {
   primary_color: string;
   secondary_color: string;
   accent_color: string;
+  logo_scale_pct?: number;
+  sidebar_tone_preset?: string;
+  sidebar_bg_hex?: string | null;
   hide_platform_branding: boolean;
 }
 
@@ -120,10 +123,24 @@ export function LocaleProvider({
 
   useEffect(() => {
     const root = document.documentElement.style;
-    root.setProperty("--brand-primary", sanitizeHexColor(brand.primary_color, "#1E3A8A"));
+    root.setProperty("--brand-primary", sanitizeHexColor(brand.primary_color, "#3730A3"));
     root.setProperty("--brand-secondary", sanitizeHexColor(brand.secondary_color, "#0D9488"));
-    root.setProperty("--brand-accent", sanitizeHexColor(brand.accent_color, "#D97706"));
-  }, [brand.primary_color, brand.secondary_color, brand.accent_color]);
+    root.setProperty("--brand-accent", sanitizeHexColor(brand.accent_color, "#6366F1"));
+    const scaleNum = Number(brand.logo_scale_pct ?? 100);
+    const clampedScale = Number.isFinite(scaleNum) ? Math.min(150, Math.max(50, scaleNum)) : 100;
+    root.setProperty("--logo-scale", String(clampedScale / 100));
+    if (brand.sidebar_bg_hex && HEX_COLOR_RE.test(brand.sidebar_bg_hex.trim())) {
+      root.setProperty("--sidebar-bg-tone", brand.sidebar_bg_hex.trim());
+    } else {
+      root.removeProperty("--sidebar-bg-tone");
+    }
+  }, [
+    brand.primary_color,
+    brand.secondary_color,
+    brand.accent_color,
+    brand.logo_scale_pct,
+    brand.sidebar_bg_hex,
+  ]);
 
   const setLocale = useCallback((next: Locale) => setLocaleState(next), []);
   const toggleLocale = useCallback(

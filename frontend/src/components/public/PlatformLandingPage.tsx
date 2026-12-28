@@ -97,18 +97,19 @@ export default function PlatformLandingPage({
             href="/"
             className="flex shrink-0 items-center gap-3 whitespace-nowrap text-lg font-bold tracking-tight text-slate-900 dark:text-white"
           >
-            {logoLightUrl && logoLightUrl.startsWith("/media/platform/branding/") ? (
-              <img
-                src={logoLightUrl}
-                alt={title}
-                referrerPolicy="no-referrer"
-                className="h-8 w-auto object-contain"
-              />
-            ) : (
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-xs font-extrabold text-white">
-                EC
-              </span>
-            )}
+            <img
+              src={
+                logoLightUrl &&
+                (logoLightUrl.startsWith("/media/platform/branding/") ||
+                  logoLightUrl.startsWith("/brand/")) &&
+                !logoLightUrl.endsWith("/logo-light.svg")
+                  ? logoLightUrl
+                  : "/brand/eduerp-logo-128.png"
+              }
+              alt={title}
+              referrerPolicy="no-referrer"
+              className="h-9 w-9 shrink-0 rounded-lg object-contain"
+            />
             <span>{title}</span>
           </Link>
 

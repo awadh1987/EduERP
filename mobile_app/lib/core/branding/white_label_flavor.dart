@@ -46,10 +46,10 @@ class WhiteLabelFlavor {
       edgeLanBaseUrl: String.fromEnvironment('EDGE_LAN_URL', defaultValue: 'http://edge.school.local/api/v1'),
       edgeNodeId: String.fromEnvironment('EDGE_NODE_ID', defaultValue: 'EDGE1'),
       receiptPrefix: String.fromEnvironment('RECEIPT_PREFIX', defaultValue: 'EDGE1-RCP'),
-      primaryHex: String.fromEnvironment('BRAND_PRIMARY', defaultValue: '#1E3A8A'),
-      secondaryHex: String.fromEnvironment('BRAND_SECONDARY', defaultValue: '#0F766E'),
-      accentHex: String.fromEnvironment('BRAND_ACCENT', defaultValue: '#D97706'),
-      logoAssetPath: String.fromEnvironment('BRAND_LOGO_ASSET', defaultValue: 'assets/branding/logo.png'),
+      primaryHex: String.fromEnvironment('BRAND_PRIMARY', defaultValue: '#3730A3'),
+      secondaryHex: String.fromEnvironment('BRAND_SECONDARY', defaultValue: '#1E1B4B'),
+      accentHex: String.fromEnvironment('BRAND_ACCENT', defaultValue: '#6366F1'),
+      logoAssetPath: String.fromEnvironment('BRAND_LOGO_ASSET', defaultValue: 'assets/branding/eduerp_logo.png'),
       defaultLocale: String.fromEnvironment('DEFAULT_LOCALE', defaultValue: 'ar'),
       hidePlatformBranding: bool.fromEnvironment('HIDE_PLATFORM_BRANDING', defaultValue: true),
     );
@@ -68,9 +68,9 @@ class WhiteLabelFlavor {
     return 'https://$cleanSlug.$baseDomain/api/v1';
   }
 
-  Color get primaryColor => _parseHexColor(primaryHex, const Color(0xFF1E3A8A));
-  Color get secondaryColor => _parseHexColor(secondaryHex, const Color(0xFF0F766E));
-  Color get accentColor => _parseHexColor(accentHex, const Color(0xFFD97706));
+  Color get primaryColor => _parseHexColor(primaryHex, const Color(0xFF3730A3));
+  Color get secondaryColor => _parseHexColor(secondaryHex, const Color(0xFF1E1B4B));
+  Color get accentColor => _parseHexColor(accentHex, const Color(0xFF6366F1));
 
   ThemeData buildTheme() {
     return ThemeData(

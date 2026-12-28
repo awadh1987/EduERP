@@ -22,9 +22,14 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
   const searchParams = useSearchParams();
   const { locale, dir, isAr, brand, toggleLocale } = useLocale();
   const isPlatform = isPlatformHost ?? (brand.slug === "platform" || isRootPlatformHostname());
-  const safeLogoUrl = sanitizePublicAssetUrl(
-    isPlatform ? brand.logo_light_url || "/media/platform/branding/logo-light.svg" : brand.logo_light_url,
-  );
+  const rawLogo = isPlatform
+    ? brand.logo_light_url && !brand.logo_light_url.endsWith("/logo-light.svg")
+      ? brand.logo_light_url
+      : "/brand/eduerp-logo.png"
+    : brand.logo_light_url && !brand.logo_light_url.endsWith("/default-school-logo.svg")
+      ? brand.logo_light_url
+      : "/brand/eduerp-logo.png";
+  const safeLogoUrl = sanitizePublicAssetUrl(rawLogo) || "/brand/eduerp-logo.png";
   const displayName = isAr ? brand.brand_name_ar : brand.brand_name_en;
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -201,7 +206,8 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
                 src={safeLogoUrl}
                 alt={displayName}
                 referrerPolicy="no-referrer"
-                className="h-8 w-auto object-contain"
+                style={{ transform: "scale(var(--logo-scale, 1))" }}
+                className="h-9 w-auto object-contain transition-transform"
               />
             )}
             <span>{displayName}</span>

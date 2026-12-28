@@ -54,15 +54,15 @@ MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
 MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
 
 DEFAULT_PLATFORM_BRANDING: dict[str, Any] = {
-    "platform_name_en": "School Education Cloud",
-    "platform_name_ar": "سحابة التعليم المدرسي",
-    "logo_light_url": None,
-    "logo_dark_url": None,
-    "favicon_url": None,
-    "apple_touch_icon_url": None,
-    "primary_color": "#1E3A8A",
-    "secondary_color": "#0F766E",
-    "accent_color": "#D97706",
+    "platform_name_en": "EduCloud ERP",
+    "platform_name_ar": "سحابة التعليم المؤسسي",
+    "logo_light_url": "/brand/eduerp-logo.png",
+    "logo_dark_url": "/brand/eduerp-logo.png",
+    "favicon_url": "/favicon.ico",
+    "apple_touch_icon_url": "/brand/apple-touch-icon.png",
+    "primary_color": "#3730A3",
+    "secondary_color": "#1E1B4B",
+    "accent_color": "#6366F1",
     "support_email": None,
     "support_phone": None,
 }
@@ -332,6 +332,9 @@ async def get_public_branding(
                        favicon_url, apple_touch_icon_url, login_banner_url,
                        official_stamp_url, principal_signature_url,
                        primary_color, secondary_color, accent_color,
+                       COALESCE(logo_scale_pct, 100) AS logo_scale_pct,
+                       COALESCE(sidebar_tone_preset, 'edu_midnight') AS sidebar_tone_preset,
+                       sidebar_bg_hex,
                        hide_platform_branding
                 FROM school_branding_settings
                 WHERE campus_id IS NULL
@@ -349,16 +352,24 @@ async def get_public_branding(
             or tenant.slug.replace("-", " ").title(),
             "brand_name_ar": tenant.branding_config.get("brand_name_ar") or tenant.slug,
             "logo_light_url": tenant.branding_config.get("logo_light_url")
-            or f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-school-logo.svg",
+            or "/brand/eduerp-logo.png",
             "favicon_url": tenant.branding_config.get("favicon_url")
-            or f"{MEDIA_BASE_URL}/{tenant.slug}/branding/default-favicon.svg",
-            "primary_color": tenant.branding_config.get("primary_color") or "#1E3A8A",
+            or "/favicon.ico",
+            "primary_color": tenant.branding_config.get("primary_color") or "#3730A3",
             "secondary_color": tenant.branding_config.get("secondary_color") or "#0D9488",
-            "accent_color": tenant.branding_config.get("accent_color") or "#D97706",
+            "accent_color": tenant.branding_config.get("accent_color") or "#6366F1",
+            "logo_scale_pct": int(tenant.branding_config.get("logo_scale_pct") or 100),
+            "sidebar_tone_preset": tenant.branding_config.get("sidebar_tone_preset") or "edu_midnight",
+            "sidebar_bg_hex": tenant.branding_config.get("sidebar_bg_hex"),
             "hide_platform_branding": tenant.hide_platform_branding,
         }
 
-    return {"slug": tenant.slug, "institution_type": tenant.institution_type, **dict(row)}
+    out = {"slug": tenant.slug, "institution_type": tenant.institution_type, **dict(row)}
+    if not out.get("logo_light_url") or str(out["logo_light_url"]).endswith("/default-school-logo.svg"):
+        out["logo_light_url"] = "/brand/eduerp-logo.png"
+    if not out.get("favicon_url") or str(out["favicon_url"]).endswith("/default-favicon.svg"):
+        out["favicon_url"] = "/favicon.ico"
+    return out
 
 
 @branding_router.put("")
@@ -944,10 +955,16 @@ async def root_host_aware_manifest(
             await ctrl_db.execute(
                 text(
                     """
-                    SELECT slug, default_locale, hide_platform_branding, branding_config
-                    FROM tenants
-                    WHERE LOWER(slug) = LOWER(:key)
-                       OR LOWER(custom_domain) = LOWER(:key)
+                    SELECT t.slug, t.default_locale, t.hide_platform_branding, t.branding_config,
+                           t.favicon_url
+                    FROM tenants t
+                    LEFT JOIN tenant_custom_domains d
+                      ON d.tenant_id = t.id
+                     AND LOWER(d.domain) = LOWER(:key)
+                     AND d.dns_status = 'VERIFIED'
+                    WHERE LOWER(t.slug) = LOWER(:key)
+                       OR LOWER(t.custom_domain) = LOWER(:key)
+                       OR d.id IS NOT NULL
                     LIMIT 1
                     """
                 ),

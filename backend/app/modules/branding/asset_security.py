@@ -424,28 +424,43 @@ def build_dynamic_manifest(
             platform_branding.get("platform_name_en")
             if lang == "en"
             else platform_branding.get("platform_name_ar")
-        ) or "School Education Cloud"
-        icon_src = (
+        ) or "EduCloud ERP"
+        custom_icon = (
             platform_branding.get("apple_touch_icon_url")
             or platform_branding.get("favicon_url")
             or platform_branding.get("logo_light_url")
-            or "/media/platform/branding/default-touch-icon.png"
         )
-        theme_color = platform_branding.get("primary_color") or "#1E3A8A"
+        use_custom = bool(
+            custom_icon
+            and not str(custom_icon).endswith(("/logo-light.svg", "/favicon.svg", "/default-touch-icon.png"))
+        )
+        theme_color = platform_branding.get("primary_color") or "#3730A3"
+        if theme_color.upper() == "#1E3A8A" and not use_custom:
+            theme_color = "#3730A3"
+        icons = (
+            [
+                {"src": custom_icon, "sizes": "192x192", "type": "image/png"},
+                {"src": custom_icon, "sizes": "512x512", "type": "image/png"},
+                {"src": "/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ]
+            if use_custom
+            else [
+                {"src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                {"src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                {"src": "/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ]
+        )
         return {
             "name": name,
             "short_name": name[:24],
             "start_url": "/super-admin",
             "display": "standalone",
-            "background_color": "#0B1120",
+            "background_color": "#1E1B4B",
             "theme_color": theme_color,
             "dir": direction,
             "lang": lang,
             "branding_scope": "platform",
-            "icons": [
-                {"src": icon_src, "sizes": "192x192", "type": "image/png"},
-                {"src": icon_src, "sizes": "512x512", "type": "image/png"},
-            ],
+            "icons": icons,
         }
 
     # Strict tenant branding (never leaks platform identity when hide_platform_branding is true)
@@ -458,25 +473,35 @@ def build_dynamic_manifest(
         tenant_branding.get("apple_touch_icon_url")
         or tenant_branding.get("favicon_url")
         or tenant_branding.get("logo_light_url")
-        or f"/media/{tenant_branding.get('slug', 'tenant')}/branding/default-touch-icon.png"
+        or "/brand/icon-192.png"
     )
-    theme_color = tenant_branding.get("primary_color") or "#1E3A8A"
+    theme_color = tenant_branding.get("primary_color") or "#3730A3"
+    is_default_svg = str(tenant_icon).endswith(("/default-school-logo.svg", "/default-favicon.svg"))
+    tenant_icons = (
+        [
+            {"src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png"},
+            {"src": "/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ]
+        if is_default_svg
+        else [
+            {"src": tenant_icon, "sizes": "192x192", "type": "image/png"},
+            {"src": tenant_icon, "sizes": "512x512", "type": "image/png"},
+        ]
+    )
 
     manifest: dict[str, Any] = {
         "name": tenant_name,
         "short_name": tenant_name[:24],
         "start_url": "/",
         "display": "standalone",
-        "background_color": "#FFFFFF",
+        "background_color": "#1E1B4B",
         "theme_color": theme_color,
         "dir": direction,
         "lang": lang,
         "branding_scope": "tenant",
         "hide_platform_branding": bool(hide_platform_branding),
-        "icons": [
-            {"src": tenant_icon, "sizes": "192x192", "type": "image/png"},
-            {"src": tenant_icon, "sizes": "512x512", "type": "image/png"},
-        ],
+        "icons": tenant_icons,
     }
     if not hide_platform_branding:
         manifest["description"] = (

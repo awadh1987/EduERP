@@ -1,6 +1,7 @@
 "use strict";
 
-const { app, BrowserWindow, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell } = require("electron");
+const fs = require("fs");
 const path = require("path");
 
 const BASE_DOMAIN = (process.env.EDUERP_BASE_DOMAIN || "edu-ye.online")
@@ -8,6 +9,13 @@ const BASE_DOMAIN = (process.env.EDUERP_BASE_DOMAIN || "edu-ye.online")
   .toLowerCase();
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+let appTray = null;
+
+function resolveAppIconPath() {
+  const iconFile = process.platform === "win32" ? "icon.ico" : "icon.png";
+  const candidate = path.join(__dirname, "assets", iconFile);
+  return fs.existsSync(candidate) ? candidate : undefined;
+}
 
 function resolveTargetOrigin() {
   const argTenant = process.argv.find((a) => a.startsWith("--tenant="));
@@ -43,6 +51,7 @@ function isAllowedNavigationUrl(targetUrl) {
 
 function createMainWindow() {
   const startUrl = resolveTargetOrigin();
+  const iconPath = resolveAppIconPath();
 
   const win = new BrowserWindow({
     width: 1366,
@@ -50,8 +59,9 @@ function createMainWindow() {
     minWidth: 1024,
     minHeight: 680,
     title: "EduCloud ERP — سحابة التعليم المؤسسي",
+    icon: iconPath,
     autoHideMenuBar: true,
-    backgroundColor: "#0B1120",
+    backgroundColor: "#1E1B4B",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -60,6 +70,37 @@ function createMainWindow() {
       partition: "persist:educloud-erp-offline",
     },
   });
+
+  if (iconPath && !appTray) {
+    try {
+      const trayImg = nativeImage.createFromPath(iconPath);
+      if (!trayImg.isEmpty()) {
+        appTray = new Tray(trayImg);
+        appTray.setToolTip("EduCloud ERP — سحابة التعليم المؤسسي");
+        appTray.setContextMenu(
+          Menu.buildFromTemplate([
+            {
+              label: "Open EduCloud ERP",
+              click: () => {
+                if (win.isMinimized()) win.restore();
+                win.show();
+                win.focus();
+              },
+            },
+            { type: "separator" },
+            { label: "Quit", role: "quit" },
+          ]),
+        );
+        appTray.on("double-click", () => {
+          if (win.isMinimized()) win.restore();
+          win.show();
+          win.focus();
+        });
+      }
+    } catch {
+      // Tray is optional on headless/unsupported window managers
+    }
+  }
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedNavigationUrl(url)) {
@@ -90,6 +131,17 @@ function createMainWindow() {
 <button onclick="location.href='${startUrl}'" style="background:#4f46e5;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;">إعادة المحاولة / Retry</button>
 </div></body></html>`)}`,
     );
+  });
+}
+
+app.setName("EduCloud ERP");
+if (typeof app.setAboutPanelOptions === "function") {
+  const crestPath = path.join(__dirname, "assets", "crest.png");
+  app.setAboutPanelOptions({
+    applicationName: "EduCloud ERP — سحابة التعليم المؤسسي",
+    applicationVersion: app.getVersion(),
+    copyright: "© EduCloud ERP (edu-ye.online)",
+    iconPath: fs.existsSync(crestPath) ? crestPath : resolveAppIconPath(),
   });
 }
 

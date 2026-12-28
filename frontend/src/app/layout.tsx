@@ -296,14 +296,14 @@ export async function generateMetadata(): Promise<Metadata> {
       manifest: "/manifest.webmanifest",
       icons: {
         icon: [
-          { url: "/media/platform/branding/favicon.ico", sizes: "any" },
-          { url: "/media/platform/branding/favicon-32x32.png", type: "image/png", sizes: "32x32" },
-          { url: "/media/platform/branding/favicon.svg", type: "image/svg+xml" },
+          { url: "/favicon.ico", sizes: "any" },
+          { url: "/brand/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+          { url: "/brand/icon-192.png", type: "image/png", sizes: "192x192" },
         ],
-        shortcut: "/media/platform/branding/favicon.ico",
+        shortcut: "/favicon.ico",
         apple: [
           {
-            url: "/media/platform/branding/apple-touch-icon.png",
+            url: "/brand/apple-touch-icon.png",
             sizes: "180x180",
             type: "image/png",
           },
@@ -346,10 +346,10 @@ export async function generateMetadata(): Promise<Metadata> {
         "النطاق الفرعي المطلوب غير مسجل بعد في منصة سحابة التعليم المؤسسي. سجّل منشأتك التعليمية الآن.",
       icons: {
         icon: [
-          { url: "/media/platform/branding/favicon.ico", sizes: "any" },
-          { url: "/media/platform/branding/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+          { url: "/favicon.ico", sizes: "any" },
+          { url: "/brand/favicon-32x32.png", type: "image/png", sizes: "32x32" },
         ],
-        shortcut: "/media/platform/branding/favicon.ico",
+        shortcut: "/favicon.ico",
       },
       robots: { index: false, follow: false },
     };
@@ -386,14 +386,17 @@ export async function generateMetadata(): Promise<Metadata> {
   }
   const ogImageUrl = toAbsoluteUrl(ogImagePath, origin);
 
-  const tenantIco = slug ? `/media/${slug}/branding/favicon.ico` : "/assets/favicon.ico";
-  const tenantPng32 = slug ? `/media/${slug}/branding/favicon-32x32.png` : "/assets/favicon-32x32.png";
+  const hasCustomTenantFavicon = Boolean(
+    brand.favicon_url &&
+      !brand.favicon_url.endsWith("/default-favicon.svg") &&
+      !brand.favicon_url.endsWith("/default-school-logo.svg"),
+  );
+  const tenantIco = hasCustomTenantFavicon ? brand.favicon_url : "/favicon.ico";
+  const tenantPng32 = "/brand/favicon-32x32.png";
   const tenantAppleIcon =
     brand.apple_touch_icon_url && isRasterImageUrl(brand.apple_touch_icon_url)
       ? brand.apple_touch_icon_url
-      : slug
-        ? `/media/${slug}/branding/apple-touch-icon.png`
-        : "/assets/apple-touch-icon.png";
+      : "/brand/apple-touch-icon.png";
 
   const iconList: Array<{ url: string; sizes?: string; type?: string }> = [
     { url: tenantIco, sizes: "any" },
@@ -462,11 +465,19 @@ export default async function RootLayout({
     cookieLocale === "en" || (!cookieLocale && headerLocale === "en") ? "en" : "ar";
   const dir = locale === "ar" ? "rtl" : "ltr";
 
-  const themeVariables = {
+  const logoScalePct = Number(brand.logo_scale_pct ?? 100);
+  const clampedScale = Number.isFinite(logoScalePct)
+    ? Math.min(150, Math.max(50, logoScalePct))
+    : 100;
+  const themeVariables: Record<string, string> = {
     "--brand-primary": brand.primary_color,
     "--brand-secondary": brand.secondary_color,
     "--brand-accent": brand.accent_color,
-  } as React.CSSProperties;
+    "--logo-scale": String(clampedScale / 100),
+  };
+  if (brand.sidebar_bg_hex && HEX_COLOR_RE.test(brand.sidebar_bg_hex.trim())) {
+    themeVariables["--sidebar-bg-tone"] = brand.sidebar_bg_hex.trim();
+  }
 
   return (
     <html lang={locale} dir={dir} style={themeVariables} suppressHydrationWarning>

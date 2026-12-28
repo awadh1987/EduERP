@@ -80,21 +80,27 @@ export async function GET(request: NextRequest) {
     start_url: "/",
     display: "standalone",
     orientation: "any",
-    background_color: "#0B1120",
-    theme_color: "#1E3A8A",
+    background_color: "#1E1B4B",
+    theme_color: "#3730A3",
     dir: isEn ? "ltr" : "rtl",
     lang: isEn ? "en" : "ar",
     branding_scope: "platform",
     icons: [
       {
-        src: "/media/platform/branding/apple-touch-icon.png",
+        src: "/brand/icon-192.png",
         sizes: "192x192",
         type: "image/png",
       },
       {
-        src: "/media/platform/branding/apple-touch-icon.png",
+        src: "/brand/icon-512.png",
         sizes: "512x512",
         type: "image/png",
+      },
+      {
+        src: "/brand/icon-maskable-512.png",
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "maskable",
       },
     ],
   };

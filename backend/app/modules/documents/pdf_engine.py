@@ -112,12 +112,12 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 DEFAULT_PLATFORM_PDF_BRANDING: dict[str, Any] = {
     "branding_scope": "platform",
     "slug": "platform",
-    "brand_name_en": "School Education Cloud",
-    "brand_name_ar": "سحابة التعليم المدرسي",
-    "logo_light_url": "/media/platform/branding/logo-light.svg",
-    "primary_color": "#1E3A8A",
-    "secondary_color": "#0F766E",
-    "accent_color": "#D97706",
+    "brand_name_en": "EduCloud ERP",
+    "brand_name_ar": "سحابة التعليم المؤسسي",
+    "logo_light_url": "/media/platform/branding/eduerp-logo.png",
+    "primary_color": "#3730A3",
+    "secondary_color": "#1E1B4B",
+    "accent_color": "#6366F1",
     "official_stamp_url": None,
     "principal_signature_url": None,
     "principal_title_en": "Platform Operations Director",
@@ -239,6 +239,29 @@ def generate_qr_data_uri(target_url: str, *, box_size: int = 4, border: int = 1)
     img.save(buf, format="PNG")
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:image/png;base64,{b64}"
+
+
+_CACHED_PLATFORM_CREST_DATA_URI: str | None = None
+
+
+def _get_platform_crest_fallback_data_uri() -> str | None:
+    """Returns a base64 data URI of the official Royal-Indigo Education ERP crest for PDF fallbacks."""
+    global _CACHED_PLATFORM_CREST_DATA_URI
+    if _CACHED_PLATFORM_CREST_DATA_URI is not None:
+        return _CACHED_PLATFORM_CREST_DATA_URI or None
+    repo_root = Path(__file__).resolve().parents[4]
+    candidates = [
+        repo_root / "frontend" / "public" / "brand" / "eduerp-logo-128.png",
+        repo_root / "frontend" / "public" / "brand" / "eduerp-logo.png",
+        MEDIA_ROOT / "platform" / "branding" / "eduerp-logo.png",
+    ]
+    for path in candidates:
+        if path.is_file():
+            b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+            _CACHED_PLATFORM_CREST_DATA_URI = f"data:image/png;base64,{b64}"
+            return _CACHED_PLATFORM_CREST_DATA_URI
+    _CACHED_PLATFORM_CREST_DATA_URI = ""
+    return None
 
 
 def resolve_confined_media_file_uri(
@@ -496,6 +519,15 @@ async def load_tenant_pdf_branding(
         if raw_p_ar and raw_p_ar.strip() == "مدير المدرسة":
             raw_p_ar = None
 
+    resolved_logo_uri = resolve_confined_media_file_uri(
+        logo_url, scope_slug=tenant.slug, media_root=media_root
+    )
+    hide_plat = bool(
+        brand_row["hide_platform_branding"] if brand_row else tenant.hide_platform_branding
+    )
+    if not resolved_logo_uri and not hide_plat:
+        resolved_logo_uri = _get_platform_crest_fallback_data_uri()
+
     return {
         "branding_scope": "tenant",
         "institution_type": inst_labels["institution_type"],
@@ -505,7 +537,7 @@ async def load_tenant_pdf_branding(
         "brand_name_en": brand_name_en,
         "brand_name_ar": brand_name_ar,
         "logo_light_url": logo_url,
-        "logo_file_uri": resolve_confined_media_file_uri(logo_url, scope_slug=tenant.slug, media_root=media_root),
+        "logo_file_uri": resolved_logo_uri,
         "official_stamp_url": stamp_url,
         "stamp_file_uri": resolve_confined_media_file_uri(stamp_url, scope_slug=tenant.slug, media_root=media_root),
         "principal_signature_url": principal_sig_url,
@@ -589,8 +621,11 @@ async def load_platform_pdf_branding(*, media_root: Path | None = None) -> dict[
         # Fallback cleanly to canonical platform defaults if Control DB is unavailable in unit tests
         pass
 
-    data["logo_file_uri"] = resolve_confined_media_file_uri(
-        data.get("logo_light_url"), scope_slug="platform", media_root=media_root
+    data["logo_file_uri"] = (
+        resolve_confined_media_file_uri(
+            data.get("logo_light_url"), scope_slug="platform", media_root=media_root
+        )
+        or _get_platform_crest_fallback_data_uri()
     )
     data["stamp_file_uri"] = None
     data["principal_sig_file_uri"] = None

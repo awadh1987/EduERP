@@ -38,6 +38,8 @@ import TenantBillingInfraHub, {
 import CommsWebhooksPanel from "@/components/dashboard/CommsWebhooksPanel";
 import InstitutionPolicySettingsPanel from "@/components/dashboard/InstitutionPolicySettingsPanel";
 import TenantUsersAndRolesPanel from "@/components/dashboard/TenantUsersAndRolesPanel";
+import TenantSettingsAndDomainsHub from "@/components/dashboard/TenantSettingsAndDomainsHub";
+import EnterpriseOrgManagementPanel from "@/components/dashboard/EnterpriseOrgManagementPanel";
 import InstitutionSetupGuideBanner from "@/components/dashboard/InstitutionSetupGuideBanner";
 import FinanceTuitionHub from "@/components/dashboard/FinanceTuitionHub";
 import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedgerHub";
@@ -116,6 +118,8 @@ type ModuleId =
   | "canteen_wallet"
   | "campus_life_hub"
   | "users_roles"
+  | "tenant_settings"
+  | "enterprise_org"
   | "institution_policy"
   | "billing_infra"
   | "branding"
@@ -134,6 +138,8 @@ const MODULE_NAV: Array<{
 }> = [
   // 1. Executive & Setup
   { id: "group_executive", group: "academic", sectionId: "executive_setup", label_en: "Group HQ Cross-Campus Overview", label_ar: "النظرة التنفيذية الموحدة للفروع", moduleKey: "group_consolidation" },
+  { id: "tenant_settings", group: "platform", sectionId: "executive_setup", label_en: "Tenant Settings & Domains", label_ar: "إعدادات المنشأة والنطاقات" },
+  { id: "enterprise_org", group: "platform", sectionId: "executive_setup", label_en: "Enterprise Org Profile", label_ar: "الهيكل المؤسسي والفروع" },
   { id: "institution_policy", group: "platform", sectionId: "executive_setup", label_en: "Institution, Sector & Modules", label_ar: "إعدادات المنشأة والقطاع والوحدات" },
   { id: "users_roles", group: "platform", sectionId: "executive_setup", label_en: "Users & Roles", label_ar: "المستخدمون والصلاحيات" },
   { id: "approvals", group: "finance_ops", sectionId: "executive_setup", label_en: "Executive Approvals", label_ar: "الاعتمادات التنفيذية" },
@@ -410,7 +416,9 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
     case "backups":
     case "billing_infra":
     case "institution_policy":
-      return hasPrefix("system") || hasPrefix("settings");
+    case "tenant_settings":
+    case "enterprise_org":
+      return hasPrefix("system") || hasPrefix("settings") || hasPrefix("admin");
     default:
       return false;
   }
@@ -1437,6 +1445,9 @@ export default function SchoolAdminDashboard({
         isAr={isAr}
         dir={dir}
         brandName={isAr ? brand.brand_name_ar : brand.brand_name_en}
+        brandLogoUrl={brand.logo_light_url}
+        logoScalePct={brand.logo_scale_pct}
+        sidebarBgHex={brand.sidebar_bg_hex}
         entityTypeLabel={terms.entityTypeLabel}
         sectorShortLabel={isAr ? sectorMeta.short_ar : sectorMeta.short_en}
         publicSiteLabel={terms.publicSiteLabel}
@@ -1989,6 +2000,12 @@ export default function SchoolAdminDashboard({
           {activeModule === "billing_infra" && (
             <TenantBillingInfraHub subscriptionStatus={billingStatus} onSubscriptionStatusChange={setBillingStatus} />
           )}
+
+          {/* 22b. OxenGL 8-Tab Tenant Settings & Domains Governance Hub (Phase P9) */}
+          {activeModule === "tenant_settings" && <TenantSettingsAndDomainsHub initialTab="branding" />}
+
+          {/* 22c. Enterprise Organizational Management Tree (Phase P9) */}
+          {activeModule === "enterprise_org" && <EnterpriseOrgManagementPanel />}
 
           {/* 23. Branding & Colors + Document & Print Branding */}
           {activeModule === "branding" && (

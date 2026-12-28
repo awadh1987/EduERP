@@ -1,9 +1,9 @@
 # ==============================================================================
 # EduCloud ERP (edu-ye.online) — Native Client Release Pipeline (.apk & .exe)
 # ==============================================================================
-# Builds real, verified Android (.apk) and Windows (.exe) client binaries on
-# GitHub-hosted runners (keeping the production VPS lean without Android/Windows SDKs)
-# and outputs SHA-256 digests ready to upload in `/super-admin` -> Client Releases.
+# Builds real, verified, fully branded Android (.apk) and Windows (.exe) client
+# binaries on GitHub-hosted runners and outputs SHA-256 digests ready to upload
+# in `/super-admin` -> Client Releases.
 # ==============================================================================
 name: Build Native Client Apps (.apk & .exe)
 
@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Semantic release version (e.g. 2.8.0)"
+        description: "Semantic release version (e.g. 2.9.0)"
         required: true
-        default: "2.8.0"
+        default: "2.9.0"
       android_flavor:
         description: "Mobile flavor JSON in mobile_app/flavors/"
         required: true
@@ -38,6 +38,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python 3.12 for Brand Asset Compiler
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile official Royal-Indigo brand assets
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/compile_brand_assets.py
+
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
@@ -53,31 +63,42 @@ jobs:
       - name: Resolve version & flavor
         id: meta
         shell: bash
+        env:
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
+          INPUT_ANDROID_FLAVOR: ${{ inputs.android_flavor }}
         run: |
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#release-clients-v}"
             FLAVOR="edu_ye_platform"
           else
-            VER="${{ github.event.inputs.release_version || '2.8.0' }}"
-            FLAVOR="${{ github.event.inputs.android_flavor || 'edu_ye_platform' }}"
+            VER="${INPUT_RELEASE_VERSION:-2.9.0}"
+            FLAVOR="${INPUT_ANDROID_FLAVOR:-edu_ye_platform}"
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "flavor=${FLAVOR}" >> "$GITHUB_OUTPUT"
 
       - name: Build Android APK for edu-ye.online (${{ steps.meta.outputs.flavor }})
         env:
-          ALLOW_UNSIGNED_CI: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' && 'true' || 'false' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets['ANDROID_KEYSTORE_BASE64'] }}
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets['ANDROID_KEYSTORE_PASSWORD'] }}
+          ANDROID_KEY_ALIAS: ${{ secrets['ANDROID_KEY_ALIAS'] }}
+          ANDROID_KEY_PASSWORD: ${{ secrets['ANDROID_KEY_PASSWORD'] }}
         run: |
           if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            export ALLOW_UNSIGNED_CI="false"
             echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${ANDROID_KEYSTORE_PATH}"
+          else
+            export ALLOW_UNSIGNED_CI="true"
           fi
           cd mobile_app
-          if [[ ! -d android ]]; then
-            flutter create --platforms=android --org online.edu_ye .
+          if [[ ! -f android/build.gradle && ! -f android/build.gradle.kts ]]; then
+            flutter create --platforms=android --org online.eduye .
+            python3 ../scripts/compile_brand_assets.py
+          fi
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [[ -f "${MANIFEST}" ]]; then
+            python3 -c "import pathlib, re; p=pathlib.Path('${MANIFEST}'); s=p.read_text(); s=re.sub(r'android:label=\"[^\"]+\"', 'android:label=\"@string/app_name\"', s); p.write_text(s)"
           fi
           flutter pub get
           flutter build apk --release \
@@ -102,6 +123,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python 3.12 for Brand Asset Compiler
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile official Royal-Indigo Windows ICO & crest assets
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python scripts/compile_brand_assets.py
+
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
@@ -110,11 +142,13 @@ jobs:
       - name: Resolve version
         id: meta
         shell: pwsh
+        env:
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           if ("${{ github.ref_type }}" -eq "tag") {
             $ver = "${{ github.ref_name }}".Replace("release-clients-v", "")
           } else {
-            $ver = "${{ github.event.inputs.release_version || '2.8.0' }}"
+            $ver = if ($env:INPUT_RELEASE_VERSION) { $env:INPUT_RELEASE_VERSION } else { "2.9.0" }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -122,8 +156,8 @@ jobs:
         shell: pwsh
         working-directory: desktop_app/shell
         env:
-          CSC_LINK: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          CSC_LINK: ${{ secrets['WINDOWS_CERT_PFX_BASE64'] }}
+          CSC_KEY_PASSWORD: ${{ secrets['WINDOWS_CERT_PASSWORD'] }}
         run: |
           npm version "${{ steps.meta.outputs.version }}" --no-git-tag-version --allow-same-version
           npm install

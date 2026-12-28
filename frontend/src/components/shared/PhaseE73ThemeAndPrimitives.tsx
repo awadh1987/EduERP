@@ -124,10 +124,10 @@ export interface NextPlatformBrandingState {
 const DEFAULT_NEXT_PLATFORM_BRANDING: NextPlatformBrandingState = {
   platform_name_en: "EduCloud ERP",
   platform_name_ar: "سحابة التعليم المؤسسي",
-  logo_light_url: "/media/platform/branding/logo-light.svg",
-  logo_dark_url: "/media/platform/branding/logo-dark.svg",
-  favicon_url: "/media/platform/branding/favicon.svg",
-  apple_touch_icon_url: "/media/platform/branding/apple-touch-icon.png",
+  logo_light_url: "/brand/eduerp-logo.png",
+  logo_dark_url: "/brand/eduerp-logo.png",
+  favicon_url: "/favicon.ico",
+  apple_touch_icon_url: "/brand/apple-touch-icon.png",
 };
 
 interface NextThemeAndOverlayContextValue {

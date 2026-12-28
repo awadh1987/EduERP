@@ -112,10 +112,11 @@ export function middleware(request: NextRequest) {
 
   const externalOrigin = isLocal ? request.nextUrl.origin : `https://${cleanHost}`;
 
-  // 2. Protect /super-admin on root host and redirect away on tenant subdomains
+  // 2. Protect /super-admin on root host and redirect away on tenant subdomains / custom domains
   const subSlug = extractSubdomainSlug(cleanHost, baseDomain);
+  const isCustomTenantHost = !isApex && !isLocal && !subSlug;
   if (pathname === "/super-admin" || pathname.startsWith("/super-admin/")) {
-    if (subSlug) {
+    if (subSlug || isCustomTenantHost) {
       return NextResponse.redirect(new URL(`https://${baseDomain}${pathname}${search}`), 307);
     }
     if (!isPlatformAdmin) {
@@ -125,9 +126,9 @@ export function middleware(request: NextRequest) {
     }
   }
 
-  // 3. Protect tenant /dashboard, /portal, and /profile routes on subdomains
+  // 3. Protect tenant /dashboard, /portal, and /profile routes on subdomains & verified custom domains
   if (
-    subSlug &&
+    (subSlug || isCustomTenantHost) &&
     (pathname === "/dashboard" ||
       pathname.startsWith("/dashboard/") ||
       pathname === "/portal" ||
@@ -136,7 +137,7 @@ export function middleware(request: NextRequest) {
       pathname.startsWith("/profile/"))
   ) {
     const claimSlug = typeof claims?.tenant_slug === "string" ? claims.tenant_slug.trim().toLowerCase() : "";
-    if (!claims || (claimSlug && claimSlug !== subSlug)) {
+    if (!claims || (subSlug && claimSlug && claimSlug !== subSlug)) {
       const loginUrl = new URL("/login", externalOrigin);
       loginUrl.searchParams.set("next", pathname);
       return NextResponse.redirect(loginUrl, 307);

@@ -49,15 +49,27 @@ export function PwaInstallDialog({
         className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl dark:border-white/15 dark:bg-slate-900 dark:text-slate-100"
       >
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-3 dark:border-white/10">
-          <div>
-            <h3 className="text-base font-extrabold">
-              {isAr ? `تثبيت تطبيق ${appName} (PWA)` : `Install ${appName} App (PWA)`}
-            </h3>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {isAr
-                ? "يعمل كتطبيق مستقل على الشاشة الرئيسية وسطح المكتب مع دعم العمل دون اتصال بالإنترنت."
-                : "Runs as a standalone desktop or mobile app with offline-first IndexedDB queuing."}
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src={
+                brand.apple_touch_icon_url &&
+                !brand.apple_touch_icon_url.endsWith("/default-school-logo.svg")
+                  ? brand.apple_touch_icon_url
+                  : "/brand/icon-192.png"
+              }
+              alt={appName}
+              className="h-11 w-11 shrink-0 rounded-xl border border-indigo-200/60 bg-indigo-950/10 object-cover shadow-xs"
+            />
+            <div>
+              <h3 className="text-base font-extrabold">
+                {isAr ? `تثبيت تطبيق ${appName} (PWA)` : `Install ${appName} App (PWA)`}
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {isAr
+                  ? "يعمل كتطبيق مستقل على الشاشة الرئيسية وسطح المكتب مع دعم العمل دون اتصال بالإنترنت."
+                  : "Runs as a standalone desktop or mobile app with offline-first IndexedDB queuing."}
+              </p>
+            </div>
           </div>
           <button
             type="button"

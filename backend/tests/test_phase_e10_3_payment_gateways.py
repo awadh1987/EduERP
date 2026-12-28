@@ -219,7 +219,11 @@ def _sign_hmac(secret: str, raw_body: bytes, *, ts: int | None = None) -> tuple[
 class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
     def test_single_head_control_0007_and_tenant_0016(self) -> None:
         ctrl_heads, ctrl_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_control" / "versions")
-        self.assertEqual(ctrl_heads, ["0012_platform_client_releases"])
+        self.assertEqual(ctrl_heads, ["0013_oxengl_custom_domains_and_extended_branding"])
+        self.assertEqual(
+            ctrl_revs["0013_oxengl_custom_domains_and_extended_branding"],
+            "0012_platform_client_releases",
+        )
         self.assertEqual(
             ctrl_revs["0012_platform_client_releases"],
             "0011_platform_notification_and_backup_settings",
@@ -246,7 +250,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0037_tenant_payment_methods_and_payment_submissions"])
+        self.assertEqual(tenant_heads, ["0038_oxengl_org_hierarchy_and_api_keys"])
+        self.assertEqual(
+            tenant_revs["0038_oxengl_org_hierarchy_and_api_keys"],
+            "0037_tenant_payment_methods_and_payment_submissions",
+        )
         self.assertEqual(
             tenant_revs["0037_tenant_payment_methods_and_payment_submissions"],
             "0036_user_profiles_avatars_and_password_recovery",

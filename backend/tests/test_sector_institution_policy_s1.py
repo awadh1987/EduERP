@@ -391,6 +391,7 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                         "0035_biometrics_attendance_deprivation_and_payroll_sync",
                         "0036_user_profiles_avatars_and_password_recovery",
                         "0037_tenant_payment_methods_and_payment_submissions",
+                        "0038_oxengl_org_hierarchy_and_api_keys",
                     },
                 )
                 trig_cnt = int(
@@ -792,6 +793,7 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                         "0010_global_credential_registry",
                         "0011_platform_notification_and_backup_settings",
                         "0012_platform_client_releases",
+                    "0013_oxengl_custom_domains_and_extended_branding",
                     },
                 )
                 plan_id = (

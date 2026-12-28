@@ -14,7 +14,7 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "online.edu_ye.desktop",
+    "appId": "online.eduye.erp",
     "productName": "EduCloud ERP",
     "directories": {
       "output": "../dist/windows-shell"
@@ -22,9 +22,11 @@
     "files": [
       "main.js",
       "preload.js",
-      "package.json"
+      "package.json",
+      "assets/**/*"
     ],
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -34,6 +36,9 @@
       "artifactName": "EduCloudERP-${version}-Windows-x64-Setup.${ext}"
     },
     "nsis": {
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

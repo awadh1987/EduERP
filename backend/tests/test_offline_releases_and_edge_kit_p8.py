@@ -193,12 +193,18 @@ class TestOfflineReleasesAndEdgeKitP8(unittest.IsolatedAsyncioTestCase):
         shutil.rmtree(self.tmp_media_root, ignore_errors=True)
 
     async def test_p8_releases_magic_bytes_edge_kit_and_manifest(self) -> None:
-        # 1. Verify Alembic head is 0012_platform_client_releases
+        # 1. Verify Alembic head includes 0012_platform_client_releases (or later)
         async with self.test_ctrl_sm() as cdb:
             ctrl_ver = (
                 await cdb.execute(text("SELECT version_num FROM alembic_version_control"))
             ).scalar_one()
-            self.assertEqual(ctrl_ver, "0012_platform_client_releases")
+            self.assertIn(
+                ctrl_ver,
+                {
+                    "0012_platform_client_releases",
+                    "0013_oxengl_custom_domains_and_extended_branding",
+                },
+            )
             tbl_exists = (
                 await cdb.execute(
                     text("SELECT to_regclass('public.platform_client_releases') IS NOT NULL")

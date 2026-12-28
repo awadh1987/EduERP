@@ -153,11 +153,13 @@ def get_tenant_sessionmaker(tenant: TenantContext) -> async_sessionmaker[AsyncSe
     if tenant.db_ssl_mode in {"require", "verify-ca", "verify-full"}:
         connect_args["ssl"] = "require"
 
+    pool_size = max(1, int(os.getenv("TENANT_DB_POOL_SIZE", "5")))
+    max_overflow = max(0, int(os.getenv("TENANT_DB_MAX_OVERFLOW", "10")))
     engine = create_async_engine(
         tenant.db_uri,
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=10,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
         connect_args=connect_args,
     )
     maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -241,16 +243,25 @@ async def resolve_tenant(request: Request) -> TenantContext:
             else:
                 stmt = text(
                     """
-                    SELECT id::text, slug, custom_domain, institution_type, institution_sector,
-                           status, db_host, db_port, db_name, db_user, db_password_encrypted,
-                           COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
-                           default_locale, currency_code, enabled_modules,
-                           COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
-                           COALESCE(branding_config, '{}'::jsonb) AS branding_config,
-                           COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
-                    FROM tenants
-                    WHERE LOWER(custom_domain) = :custom_domain
-                      AND COALESCE(custom_domain_status, 'TLS_ACTIVE') IN ('DNS_VERIFIED', 'TLS_ACTIVE')
+                    SELECT t.id::text, t.slug,
+                           COALESCE(d.domain, t.custom_domain) AS custom_domain,
+                           t.institution_type, t.institution_sector,
+                           t.status, t.db_host, t.db_port, t.db_name, t.db_user, t.db_password_encrypted,
+                           COALESCE(t.db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           t.default_locale, t.currency_code, t.enabled_modules,
+                           COALESCE(t.workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
+                           COALESCE(t.branding_config, '{}'::jsonb) AS branding_config,
+                           COALESCE(t.hide_platform_branding, FALSE) AS hide_platform_branding
+                    FROM tenants t
+                    LEFT JOIN tenant_custom_domains d
+                      ON d.tenant_id = t.id
+                     AND LOWER(d.domain) = :custom_domain
+                     AND d.dns_status = 'VERIFIED'
+                    WHERE d.id IS NOT NULL
+                       OR (
+                           LOWER(t.custom_domain) = :custom_domain
+                           AND COALESCE(t.custom_domain_status, 'TLS_ACTIVE') IN ('DNS_VERIFIED', 'TLS_ACTIVE')
+                       )
                     LIMIT 1
                     """
                 )

@@ -207,6 +207,9 @@ export interface CollapsibleGlassSidebarProps<TId extends string = string> {
   isAr: boolean;
   dir: "rtl" | "ltr";
   brandName: string;
+  brandLogoUrl?: string | null;
+  logoScalePct?: number;
+  sidebarBgHex?: string | null;
   entityTypeLabel: string;
   sectorShortLabel: string;
   publicSiteLabel: string;
@@ -229,6 +232,9 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
   isAr,
   dir,
   brandName,
+  brandLogoUrl,
+  logoScalePct = 100,
+  sidebarBgHex,
   entityTypeLabel,
   sectorShortLabel,
   publicSiteLabel,
@@ -419,12 +425,16 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
   const isEdgeHiddenCollapsed = mode === "EDGE_AUTOHIDE" && !isHovered && !forcePeekOpen;
   const isRailCollapsed = mode === "RAIL_AUTOHIDE" && !isHovered && !forcePeekOpen;
 
-  const brandInitials = useMemo(() => {
-    const cleaned = (brandName || "ERP").trim();
-    const parts = cleaned.split(/\s+/).filter(Boolean);
-    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-    return cleaned.slice(0, 2).toUpperCase();
-  }, [brandName]);
+  const effectiveLogoUrl =
+    brandLogoUrl &&
+    !brandLogoUrl.endsWith("/default-school-logo.svg") &&
+    !brandLogoUrl.endsWith("/logo-light.svg")
+      ? brandLogoUrl
+      : "/brand/eduerp-logo-128.png";
+  const clampedLogoScale = Math.min(150, Math.max(50, Number(logoScalePct) || 100)) / 100;
+  const sidebarCustomStyle: React.CSSProperties | undefined = sidebarBgHex
+    ? { backgroundColor: `${sidebarBgHex}EB` }
+    : undefined;
 
   const modeOptions: Array<{
     value: SidebarMode;
@@ -469,12 +479,16 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
       <div className="shrink-0 border-b border-slate-200/60 px-3.5 pb-3 pt-3.5 dark:border-white/10">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <div
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-extrabold text-white shadow-sm"
-                style={{ backgroundColor: "var(--brand-primary, #1E3A8A)" }}
+                className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-indigo-400/25 bg-white/90 p-1 shadow-sm dark:bg-slate-900/90"
               >
-                {brandInitials}
+                <img
+                  src={effectiveLogoUrl}
+                  alt={brandName}
+                  style={{ transform: `scale(${clampedLogoScale})` }}
+                  className="h-full w-full object-contain transition-transform"
+                />
               </div>
               <div className="min-w-0">
                 <div
@@ -836,10 +850,14 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
           type="button"
           onClick={handleMouseEnter}
           title={brandName}
-          className="flex h-10 w-10 items-center justify-center rounded-xl text-xs font-extrabold text-white shadow-md transition hover:scale-105"
-          style={{ backgroundColor: "var(--brand-primary, #1E3A8A)" }}
+          className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl border border-indigo-400/25 bg-white/90 p-1 shadow-md transition hover:scale-105 dark:bg-slate-900/90"
         >
-          {brandInitials}
+          <img
+            src={effectiveLogoUrl}
+            alt={brandName}
+            style={{ transform: `scale(${clampedLogoScale})` }}
+            className="h-full w-full object-contain"
+          />
         </button>
 
         {/* Search shortcut icon */}
@@ -961,6 +979,7 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
       {/* Desktop Translucent Frosted-Glass Sidebar */}
       <aside
         dir={dir}
+        style={sidebarCustomStyle}
         onMouseEnter={mode !== "PINNED" ? handleMouseEnter : undefined}
         onMouseLeave={mode !== "PINNED" ? handleMouseLeave : undefined}
         data-sidebar-mode={mode}
@@ -984,6 +1003,7 @@ export function CollapsibleGlassSidebar<TId extends string = string>({
           onClick={onMobileClose}
         >
           <aside
+            style={sidebarCustomStyle}
             onClick={(e) => e.stopPropagation()}
             className={`h-full w-72 max-w-[85vw] border-e ${glassSurfaceClasses}`}
           >

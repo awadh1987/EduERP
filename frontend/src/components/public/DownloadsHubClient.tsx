@@ -109,12 +109,18 @@ export default function DownloadsHubClient() {
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-md dark:border-white/10 dark:bg-slate-950/85">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-4">
           <Link href="/" className="flex items-center gap-3 font-extrabold text-slate-900 dark:text-white">
-            <span
-              style={{ backgroundColor: "var(--brand-primary, #1E3A8A)" }}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-extrabold text-white"
-            >
-              EC
-            </span>
+            <img
+              src={
+                brand.logo_light_url &&
+                !brand.logo_light_url.endsWith("/logo-light.svg") &&
+                !brand.logo_light_url.endsWith("/default-school-logo.svg")
+                  ? brand.logo_light_url
+                  : "/brand/eduerp-logo-128.png"
+              }
+              alt={brandTitle}
+              referrerPolicy="no-referrer"
+              className="h-9 w-9 shrink-0 rounded-lg object-contain"
+            />
             <span className="truncate">{brandTitle}</span>
           </Link>
 

@@ -355,6 +355,7 @@ class UserProfilesAvatarsAuthP4IntegrationTest(unittest.IsolatedAsyncioTestCase)
                     {
                         "0036_user_profiles_avatars_and_password_recovery",
                         "0037_tenant_payment_methods_and_payment_submissions",
+                        "0038_oxengl_org_hierarchy_and_api_keys",
                     },
                 )
                 for tbl in ("user_password_reset_tokens", "tenant_smtp_settings"):

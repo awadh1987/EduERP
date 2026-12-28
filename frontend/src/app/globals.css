@@ -5,9 +5,10 @@
 :root,
 html[data-theme="obsidian-glass"],
 html[data-theme="obsidian-midnight"] {
-  --brand-primary: #1E3A8A;
+  --brand-primary: #3730A3;
   --brand-secondary: #0D9488;
-  --brand-accent: #D97706;
+  --brand-accent: #6366F1;
+  --logo-scale: 1;
   --font-sans-en: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-sans-ar: "Cairo", "IBM Plex Sans Arabic", system-ui, sans-serif;
   --font-mono-code: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;

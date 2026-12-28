@@ -71,6 +71,7 @@ from app.modules.finance.budget_workbench_router import budget_workbench_router
 from app.modules.finance.router import finance_router
 from app.modules.finance.subledgers_router import subledgers_router
 from app.modules.finance.tuition_router import tuition_router
+from app.modules.governance.tenant_settings_router import tenant_settings_router
 from app.modules.higher_ed.router import higher_ed_router
 from app.modules.hr.biometric_payroll_router import biometric_payroll_router
 from app.modules.hr.router import hr_router
@@ -319,3 +320,4 @@ app.include_router(approvals_router)
 app.include_router(cloud_sync_router)
 app.include_router(super_admin_client_releases_router)
 app.include_router(public_client_releases_router)
+app.include_router(tenant_settings_router)
