@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
+import { executeOrQueueOfflineMutation } from "@/lib/offlineOutbox";
 import { useLocale } from "@/lib/i18n";
 import {
   getInstitutionTerms,
@@ -925,35 +926,49 @@ export default function FinanceTuitionHub({
     setBusy(true);
     setModalErr(null);
     try {
-      const res = await clientApiFetch<{
+      const out = await executeOrQueueOfflineMutation<{
         total_collected: number;
         applied_to_installments: number;
         overpayment_advance?: { amount: number } | null;
-      }>("/api/v1/finance/tuition/payments/collect", {
+      }>({
+        tenantSlug: brand?.slug,
+        category: "pos_receipt",
+        label_ar: `إيصال تحصيل رسوم (${collectForm.amount} — ${collectForm.payment_method})`,
+        label_en: `Tuition/POS receipt (${collectForm.amount} — ${collectForm.payment_method})`,
+        endpoint: "/api/v1/finance/tuition/payments/collect",
         method: "POST",
         locale,
-        body: JSON.stringify({
+        payload: {
           student_id: collectForm.student_id,
           installment_id: collectForm.installment_id || null,
           amount: Number(collectForm.amount),
           payment_method: collectForm.payment_method,
           external_reference: collectForm.external_reference.trim() || null,
           auto_allocate_fifo: collectForm.auto_allocate_fifo,
-        }),
+        },
       });
       setCollectModalOpen(false);
-      const advNote = res.overpayment_advance
-        ? isAr
-          ? ` (ورصيد دائن مقدم ${res.overpayment_advance.amount})`
-          : ` (Advance credit ${res.overpayment_advance.amount} booked to 2320)`
-        : "";
-      setNotice(
-        isAr
-          ? `تم تحصيل ${res.total_collected} وتوزيعها على الأقساط وترحيل القيد المحاسبي بنجاح${advNote}.`
-          : `Collected ${res.total_collected}, allocated to installments & posted GL${advNote}.`,
-      );
-      await loadTabData();
-      if (expandedStudentId) await loadStudentSchedule(expandedStudentId);
+      if (out.queued) {
+        setNotice(
+          isAr
+            ? `🟠 بدون إنترنت: تم حفظ إيصال التحصيل (${collectForm.amount}) في طابور IndexedDB المحلي وسيُرحّل برمز عدم تكرار فور عودة الاتصال.`
+            : `🟠 Offline: receipt (${collectForm.amount}) queued in local IndexedDB outbox with idempotency key.`,
+        );
+      } else {
+        const res = out.data;
+        const advNote = res.overpayment_advance
+          ? isAr
+            ? ` (ورصيد دائن مقدم ${res.overpayment_advance.amount})`
+            : ` (Advance credit ${res.overpayment_advance.amount} booked to 2320)`
+          : "";
+        setNotice(
+          isAr
+            ? `تم تحصيل ${res.total_collected} وتوزيعها على الأقساط وترحيل القيد المحاسبي بنجاح${advNote}.`
+            : `Collected ${res.total_collected}, allocated to installments & posted GL${advNote}.`,
+        );
+        await loadTabData();
+        if (expandedStudentId) await loadStudentSchedule(expandedStudentId);
+      }
     } catch (err: unknown) {
       setModalErr(err instanceof Error ? err.message : "Payment collection failed.");
     } finally {

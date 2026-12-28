@@ -378,6 +378,7 @@ class TestStackableCredentialsPhaseU3(unittest.IsolatedAsyncioTestCase):
                 {
                     "0010_global_credential_registry",
                     "0011_platform_notification_and_backup_settings",
+                    "0012_platform_client_releases",
                 },
             )
             reg_exists = (await cdb.execute(text("SELECT to_regclass('public.global_credential_registry') IS NOT NULL"))).scalar_one()

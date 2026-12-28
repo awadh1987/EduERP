@@ -55,13 +55,17 @@ class WhiteLabelFlavor {
     );
   }
 
-  /// Resolves Cloud API base URL (`custom_domain` takes precedence over `{tenant_slug}.edu-ye.online`).
+  /// Resolves Cloud API base URL (`custom_domain` takes precedence over `{tenant_slug}.edu-ye.online` or apex `edu-ye.online`).
   String get cloudApiBaseUrl {
     final cleanCustom = customDomain.trim().replaceAll(RegExp(r'^https?://'), '').replaceAll(RegExp(r'/$'), '');
     if (cleanCustom.isNotEmpty) {
       return 'https://$cleanCustom/api/v1';
     }
-    return 'https://$tenantSlug.$baseDomain/api/v1';
+    final cleanSlug = tenantSlug.trim().toLowerCase();
+    if (cleanSlug.isEmpty || cleanSlug == 'platform' || cleanSlug == 'www') {
+      return 'https://$baseDomain/api/v1';
+    }
+    return 'https://$cleanSlug.$baseDomain/api/v1';
   }
 
   Color get primaryColor => _parseHexColor(primaryHex, const Color(0xFF1E3A8A));

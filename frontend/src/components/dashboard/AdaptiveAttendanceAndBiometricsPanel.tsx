@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
+import { executeOrQueueOfflineMutation } from "@/lib/offlineOutbox";
 import { useLocale } from "@/lib/i18n";
 import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import { getInstitutionTerms } from "@/lib/institutionTerms";
@@ -314,22 +315,35 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
         status: "PRESENT",
         check_in_method: "MANUAL",
       }));
-      await clientApiFetch("/api/v1/attendance/bulk", {
+      const res = await executeOrQueueOfflineMutation({
+        tenantSlug: brand?.slug,
+        category: "attendance",
+        label_ar: `تحضير جماعي (${entries.length} طالب — ${dailyDate})`,
+        label_en: `Bulk attendance (${entries.length} students — ${dailyDate})`,
+        endpoint: "/api/v1/attendance/bulk",
         method: "POST",
         locale,
-        body: JSON.stringify({
+        payload: {
           section_id: secId,
           attendance_date: dailyDate,
           send_absence_alerts: false,
           entries,
-        }),
+        },
       });
-      setNotice(
-        isAr
-          ? `تم تحضير جميع الطلاب (${entries.length}) كحاضرين بنجاح.`
-          : `Marked all ${entries.length} students PRESENT.`,
-      );
-      await loadDailyAndConduct();
+      if (res.queued) {
+        setNotice(
+          isAr
+            ? `🟠 بدون إنترنت: تم حفظ تحضير ${entries.length} طالب في طابور المزامنة المحلي وسيُرحّل تلقائياً.`
+            : `🟠 Offline: queued attendance for ${entries.length} students in local IndexedDB outbox.`,
+        );
+      } else {
+        setNotice(
+          isAr
+            ? `تم تحضير جميع الطلاب (${entries.length}) كحاضرين بنجاح.`
+            : `Marked all ${entries.length} students PRESENT.`,
+        );
+        await loadDailyAndConduct();
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to mark all present.");
     } finally {
@@ -341,19 +355,32 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
     setBusy(true);
     setModalErr(null);
     try {
-      await clientApiFetch("/api/v1/attendance/bulk", {
+      const res = await executeOrQueueOfflineMutation({
+        tenantSlug: brand?.slug,
+        category: "attendance",
+        label_ar: `تحضير طالب (${attForm.status} — ${dailyDate})`,
+        label_en: `Student attendance (${attForm.status} — ${dailyDate})`,
+        endpoint: "/api/v1/attendance/bulk",
         method: "POST",
         locale,
-        body: JSON.stringify({
+        payload: {
           section_id: attForm.section_id,
           attendance_date: dailyDate,
           send_absence_alerts: true,
           entries: [{ student_id: attForm.student_id, status: attForm.status, check_in_method: "MANUAL" }],
-        }),
+        },
       });
       setAttModal(false);
-      setNotice(isAr ? "تم تسجيل حضور الطالب بنجاح." : "Student attendance recorded.");
-      await loadDailyAndConduct();
+      if (res.queued) {
+        setNotice(
+          isAr
+            ? "🟠 بدون إنترنت: تم حفظ تحضير الطالب في طابور المزامنة المحلي."
+            : "🟠 Offline: student attendance queued in IndexedDB outbox.",
+        );
+      } else {
+        setNotice(isAr ? "تم تسجيل حضور الطالب بنجاح." : "Student attendance recorded.");
+        await loadDailyAndConduct();
+      }
     } catch (err: unknown) {
       setModalErr(err instanceof Error ? err.message : "Failed to record attendance.");
     } finally {
@@ -447,23 +474,33 @@ export function AdaptiveAttendanceAndBiometricsPanel({ campusId }: { campusId?: 
         status: markAllPresent ? "PRESENT" : st,
         source: "MANUAL",
       }));
-      const res = await clientApiFetch<{ saved_count: number }>(
-        `/api/v1/academics/lecture-attendance/sessions/${selectedSessionId}/mark-bulk`,
-        {
-          method: "POST",
-          locale,
-          body: JSON.stringify(
-            markAllPresent ? { mark_all_present: true, exceptions: [] } : { mark_all_present: false, records },
-          ),
-        },
-      );
-      setNotice(
-        isAr
-          ? `تم حفظ تحضير المحاضرة لـ ${res.saved_count} طالب.`
-          : `Saved lecture attendance for ${res.saved_count} students.`,
-      );
-      await loadLectureSessions();
-      await loadSessionRoster(selectedSessionId);
+      const out = await executeOrQueueOfflineMutation<{ saved_count: number }>({
+        tenantSlug: brand?.slug,
+        category: "attendance",
+        label_ar: `تحضير محاضرة (${records.length} طالب)`,
+        label_en: `Lecture attendance (${records.length} students)`,
+        endpoint: `/api/v1/academics/lecture-attendance/sessions/${selectedSessionId}/mark-bulk`,
+        method: "POST",
+        locale,
+        payload: markAllPresent
+          ? { mark_all_present: true, exceptions: [] }
+          : { mark_all_present: false, records },
+      });
+      if (out.queued) {
+        setNotice(
+          isAr
+            ? `🟠 بدون إنترنت: تم حفظ تحضير المحاضرة (${records.length} طالب) في طابور المزامنة المحلي.`
+            : `🟠 Offline: lecture attendance (${records.length} students) queued in IndexedDB outbox.`,
+        );
+      } else {
+        setNotice(
+          isAr
+            ? `تم حفظ تحضير المحاضرة لـ ${out.data.saved_count} طالب.`
+            : `Saved lecture attendance for ${out.data.saved_count} students.`,
+        );
+        await loadLectureSessions();
+        await loadSessionRoster(selectedSessionId);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to save lecture attendance.");
     } finally {

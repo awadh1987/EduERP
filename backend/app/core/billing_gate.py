@@ -53,6 +53,7 @@ EXEMPT_PATH_PREFIXES: Final[tuple[str, ...]] = (
     "/api/v1/branding/manifest.webmanifest",
     "/api/v1/public/cms",
     "/api/v1/public/onboarding",
+    "/api/v1/public/client-releases",
     "/api/v1/higher-ed/public",
     "/api/v1/public/credentials",
     "/api/v1/teams/public",

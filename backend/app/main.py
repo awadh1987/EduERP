@@ -97,6 +97,10 @@ from app.modules.payments.payment_methods_router import (
     portal_payments_router,
     tenant_payment_methods_router,
 )
+from app.modules.releases.client_releases_router import (
+    public_client_releases_router,
+    super_admin_client_releases_router,
+)
 from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
 from app.modules.sync.cloud_sync_router import cloud_sync_router
@@ -313,3 +317,5 @@ app.include_router(analytics_router)
 app.include_router(ai_router)
 app.include_router(approvals_router)
 app.include_router(cloud_sync_router)
+app.include_router(super_admin_client_releases_router)
+app.include_router(public_client_releases_router)

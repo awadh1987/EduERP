@@ -250,10 +250,7 @@ export function NextThemeAndOverlayProvider({ children }: { children: ReactNode 
 
     if (iconHref) upsertLink("icon", iconHref);
     if (appleHref) upsertLink("apple-touch-icon", appleHref);
-    upsertLink(
-      "manifest",
-      isPlatformScope ? "/api/v1/platform/manifest.webmanifest" : "/api/v1/branding/manifest.webmanifest",
-    );
+    upsertLink("manifest", "/manifest.webmanifest");
   }, [isPlatformScope, isAr, platformBranding, brand]);
 
   // Trigger brief branded 12-cycle overlay automatically on Next.js route changes

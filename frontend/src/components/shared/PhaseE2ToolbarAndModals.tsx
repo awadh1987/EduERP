@@ -11,6 +11,7 @@ import {
   NextMyProfileDrawer,
   NextThemeSwitcher,
 } from "@/components/shared/PhaseE73ThemeAndPrimitives";
+import { OfflineSyncStatusPill } from "@/components/shared/OfflineSyncStatusPill";
 
 export interface CampusOption {
   id: string;
@@ -367,6 +368,8 @@ export function NextPersistentTopbar({
                 {isAr ? "بحث سريع (Ctrl+K)" : "Quick Search (Ctrl+K)"}
               </button>
             )}
+
+            <OfflineSyncStatusPill tenantSlug={hideTenantSelectors ? "platform" : brand?.slug} />
 
             <NextThemeSwitcher compact />
 

@@ -17,6 +17,7 @@ function sanitizeServerHexColor(color: string | undefined | null, fallback: stri
   return HEX_COLOR_RE.test(color.trim()) ? color.trim() : fallback;
 }
 import { NextThemeAndOverlayProvider } from "@/components/shared/PhaseE73ThemeAndPrimitives";
+import { PwaRuntimeRegistrar } from "@/components/shared/PwaInstallDialog";
 
 const ZERO_FOUC_THEME_SCRIPT = `(function(){try{var k="eduerp_theme";var alias={"obsidian-midnight":"obsidian-glass","classic-light":"crystal-light-glass","executive-slate":"aurora-slate-glass","warm-sand":"pearl-sand-glass"};var allowed={"obsidian-glass":1,"crystal-light-glass":1,"aurora-slate-glass":1,"pearl-sand-glass":1};var raw=localStorage.getItem(k);var mapped=alias[raw]||raw;var t=allowed[mapped]?mapped:"obsidian-glass";var el=document.documentElement;el.setAttribute("data-theme",t);if(t==="obsidian-glass"||t==="aurora-slate-glass"){el.classList.add("dark");}else{el.classList.remove("dark");}}catch(e){}})();`;
 
@@ -292,7 +293,7 @@ export async function generateMetadata(): Promise<Metadata> {
       alternates: {
         canonical: `${origin}/`,
       },
-      manifest: "/api/v1/platform/manifest.webmanifest",
+      manifest: "/manifest.webmanifest",
       icons: {
         icon: [
           { url: "/media/platform/branding/favicon.ico", sizes: "any" },
@@ -414,7 +415,7 @@ export async function generateMetadata(): Promise<Metadata> {
     alternates: {
       canonical: `${origin}/`,
     },
-    manifest: "/api/v1/branding/manifest.webmanifest",
+    manifest: "/manifest.webmanifest",
     icons: {
       icon: iconList,
       shortcut: tenantIco,
@@ -480,6 +481,7 @@ export default async function RootLayout({
       </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
         <LocaleProvider initialLocale={locale} initialBrand={brand}>
+          <PwaRuntimeRegistrar />
           <NextThemeAndOverlayProvider>{children}</NextThemeAndOverlayProvider>
         </LocaleProvider>
       </body>

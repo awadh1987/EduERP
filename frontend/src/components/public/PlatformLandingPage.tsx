@@ -6,6 +6,8 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { NextThemeSwitcher } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import PanoramicDeckLanding from "@/components/shared/PanoramicDeckLanding";
+import { usePwaInstallPrompt } from "@/lib/usePwaInstall";
+import { PwaInstallDialog } from "@/components/shared/PwaInstallDialog";
 import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
 import type { NextSaasPlan } from "@/lib/phaseE10CommercialApi";
 
@@ -46,12 +48,13 @@ const CAPABILITIES = [
   },
   {
     num: "04.",
-    titleEn: "Offline Campus Edge (.apk / .exe)",
-    titleAr: "التشغيل المحلي بدون إنترنت (.apk / .exe)",
+    isOfflineCard: true,
+    titleEn: "Offline Campus Edge",
+    titleAr: "التشغيل المحلي بدون إنترنت",
     bodyEn:
-      "Uninterrupted attendance, canteen POS, and grading on Android and Windows campus nodes with signed cloud delta sync.",
+      "Uninterrupted attendance, canteen POS, and grading on Android, Windows, and PWA campus nodes with signed cloud delta sync.",
     bodyAr:
-      "استمرارية تسجيل الحضور والمقصف والدرجات عبر تطبيقات الأندرويد وخوادم الويندوز مع مزامنة سحابية آمنة.",
+      "استمرارية تسجيل الحضور والمقصف والدرجات عبر تطبيقات الأندرويد والويندوز وتطبيق الويب التقدمي PWA مع مزامنة سحابية آمنة.",
   },
 ];
 
@@ -65,6 +68,7 @@ export default function PlatformLandingPage({
   const title = isAr ? platformNameAr : platformNameEn;
   const [plans, setPlans] = useState<NextSaasPlan[]>([]);
   const [plansLoading, setPlansLoading] = useState(true);
+  const pwa = usePwaInstallPrompt();
 
   useEffect(() => {
     let active = true;
@@ -88,7 +92,7 @@ export default function PlatformLandingPage({
   return (
     <div dir={dir} data-landing-scope="platform" className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-white/10 dark:bg-slate-900/90">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-6 py-4">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-4">
           <Link
             href="/"
             className="flex shrink-0 items-center gap-3 whitespace-nowrap text-lg font-bold tracking-tight text-slate-900 dark:text-white"
@@ -108,7 +112,7 @@ export default function PlatformLandingPage({
             <span>{title}</span>
           </Link>
 
-          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 md:flex">
+          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 lg:flex">
             <a href="#capabilities" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
               {isAr ? "القدرات" : "Capabilities"}
             </a>
@@ -118,11 +122,8 @@ export default function PlatformLandingPage({
             <Link href="/verify" className="whitespace-nowrap font-semibold text-emerald-700 hover:text-emerald-900 dark:text-emerald-400">
               {isAr ? "التحقق من الشهادات" : "Verify Certificate"}
             </Link>
-            <Link href="/register-school" className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">
-              {isAr ? "تسجيل منشأة تعليمية" : "Register Institution"}
-            </Link>
-            <Link href="/login" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
-              {isAr ? "تسجيل الدخول" : "Sign In"}
+            <Link href="/downloads" className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400">
+              {isAr ? "مركز التحميل" : "Downloads"}
             </Link>
             <button
               type="button"
@@ -134,18 +135,25 @@ export default function PlatformLandingPage({
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleLocale}
+              className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:border-white/15 dark:text-slate-200 lg:hidden"
+            >
+              {isAr ? "EN" : "ع"}
+            </button>
             <NextThemeSwitcher compact />
             <Link
               href="/login"
-              className="hidden shrink-0 whitespace-nowrap rounded-full border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-white/15 dark:text-slate-200 sm:inline-flex"
+              className="shrink-0 whitespace-nowrap rounded-full border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-white/15 dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              {isAr ? "دخول" : "Login"}
+              {isAr ? "تسجيل الدخول" : "Sign In"}
             </Link>
             <Link
               href="/register-school"
               className="shrink-0 whitespace-nowrap rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90"
             >
-              {isAr ? "تسجيل منشأة تعليمية جديدة" : "Register Educational Institution"}
+              {isAr ? "تسجيل منشأة تعليمية" : "Register Institution"}
             </Link>
           </div>
         </div>
@@ -157,7 +165,7 @@ export default function PlatformLandingPage({
         scope="platform"
         secondaryCta={{
           labelEn: "Register Educational Institution",
-          labelAr: "تسجيل منشأة تعليمية جديدة",
+          labelAr: "تسجيل منشأة تعليمية",
           href: "/register-school",
         }}
       />
@@ -177,13 +185,17 @@ export default function PlatformLandingPage({
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
-            <div className="text-2xl font-extrabold tabular-nums">.apk / .exe</div>
+            <div className="text-2xl font-extrabold tabular-nums">
+              <span dir="ltr" className="inline-block">.apk / .exe / PWA</span>
+            </div>
             <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
               {isAr ? "مزامنة محلية بدون إنترنت" : "Offline Campus Edge Sync"}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-white/10 dark:bg-slate-800/60">
-            <div className="text-2xl font-extrabold tabular-nums">RTL / LTR</div>
+            <div className="text-2xl font-extrabold tabular-nums">
+              <span dir="ltr" className="inline-block">RTL / LTR</span>
+            </div>
             <div className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
               {isAr ? "عربي وإنجليزي متكامل" : "Full Arabic & English Parity"}
             </div>
@@ -194,12 +206,54 @@ export default function PlatformLandingPage({
       <section id="capabilities" className="mx-auto max-w-7xl px-6 py-16">
         <div className="grid gap-6 md:grid-cols-2">
           {CAPABILITIES.map((cap) => (
-            <article key={cap.num} className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-6 dark:border-white/10 dark:bg-slate-900">
-              <div className="font-mono text-xs font-bold text-indigo-500">{cap.num}</div>
-              <h2 className="text-lg font-bold">{isAr ? cap.titleAr : cap.titleEn}</h2>
-              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                {isAr ? cap.bodyAr : cap.bodyEn}
-              </p>
+            <article key={cap.num} className="flex flex-col justify-between space-y-3 rounded-2xl border border-slate-200 bg-white p-6 dark:border-white/10 dark:bg-slate-900">
+              <div className="space-y-2.5">
+                <div className="font-mono text-xs font-bold text-indigo-500">{cap.num}</div>
+                <h2 className="text-lg font-bold">
+                  {isAr ? cap.titleAr : cap.titleEn}
+                  {cap.isOfflineCard && (
+                    <>
+                      {" "}
+                      <span dir="ltr" className="inline-block">
+                        (.apk / .exe / PWA)
+                      </span>
+                    </>
+                  )}
+                </h2>
+                <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                  {isAr ? cap.bodyAr : cap.bodyEn}
+                </p>
+              </div>
+
+              {cap.isOfflineCard && (
+                <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                  <Link
+                    href="/downloads"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-indigo-700"
+                  >
+                    <span>
+                      {isAr
+                        ? "📥 مركز التحميل والتشغيل المحلي (/downloads)"
+                        : "📥 Downloads & Local Edge Hub (/downloads)"}
+                    </span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => void pwa.promptInstall()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+                  >
+                    <span>
+                      {pwa.isInstalled
+                        ? isAr
+                          ? "✅ مثبّت كتطبيق (PWA)"
+                          : "✅ Installed as PWA"
+                        : isAr
+                          ? "📲 تثبيت فوري على الجهاز (PWA)"
+                          : "📲 Instant Device Install (PWA)"}
+                    </span>
+                  </button>
+                </div>
+              )}
             </article>
           ))}
         </div>
@@ -284,14 +338,20 @@ export default function PlatformLandingPage({
       <footer className="border-t border-slate-200 bg-white px-6 py-10 dark:border-white/10 dark:bg-slate-900">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-4 text-xs text-slate-500 sm:flex-row sm:items-center">
           <div suppressHydrationWarning>
-            © {new Date().getFullYear()} {title} (edu-ye.online)
+            © {new Date().getFullYear()} {title} (<span dir="ltr" className="inline-block">edu-ye.online</span>)
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/downloads" className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400">
+              {isAr ? "مركز التحميل" : "Downloads Hub"}
+            </Link>
+            <Link href="/verify" className="hover:underline">
+              {isAr ? "التحقق من الشهادات" : "Verify Certificate"}
+            </Link>
             <Link href="/login" className="hover:underline">
-              {isAr ? "تسجيل الدخول" : "Login"}
+              {isAr ? "تسجيل الدخول" : "Sign In"}
             </Link>
             <Link href="/register-school" className="hover:underline">
-              {isAr ? "تسجيل منشأة تعليمية جديدة" : "Register Educational Institution"}
+              {isAr ? "تسجيل منشأة تعليمية" : "Register Institution"}
             </Link>
             <Link href="/super-admin" className="hover:underline">
               {isAr ? "إدارة المنصة" : "Super Admin"}
@@ -299,6 +359,15 @@ export default function PlatformLandingPage({
           </div>
         </div>
       </footer>
+
+      <PwaInstallDialog
+        open={pwa.instructionsOpen}
+        onClose={() => pwa.setInstructionsOpen(false)}
+        os={pwa.os}
+        canNativePrompt={pwa.canNativePrompt}
+        isInstalled={pwa.isInstalled}
+        onTriggerNative={() => void pwa.promptInstall()}
+      />
     </div>
   );
 }

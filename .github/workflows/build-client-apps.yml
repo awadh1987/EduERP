@@ -1,0 +1,164 @@
+# ==============================================================================
+# EduCloud ERP (edu-ye.online) — Native Client Release Pipeline (.apk & .exe)
+# ==============================================================================
+# Builds real, verified Android (.apk) and Windows (.exe) client binaries on
+# GitHub-hosted runners (keeping the production VPS lean without Android/Windows SDKs)
+# and outputs SHA-256 digests ready to upload in `/super-admin` -> Client Releases.
+# ==============================================================================
+name: Build Native Client Apps (.apk & .exe)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Semantic release version (e.g. 2.8.0)"
+        required: true
+        default: "2.8.0"
+      android_flavor:
+        description: "Mobile flavor JSON in mobile_app/flavors/"
+        required: true
+        default: "edu_ye_platform"
+        type: choice
+        options:
+          - edu_ye_platform
+          - future_academy_ye
+          - sanaa_public_01
+  push:
+    tags:
+      - "release-clients-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build Android Release (.apk + .sha256)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.24.5"
+          channel: "stable"
+
+      - name: Resolve version & flavor
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VER="${GITHUB_REF_NAME#release-clients-v}"
+            FLAVOR="edu_ye_platform"
+          else
+            VER="${{ github.event.inputs.release_version || '2.8.0' }}"
+            FLAVOR="${{ github.event.inputs.android_flavor || 'edu_ye_platform' }}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "flavor=${FLAVOR}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android APK for edu-ye.online (${{ steps.meta.outputs.flavor }})
+        env:
+          ALLOW_UNSIGNED_CI: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' && 'true' || 'false' }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${ANDROID_KEYSTORE_PATH}"
+          fi
+          cd mobile_app
+          if [[ ! -d android ]]; then
+            flutter create --platforms=android --org online.edu_ye .
+          fi
+          flutter pub get
+          flutter build apk --release \
+            --dart-define-from-file="flavors/${{ steps.meta.outputs.flavor }}.json" \
+            --build-name="${{ steps.meta.outputs.version }}"
+          mkdir -p dist/release
+          OUT_APK="dist/release/EduCloudERP-${{ steps.meta.outputs.flavor }}-v${{ steps.meta.outputs.version }}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "${OUT_APK}"
+          (cd dist/release && sha256sum "$(basename "${OUT_APK}")" > "$(basename "${OUT_APK}").sha256")
+          cat "${OUT_APK}.sha256"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-${{ steps.meta.outputs.version }}
+          path: mobile_app/dist/release/*
+
+  build-windows-exe:
+    name: Build Windows Installer (.exe + .sha256)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $ver = "${{ github.ref_name }}".Replace("release-clients-v", "")
+          } else {
+            $ver = "${{ github.event.inputs.release_version || '2.8.0' }}"
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build Windows Desktop Installer (.exe)
+        shell: pwsh
+        working-directory: desktop_app/shell
+        env:
+          CSC_LINK: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          npm version "${{ steps.meta.outputs.version }}" --no-git-tag-version --allow-same-version
+          npm install
+          npm run build:win
+          $distDir = Resolve-Path "..\dist\windows-shell"
+          $exe = Get-ChildItem -Path $distDir -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No .exe installer produced in $distDir" }
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($exe.Name)" | Out-File -FilePath "$($exe.FullName).sha256" -Encoding ascii
+          Write-Host "Built $($exe.Name) SHA256=$hash"
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe-${{ steps.meta.outputs.version }}
+          path: |
+            desktop_app/dist/windows-shell/*.exe
+            desktop_app/dist/windows-shell/*.sha256
+
+  publish-github-release:
+    name: Publish Tag Release Assets
+    needs: [build-android-apk, build-windows-exe]
+    if: startsWith(github.ref, 'refs/tags/release-clients-v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Create GitHub Release with .apk, .exe & .sha256 digests
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-artifacts/**/*.apk
+            release-artifacts/**/*.exe
+            release-artifacts/**/*.sha256

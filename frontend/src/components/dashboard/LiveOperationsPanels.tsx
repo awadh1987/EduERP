@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { clientApiFetch } from "@/lib/api";
+import { executeOrQueueOfflineMutation } from "@/lib/offlineOutbox";
 import { useLocale } from "@/lib/i18n";
 import { getInstitutionTerms } from "@/lib/institutionTerms";
 import {
@@ -1050,27 +1051,55 @@ export function LiveCampusLifeModulePanel({
     setModalErr(null);
     try {
       if (editingWallet) {
-        await clientApiFetch(`/api/v1/campus-life/canteen/wallets/${String(editingWallet.id)}`, {
+        const res = await executeOrQueueOfflineMutation({
+          tenantSlug: brand?.slug,
+          category: "pos_receipt",
+          label_ar: `تحديث سقف محفظة المقصف (${walletForm.daily_spend_cap})`,
+          label_en: `Update canteen wallet cap (${walletForm.daily_spend_cap})`,
+          endpoint: `/api/v1/campus-life/canteen/wallets/${String(editingWallet.id)}`,
           method: "PATCH",
           locale,
-          body: JSON.stringify({ daily_spend_cap: Number(walletForm.daily_spend_cap) }),
+          payload: { daily_spend_cap: Number(walletForm.daily_spend_cap) },
         });
-        setNotice(isAr ? "تم تحديث سقف الصرف للمحفظة." : "Wallet daily spend cap updated.");
+        setNotice(
+          res.queued
+            ? isAr
+              ? "🟠 بدون إنترنت: تم حفظ تحديث المحفظة في طابور المزامنة المحلي."
+              : "🟠 Offline: canteen wallet update queued locally."
+            : isAr
+              ? "تم تحديث سقف الصرف للمحفظة."
+              : "Wallet daily spend cap updated.",
+        );
       } else {
-        await clientApiFetch("/api/v1/campus-life/canteen/wallets", {
+        const res = await executeOrQueueOfflineMutation({
+          tenantSlug: brand?.slug,
+          category: "pos_receipt",
+          label_ar: `إنشاء محفظة مقصف (${walletForm.balance_amount} ${walletForm.currency_code})`,
+          label_en: `Create canteen wallet (${walletForm.balance_amount} ${walletForm.currency_code})`,
+          endpoint: "/api/v1/campus-life/canteen/wallets",
           method: "POST",
           locale,
-          body: JSON.stringify({
+          payload: {
             student_id: walletForm.student_id,
             currency_code: walletForm.currency_code,
             balance_amount: Number(walletForm.balance_amount),
             daily_spend_cap: Number(walletForm.daily_spend_cap),
-          }),
+          },
         });
-        setNotice(isAr ? "تم إنشاء محفظة الطالب الرقمية." : "Student wallet created.");
+        setNotice(
+          res.queued
+            ? isAr
+              ? "🟠 بدون إنترنت: تم حفظ إنشاء محفظة المقصف في طابور المزامنة المحلي."
+              : "🟠 Offline: canteen wallet creation queued locally."
+            : isAr
+              ? "تم إنشاء محفظة الطالب الرقمية."
+              : "Student wallet created.",
+        );
       }
       setWalletModal(false);
-      await load();
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        await load();
+      }
     } catch (err: unknown) {
       setModalErr(err instanceof Error ? err.message : "Failed to save wallet.");
     } finally {
