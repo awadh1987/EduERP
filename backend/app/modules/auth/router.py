@@ -1338,6 +1338,33 @@ async def update_my_profile(
         }
 
 
+
+async def _resolve_tenant_avatar_auth(request: Request) -> tuple[TenantContext, AuthenticatedUser]:
+    import inspect
+    from fastapi.security import HTTPBearer
+    from app.core.tenancy import get_tenant_sessionmaker
+
+    tenant = await resolve_tenant(request)
+    creds = await HTTPBearer(auto_error=False)(request)
+    async with get_tenant_sessionmaker(tenant)() as db:
+        sig = inspect.signature(get_current_user)
+        available = {
+            "request": request,
+            "credentials": creds,
+            "creds": creds,
+            "tenant": tenant,
+            "db": db,
+            "session": db,
+        }
+        kwargs: dict[str, Any] = {}
+        for name, param in sig.parameters.items():
+            if name in available:
+                kwargs[name] = available[name]
+            elif param.default is not inspect.Parameter.empty and param.default.__class__.__name__ == "Depends":
+                kwargs[name] = None
+        current_user = await get_current_user(**kwargs)
+    return tenant, current_user
+
 @auth_router.post("/me/avatar")
 async def upload_my_avatar(
     request: Request,
@@ -1389,8 +1416,7 @@ async def upload_my_avatar(
             "previous_avatar_cleaned": cleaned_old,
         }
 
-    current_user = await get_current_user(request)
-    tenant = await resolve_tenant(request)
+    tenant, current_user = await _resolve_tenant_avatar_auth(request)
     try:
         public_url, path_obj, cleaned_old = store_confined_media_asset(
             media_root=MEDIA_ROOT,
@@ -1413,13 +1439,13 @@ async def upload_my_avatar(
         )
         raise HTTPException(status_code=code, detail=str(exc)) from exc
 
-    async for db in get_tenant_db(tenant):
+    from app.core.tenancy import get_tenant_sessionmaker
+    async with get_tenant_sessionmaker(tenant)() as db:
         await db.execute(
             text("UPDATE users SET avatar_url = :url, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
             {"url": public_url, "uid": current_user.user_id},
         )
         await db.commit()
-        break
     return {
         "status": "avatar_updated",
         "avatar_url": public_url,
