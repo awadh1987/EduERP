@@ -109,6 +109,128 @@ interface SuperAdminDashboardProps {
   adminApiKey?: string;
 }
 
+interface PlatformCredentialsHandoff {
+  fullNameAr: string;
+  fullNameEn: string;
+  email: string;
+  phone: string | null;
+  role: string;
+  password: string;
+  isReset: boolean;
+}
+
+const PLATFORM_PASSWORD_MIN_LEN = 10;
+
+function evaluatePlatformPassword(pwd: string) {
+  const minLen = pwd.length >= PLATFORM_PASSWORD_MIN_LEN;
+  const hasUpper = /[A-Z]/.test(pwd);
+  const hasLower = /[a-z]/.test(pwd);
+  const hasDigit = /[0-9]/.test(pwd);
+  const hasSymbol = /[^A-Za-z0-9\s]/.test(pwd);
+  return {
+    minLen,
+    hasUpper,
+    hasLower,
+    hasDigit,
+    hasSymbol,
+    allValid: minLen && hasUpper && hasLower && hasDigit && hasSymbol,
+  };
+}
+
+function generateStrongPlatformPassword(length = 14): string {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const lower = "abcdefghijkmnopqrstuvwxyz";
+  const digits = "23456789";
+  const symbols = "!@#$%^&*?";
+  const all = upper + lower + digits + symbols;
+
+  const pick = (charset: string): string => {
+    const arr = new Uint32Array(1);
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      crypto.getRandomValues(arr);
+      return charset[arr[0] % charset.length];
+    }
+    return charset[Math.floor(Math.random() * charset.length)];
+  };
+
+  const chars: string[] = [
+    pick(upper),
+    pick(upper),
+    pick(lower),
+    pick(lower),
+    pick(digits),
+    pick(digits),
+    pick(symbols),
+    pick(symbols),
+  ];
+  while (chars.length < Math.max(length, PLATFORM_PASSWORD_MIN_LEN)) {
+    chars.push(pick(all));
+  }
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const arr = new Uint32Array(1);
+    let j = Math.floor(Math.random() * (i + 1));
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      crypto.getRandomValues(arr);
+      j = arr[0] % (i + 1);
+    }
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
+}
+
+function normalizeWhatsAppPhone(phone: string | null | undefined): string {
+  if (!phone) return "";
+  let digits = phone.replace(/[^\d]/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length === 9 && digits.startsWith("7")) {
+    digits = `967${digits}`;
+  }
+  return digits;
+}
+
+function buildPlatformCredentialsText(
+  handoff: PlatformCredentialsHandoff,
+  loginUrl: string,
+  isAr: boolean,
+): string {
+  if (isAr) {
+    const header = handoff.isReset
+      ? `تم إعادة تعيين كلمة المرور لحساب مشرف المنصة (${handoff.fullNameAr}):`
+      : `مرحباً ${handoff.fullNameAr}، تم إنشاء حسابك كمشرف منصة على سحابة التعليم المؤسسي:`;
+    return [
+      header,
+      `رابط الدخول: ${loginUrl}`,
+      `البريد الإلكتروني: ${handoff.email}`,
+      `الدور: ${handoff.role}`,
+      `كلمة المرور: ${handoff.password}`,
+      `يرجى حفظ البيانات في مكان آمن وتغيير كلمة المرور بعد تسجيل الدخول الأول.`,
+    ].join("\n");
+  }
+  const header = handoff.isReset
+    ? `Your Platform Admin password has been reset (${handoff.fullNameEn}):`
+    : `Hello ${handoff.fullNameEn}, your EduCloud ERP Platform Admin account is ready:`;
+  return [
+    header,
+    `Login URL: ${loginUrl}`,
+    `Email: ${handoff.email}`,
+    `Role: ${handoff.role}`,
+    `Password: ${handoff.password}`,
+    `Please keep these credentials secure and update your password after first sign-in.`,
+  ].join("\n");
+}
+
+function buildPlatformWhatsAppUrl(
+  handoff: PlatformCredentialsHandoff,
+  loginUrl: string,
+  isAr: boolean,
+): string {
+  const digits = normalizeWhatsAppPhone(handoff.phone);
+  const msg = buildPlatformCredentialsText(handoff, loginUrl, isAr);
+  return digits
+    ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`
+    : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+}
+
 export default function SuperAdminDashboard({
   initialSchools,
 }: SuperAdminDashboardProps) {
@@ -179,8 +301,28 @@ export default function SuperAdminDashboard({
   });
   const [userBusy, setUserBusy] = useState(false);
   const [userError, setUserError] = useState<string | null>(null);
+  const [showUserPassword, setShowUserPassword] = useState(false);
+  const [passwordCopiedHint, setPasswordCopiedHint] = useState(false);
+  const [passwordResetMode, setPasswordResetMode] = useState(false);
+  const [credentialsHandoff, setCredentialsHandoff] = useState<PlatformCredentialsHandoff | null>(null);
+  const [showHandoffPassword, setShowHandoffPassword] = useState(true);
+  const [copiedHandoff, setCopiedHandoff] = useState(false);
   const [deactivatingUser, setDeactivatingUser] = useState<PlatformUserRow | null>(null);
   const [deactivateUserBusy, setDeactivateUserBusy] = useState(false);
+
+  const userPasswordEval = useMemo(
+    () => evaluatePlatformPassword(userForm.password),
+    [userForm.password],
+  );
+  const isUserSubmitDisabled = useMemo(() => {
+    if (editingUser) {
+      if (passwordResetMode) {
+        return !userPasswordEval.allValid;
+      }
+      return userForm.password.length > 0 && !userPasswordEval.allValid;
+    }
+    return !userPasswordEval.allValid;
+  }, [editingUser, passwordResetMode, userForm.password.length, userPasswordEval.allValid]);
 
   const [health, setHealth] = useState<SystemHealthData | null>(null);
   const [backups, setBackups] = useState<
@@ -451,6 +593,9 @@ export default function SuperAdminDashboard({
 
   function openCreateUserModal() {
     setEditingUser(null);
+    setPasswordResetMode(false);
+    setShowUserPassword(false);
+    setPasswordCopiedHint(false);
     setUserError(null);
     setUserForm({
       email: "",
@@ -464,8 +609,11 @@ export default function SuperAdminDashboard({
     setShowUserModal(true);
   }
 
-  function openEditUserModal(u: PlatformUserRow) {
+  function openEditUserModal(u: PlatformUserRow, resetPasswordOnly = false) {
     setEditingUser(u);
+    setPasswordResetMode(resetPasswordOnly);
+    setShowUserPassword(false);
+    setPasswordCopiedHint(false);
     setUserError(null);
     setUserForm({
       email: u.email,
@@ -479,7 +627,48 @@ export default function SuperAdminDashboard({
     setShowUserModal(true);
   }
 
+  async function handleGenerateAndCopyPassword() {
+    const generated = generateStrongPlatformPassword(14);
+    setUserForm((prev) => ({ ...prev, password: generated }));
+    setShowUserPassword(true);
+    setUserError(null);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(generated);
+      }
+    } catch {
+      // Clipboard may be unavailable in non-secure contexts
+    }
+    setPasswordCopiedHint(true);
+    window.setTimeout(() => setPasswordCopiedHint(false), 2600);
+  }
+
+  async function handleCopyHandoffCredentials(handoff: PlatformCredentialsHandoff) {
+    const loginUrl =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/login?next=/super-admin`
+        : `https://${baseDomain}/login?next=/super-admin`;
+    const text = buildPlatformCredentialsText(handoff, loginUrl, isAr);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+    } catch {
+      // Ignore clipboard failure
+    }
+    setCopiedHandoff(true);
+    window.setTimeout(() => setCopiedHandoff(false), 2400);
+  }
+
   async function handleSaveUser() {
+    if (isUserSubmitDisabled) {
+      setUserError(
+        isAr
+          ? "يجب استيفاء جميع شروط كلمة المرور (10+ أحرف تشمل حرفاً كبيراً A-Z وصغيراً ورقماً ورمزاً)."
+          : "Password must meet all 5 requirements (10+ chars, uppercase A-Z, lowercase a-z, digit 0-9, and special symbol).",
+      );
+      return;
+    }
     setUserBusy(true);
     setUserError(null);
     try {
@@ -490,30 +679,67 @@ export default function SuperAdminDashboard({
           phone: userForm.phone.trim(),
           platform_role: userForm.platform_role,
           is_active: userForm.is_active,
+          locale,
         };
-        if (userForm.password.trim()) {
-          body.new_password = userForm.password;
+        const submittedPassword = userForm.password;
+        if (submittedPassword.trim()) {
+          body.new_password = submittedPassword;
         }
         await clientApiFetch(`/api/v1/super-admin/users/${encodeURIComponent(editingUser.id)}`, {
           method: "PATCH",
           locale,
           body: JSON.stringify(body),
         });
-        setOpsBanner(isAr ? "تم تحديث حساب مشرف المنصة." : "Platform admin account updated.");
+        setOpsBanner(
+          submittedPassword.trim()
+            ? isAr
+              ? "تم تحديث حساب مشرف المنصة وإعادة تعيين كلمة المرور بنجاح."
+              : "Platform admin updated and password reset successfully."
+            : isAr
+              ? "تم تحديث حساب مشرف المنصة."
+              : "Platform admin account updated.",
+        );
+        if (submittedPassword.trim()) {
+          setShowHandoffPassword(true);
+          setCopiedHandoff(false);
+          setCredentialsHandoff({
+            fullNameAr: userForm.full_name_ar.trim() || userForm.full_name_en.trim(),
+            fullNameEn: userForm.full_name_en.trim(),
+            email: editingUser.email,
+            phone: userForm.phone.trim() || null,
+            role: userForm.platform_role,
+            password: submittedPassword,
+            isReset: true,
+          });
+        }
       } else {
+        const createdEmail = userForm.email.trim().toLowerCase();
+        const createdPassword = userForm.password;
         await clientApiFetch("/api/v1/super-admin/users", {
           method: "POST",
           locale,
           body: JSON.stringify({
-            email: userForm.email.trim().toLowerCase(),
+            email: createdEmail,
             full_name_en: userForm.full_name_en.trim(),
             full_name_ar: userForm.full_name_ar.trim() || userForm.full_name_en.trim(),
             phone: userForm.phone.trim() || null,
             platform_role: userForm.platform_role,
-            password: userForm.password,
+            password: createdPassword,
+            locale,
           }),
         });
         setOpsBanner(isAr ? "تم إنشاء مشرف المنصة وحفظه." : "Platform admin user created.");
+        setShowHandoffPassword(true);
+        setCopiedHandoff(false);
+        setCredentialsHandoff({
+          fullNameAr: userForm.full_name_ar.trim() || userForm.full_name_en.trim(),
+          fullNameEn: userForm.full_name_en.trim(),
+          email: createdEmail,
+          phone: userForm.phone.trim() || null,
+          role: userForm.platform_role,
+          password: createdPassword,
+          isReset: false,
+        });
       }
       setShowUserModal(false);
       await loadPlatformUsers();
@@ -783,12 +1009,12 @@ export default function SuperAdminDashboard({
         </div>
 
         {opsBanner && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+          <div dir="auto" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
             {opsBanner}
           </div>
         )}
         {opsError && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
+          <div dir="auto" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
             {opsError}
           </div>
         )}
@@ -884,16 +1110,23 @@ export default function SuperAdminDashboard({
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              onClick={() => openEditUserModal(u)}
-                              className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100"
+                              onClick={() => openEditUserModal(u, false)}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:text-slate-200 dark:hover:bg-slate-800"
                             >
                               {isAr ? "تعديل" : "Edit"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditUserModal(u, true)}
+                              className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200"
+                            >
+                              🔑 {isAr ? "إعادة تعيين كلمة المرور" : "Reset Password"}
                             </button>
                             {u.is_active && (
                               <button
                                 type="button"
                                 onClick={() => setDeactivatingUser(u)}
-                                className="rounded-lg border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50"
+                                className="rounded-lg border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300"
                               >
                                 {isAr ? "تعطيل" : "Deactivate"}
                               </button>
@@ -1231,8 +1464,10 @@ export default function SuperAdminDashboard({
                     <tr>
                       <th className="w-10 px-3 py-3">
                         <input
+                          id="sa-tenants-select-all"
+                          name="sa_tenants_select_all"
                           type="checkbox"
-                          aria-label="Select all tenants"
+                          aria-label={isAr ? "تحديد كل المؤسسات" : "Select all tenants"}
                           checked={tenantSel.allVisibleSelected}
                           onChange={tenantSel.selectAllVisible}
                         />
@@ -1250,7 +1485,10 @@ export default function SuperAdminDashboard({
                       <tr key={school.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${tenantSel.isSelected(school.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
                         <td className="px-3 py-3.5">
                           <input
+                            id={`sa-tenant-select-${school.id}`}
+                            name={`sa_tenant_select_${school.id}`}
                             type="checkbox"
+                            aria-label={isAr ? `تحديد ${school.name_ar}` : `Select ${school.name_en}`}
                             checked={tenantSel.isSelected(school.id)}
                             onChange={() => tenantSel.toggleOne(school.id)}
                           />
@@ -1389,41 +1627,41 @@ export default function SuperAdminDashboard({
         error={errorMsg}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="institution-slug" className="rounded-lg border px-3 py-2 font-mono" />
-          <input dir="ltr" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })} placeholder="erp.institution.edu.ye (optional)" className="rounded-lg border px-3 py-2 font-mono" />
-          <input required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="Institution Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المنشأة التعليمية (عربي)" className="rounded-lg border px-3 py-2" />
-          <select value={form.institution_sector} onChange={(e) => setForm({ ...form, institution_sector: e.target.value })} className="rounded-lg border px-3 py-2">
+          <input id="sa-provision-slug" name="slug" required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="institution-slug" className="rounded-lg border px-3 py-2 font-mono" />
+          <input id="sa-provision-custom-domain" name="custom_domain" dir="ltr" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })} placeholder="erp.institution.edu.ye (optional)" className="rounded-lg border px-3 py-2 font-mono" />
+          <input id="sa-provision-name-en" name="name_en" required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="Institution Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input id="sa-provision-name-ar" name="name_ar" required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المنشأة التعليمية (عربي)" className="rounded-lg border px-3 py-2" />
+          <select id="sa-provision-sector" name="institution_sector" value={form.institution_sector} onChange={(e) => setForm({ ...form, institution_sector: e.target.value })} className="rounded-lg border px-3 py-2">
             <option value="PRIVATE">PRIVATE</option>
             <option value="PUBLIC">PUBLIC</option>
             <option value="NON_PROFIT">NON_PROFIT</option>
           </select>
-          <select value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2">
+          <select id="sa-provision-type" name="institution_type" value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2">
             {INSTITUTION_TYPE_CATALOG.map((it) => (
               <option key={it.code} value={it.code}>
                 {isAr ? it.label_ar : it.label_en}
               </option>
             ))}
           </select>
-          <input value={form.currency_code} onChange={(e) => setForm({ ...form, currency_code: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} className="rounded-lg border px-3 py-2 font-mono" />
-          <input type="number" value={form.storage_quota_mb} onChange={(e) => setForm({ ...form, storage_quota_mb: Number(e.target.value) || 5120 })} className="rounded-lg border px-3 py-2" />
+          <input id="sa-provision-currency" name="currency_code" value={form.currency_code} onChange={(e) => setForm({ ...form, currency_code: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} className="rounded-lg border px-3 py-2 font-mono" />
+          <input id="sa-provision-storage-quota" name="storage_quota_mb" type="number" value={form.storage_quota_mb} onChange={(e) => setForm({ ...form, storage_quota_mb: Number(e.target.value) || 5120 })} className="rounded-lg border px-3 py-2" />
         </div>
-        <label className="flex items-center gap-2 text-xs">
-          <input type="checkbox" checked={form.hide_platform_branding} onChange={(e) => setForm({ ...form, hide_platform_branding: e.target.checked })} />
+        <label htmlFor="sa-provision-hide-branding" className="flex items-center gap-2 text-xs">
+          <input id="sa-provision-hide-branding" name="hide_platform_branding" type="checkbox" checked={form.hide_platform_branding} onChange={(e) => setForm({ ...form, hide_platform_branding: e.target.checked })} />
           <span>{isAr ? "تفعيل الهوية البيضاء الكاملة" : "Enable Full White-Label"}</span>
         </label>
-        <label className="flex items-center gap-2 text-xs">
-          <input type="checkbox" checked={useExternalDb} onChange={(e) => setUseExternalDb(e.target.checked)} />
+        <label htmlFor="sa-provision-use-ext-db" className="flex items-center gap-2 text-xs">
+          <input id="sa-provision-use-ext-db" name="use_external_db" type="checkbox" checked={useExternalDb} onChange={(e) => setUseExternalDb(e.target.checked)} />
           <span>{isAr ? "استخدام خادم PostgreSQL خارجي مخصص" : "Connect External Dedicated PostgreSQL Server"}</span>
         </label>
         {useExternalDb && (
           <div className="grid gap-2 rounded-lg border p-3 text-xs sm:grid-cols-2">
-            <input required value={form.ext_db_host} onChange={(e) => setForm({ ...form, ext_db_host: e.target.value })} placeholder="db host" className="rounded border px-2 py-1.5" />
-            <input type="number" value={form.ext_db_port} onChange={(e) => setForm({ ...form, ext_db_port: Number(e.target.value) || 5432 })} className="rounded border px-2 py-1.5" />
-            <input required value={form.ext_db_name} onChange={(e) => setForm({ ...form, ext_db_name: e.target.value })} placeholder="db name" className="rounded border px-2 py-1.5" />
-            <input required value={form.ext_db_user} onChange={(e) => setForm({ ...form, ext_db_user: e.target.value })} placeholder="db user" className="rounded border px-2 py-1.5" />
-            <input required type="password" value={form.ext_db_password} onChange={(e) => setForm({ ...form, ext_db_password: e.target.value })} placeholder="db password" className="rounded border px-2 py-1.5" />
-            <select value={form.ext_db_ssl_mode} onChange={(e) => setForm({ ...form, ext_db_ssl_mode: e.target.value })} className="rounded border px-2 py-1.5">
+            <input id="sa-provision-ext-host" name="ext_db_host" required value={form.ext_db_host} onChange={(e) => setForm({ ...form, ext_db_host: e.target.value })} placeholder="db host" className="rounded border px-2 py-1.5" />
+            <input id="sa-provision-ext-port" name="ext_db_port" type="number" value={form.ext_db_port} onChange={(e) => setForm({ ...form, ext_db_port: Number(e.target.value) || 5432 })} className="rounded border px-2 py-1.5" />
+            <input id="sa-provision-ext-name" name="ext_db_name" required value={form.ext_db_name} onChange={(e) => setForm({ ...form, ext_db_name: e.target.value })} placeholder="db name" className="rounded border px-2 py-1.5" />
+            <input id="sa-provision-ext-user" name="ext_db_user" required value={form.ext_db_user} onChange={(e) => setForm({ ...form, ext_db_user: e.target.value })} placeholder="db user" className="rounded border px-2 py-1.5" />
+            <input id="sa-provision-ext-password" name="ext_db_password" required type="password" autoComplete="new-password" value={form.ext_db_password} onChange={(e) => setForm({ ...form, ext_db_password: e.target.value })} placeholder="db password" className="rounded border px-2 py-1.5" />
+            <select id="sa-provision-ext-ssl" name="ext_db_ssl_mode" value={form.ext_db_ssl_mode} onChange={(e) => setForm({ ...form, ext_db_ssl_mode: e.target.value })} className="rounded border px-2 py-1.5">
               <option value="require">require</option>
               <option value="verify-full">verify-full</option>
             </select>
@@ -1442,33 +1680,33 @@ export default function SuperAdminDashboard({
         error={editTenantError}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <label className="space-y-1">
+          <label htmlFor="sa-edit-tenant-name-en" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "الاسم بالإنجليزية" : "Name (EN)"}</span>
-            <input required value={editTenantForm.name_en} onChange={(e) => setEditTenantForm({ ...editTenantForm, name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="sa-edit-tenant-name-en" name="edit_name_en" required value={editTenantForm.name_en} onChange={(e) => setEditTenantForm({ ...editTenantForm, name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="sa-edit-tenant-name-ar" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "الاسم بالعربية" : "Name (AR)"}</span>
-            <input required dir="rtl" value={editTenantForm.name_ar} onChange={(e) => setEditTenantForm({ ...editTenantForm, name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="sa-edit-tenant-name-ar" name="edit_name_ar" required dir="rtl" value={editTenantForm.name_ar} onChange={(e) => setEditTenantForm({ ...editTenantForm, name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="sa-edit-tenant-custom-domain" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "النطاق المخصص" : "Custom Domain"}</span>
-            <input dir="ltr" value={editTenantForm.custom_domain} onChange={(e) => setEditTenantForm({ ...editTenantForm, custom_domain: e.target.value })} placeholder="erp.school.edu.ye" className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <input id="sa-edit-tenant-custom-domain" name="edit_custom_domain" dir="ltr" value={editTenantForm.custom_domain} onChange={(e) => setEditTenantForm({ ...editTenantForm, custom_domain: e.target.value })} placeholder="erp.school.edu.ye" className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="sa-edit-tenant-currency" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "العملة" : "Currency"}</span>
-            <input value={editTenantForm.currency_code} onChange={(e) => setEditTenantForm({ ...editTenantForm, currency_code: e.target.value.toUpperCase() })} maxLength={3} className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <input id="sa-edit-tenant-currency" name="edit_currency_code" value={editTenantForm.currency_code} onChange={(e) => setEditTenantForm({ ...editTenantForm, currency_code: e.target.value.toUpperCase() })} maxLength={3} className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="sa-edit-tenant-sector" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "القطاع" : "Sector"}</span>
-            <select value={editTenantForm.institution_sector} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_sector: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <select id="sa-edit-tenant-sector" name="edit_institution_sector" value={editTenantForm.institution_sector} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_sector: e.target.value })} className="w-full rounded-lg border px-3 py-2">
               <option value="PRIVATE">PRIVATE</option>
               <option value="PUBLIC">PUBLIC</option>
               <option value="NON_PROFIT">NON_PROFIT</option>
             </select>
           </label>
-          <label className="space-y-1">
+          <label htmlFor="sa-edit-tenant-type" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "نوع المنشأة التعليمية" : "Institution Type"}</span>
-            <select value={editTenantForm.institution_type} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+            <select id="sa-edit-tenant-type" name="edit_institution_type" value={editTenantForm.institution_type} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
               {INSTITUTION_TYPE_CATALOG.map((it) => (
                 <option key={it.code} value={it.code}>
                   {isAr ? it.label_ar : it.label_en}
@@ -1476,13 +1714,13 @@ export default function SuperAdminDashboard({
               ))}
             </select>
           </label>
-          <label className="space-y-1 sm:col-span-2">
+          <label htmlFor="sa-edit-tenant-storage-quota" className="space-y-1 sm:col-span-2">
             <span className="font-semibold text-slate-600">{isAr ? "حد التخزين (MB)" : "Storage Quota (MB)"}</span>
-            <input type="number" min={256} value={editTenantForm.storage_quota_mb} onChange={(e) => setEditTenantForm({ ...editTenantForm, storage_quota_mb: Number(e.target.value) || 5120 })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="sa-edit-tenant-storage-quota" name="edit_storage_quota_mb" type="number" min={256} value={editTenantForm.storage_quota_mb} onChange={(e) => setEditTenantForm({ ...editTenantForm, storage_quota_mb: Number(e.target.value) || 5120 })} className="w-full rounded-lg border px-3 py-2" />
           </label>
         </div>
-        <label className="flex items-center gap-2 text-xs">
-          <input type="checkbox" checked={editTenantForm.hide_platform_branding} onChange={(e) => setEditTenantForm({ ...editTenantForm, hide_platform_branding: e.target.checked })} />
+        <label htmlFor="sa-edit-tenant-hide-branding" className="flex items-center gap-2 text-xs">
+          <input id="sa-edit-tenant-hide-branding" name="edit_hide_platform_branding" type="checkbox" checked={editTenantForm.hide_platform_branding} onChange={(e) => setEditTenantForm({ ...editTenantForm, hide_platform_branding: e.target.checked })} />
           <span>{isAr ? "إخفاء شعار المنصة (White-Label)" : "Hide Platform Branding (White-Label)"}</span>
         </label>
       </CrudModal>
@@ -1490,7 +1728,7 @@ export default function SuperAdminDashboard({
       {/* Archive Tenant Confirm Modal */}
       {/* Tenant Policy Inspector & Module Override Drawer */}
       {policyDrawerTenant && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[110] flex justify-end bg-slate-950/50 backdrop-blur-xs">
           <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-white/10">
               <div>
@@ -1512,9 +1750,9 @@ export default function SuperAdminDashboard({
               </button>
             </div>
 
-            <div className="flex-1 space-y-5 overflow-y-auto p-6 text-xs">
+            <div className="erp-thin-scroll flex-1 space-y-5 overflow-y-auto p-6 text-xs">
               {policyDrawerErr && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-800">
+                <div dir="auto" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-800">
                   {policyDrawerErr}
                 </div>
               )}
@@ -1525,9 +1763,11 @@ export default function SuperAdminDashboard({
               ) : (
                 <>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="space-y-1">
+                    <label htmlFor="sa-policy-institution-type" className="space-y-1">
                       <span className="font-bold text-slate-600">{isAr ? "نوع المنشأة" : "Institution Type"}</span>
                       <select
+                        id="sa-policy-institution-type"
+                        name="policy_institution_type"
                         value={policyDrawerForm.institution_type}
                         onChange={(e) =>
                           setPolicyDrawerForm({
@@ -1544,9 +1784,11 @@ export default function SuperAdminDashboard({
                         ))}
                       </select>
                     </label>
-                    <label className="space-y-1">
+                    <label htmlFor="sa-policy-institution-sector" className="space-y-1">
                       <span className="font-bold text-slate-600">{isAr ? "القطاع" : "Sector Type"}</span>
                       <select
+                        id="sa-policy-institution-sector"
+                        name="policy_institution_sector"
                         value={policyDrawerForm.institution_sector}
                         onChange={(e) =>
                           setPolicyDrawerForm({
@@ -1563,9 +1805,11 @@ export default function SuperAdminDashboard({
                         ))}
                       </select>
                     </label>
-                    <label className="space-y-1">
+                    <label htmlFor="sa-policy-accounting-mode" className="space-y-1">
                       <span className="font-bold text-slate-600">{isAr ? "المعيار المحاسبي" : "Accounting Mode"}</span>
                       <select
+                        id="sa-policy-accounting-mode"
+                        name="policy_accounting_mode"
                         value={policyDrawerForm.accounting_mode}
                         onChange={(e) =>
                           setPolicyDrawerForm({
@@ -1582,9 +1826,11 @@ export default function SuperAdminDashboard({
                         ))}
                       </select>
                     </label>
-                    <label className="space-y-1">
+                    <label htmlFor="sa-policy-budget-enforcement" className="space-y-1">
                       <span className="font-bold text-slate-600">{isAr ? "إنفاذ الميزانية" : "Budget Enforcement"}</span>
                       <select
+                        id="sa-policy-budget-enforcement"
+                        name="policy_budget_enforcement"
                         value={policyDrawerForm.budget_enforcement}
                         onChange={(e) =>
                           setPolicyDrawerForm({
@@ -1701,30 +1947,59 @@ export default function SuperAdminDashboard({
         onConfirm={handleConfirmArchiveTenant}
       />
 
-      {/* Platform User Create / Edit Modal */}
+      {/* Platform User Create / Edit / Password Reset Modal */}
       <CrudModal
         open={showUserModal}
         isAr={isAr}
         title={
           editingUser
-            ? isAr
-              ? "تعديل مشرف المنصة"
-              : "Edit Platform Admin"
+            ? passwordResetMode
+              ? isAr
+                ? "إعادة تعيين كلمة مرور مشرف المنصة"
+                : "Reset Platform Admin Password"
+              : isAr
+                ? "تعديل مشرف المنصة"
+                : "Edit Platform Admin"
             : isAr
               ? "إضافة مشرف منصة جديد"
               : "Add Platform Admin"
         }
+        subtitle={
+          editingUser
+            ? editingUser.email
+            : isAr
+              ? "تُطبق سياسة كلمات المرور القوية (10+ أحرف مع 5 قواعد أمان) على جميع حسابات مشرفي المنصة."
+              : "Strong 5-rule password policy (10+ chars) is enforced on all Control-Plane admin accounts."
+        }
         onClose={() => setShowUserModal(false)}
         onSubmit={handleSaveUser}
-        submitLabelAr={editingUser ? "حفظ التعديلات" : "إنشاء الحساب"}
-        submitLabelEn={editingUser ? "Save Changes" : "Create Admin"}
+        submitLabelAr={
+          editingUser
+            ? passwordResetMode
+              ? "تحديث كلمة المرور"
+              : "حفظ التعديلات"
+            : "إنشاء الحساب"
+        }
+        submitLabelEn={
+          editingUser
+            ? passwordResetMode
+              ? "Update Password"
+              : "Save Changes"
+            : "Create Admin"
+        }
+        submitDisabled={isUserSubmitDisabled}
         busy={userBusy}
         error={userError}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <label className="space-y-1 sm:col-span-2">
-            <span className="font-semibold text-slate-600">{isAr ? "البريد الإلكتروني" : "Email"}</span>
+          <label htmlFor="sa-user-email" className="space-y-1 sm:col-span-2">
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              {isAr ? "البريد الإلكتروني" : "Email"}
+            </span>
             <input
+              id="sa-user-email"
+              name="email"
+              autoComplete="email"
               required
               type="email"
               dir="ltr"
@@ -1732,56 +2007,298 @@ export default function SuperAdminDashboard({
               value={userForm.email}
               onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
               placeholder="admin@edu-ye.online"
-              className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100"
+              className="w-full rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100 dark:border-white/15 dark:bg-slate-950 dark:disabled:bg-slate-800"
             />
           </label>
-          <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالإنجليزية" : "Full Name (EN)"}</span>
-            <input required value={userForm.full_name_en} onChange={(e) => setUserForm({ ...userForm, full_name_en: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          <label htmlFor="sa-user-full-name-en" className="space-y-1">
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              {isAr ? "الاسم بالإنجليزية" : "Full Name (EN)"}
+            </span>
+            <input
+              id="sa-user-full-name-en"
+              name="full_name_en"
+              autoComplete="name"
+              required
+              value={userForm.full_name_en}
+              onChange={(e) => setUserForm({ ...userForm, full_name_en: e.target.value })}
+              className="w-full rounded-lg border px-3 py-2 dark:border-white/15 dark:bg-slate-950"
+            />
           </label>
-          <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "الاسم بالعربية" : "Full Name (AR)"}</span>
-            <input required dir="rtl" value={userForm.full_name_ar} onChange={(e) => setUserForm({ ...userForm, full_name_ar: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          <label htmlFor="sa-user-full-name-ar" className="space-y-1">
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              {isAr ? "الاسم بالعربية" : "Full Name (AR)"}
+            </span>
+            <input
+              id="sa-user-full-name-ar"
+              name="full_name_ar"
+              required
+              dir="rtl"
+              value={userForm.full_name_ar}
+              onChange={(e) => setUserForm({ ...userForm, full_name_ar: e.target.value })}
+              className="w-full rounded-lg border px-3 py-2 dark:border-white/15 dark:bg-slate-950"
+            />
           </label>
-          <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "رقم الهاتف" : "Phone"}</span>
-            <input dir="ltr" value={userForm.phone} onChange={(e) => setUserForm({ ...userForm, phone: e.target.value })} className="w-full rounded-lg border px-3 py-2" />
+          <label htmlFor="sa-user-phone" className="space-y-1">
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              {isAr ? "رقم الهاتف (لواتساب)" : "Phone (for WhatsApp)"}
+            </span>
+            <input
+              id="sa-user-phone"
+              name="phone"
+              type="tel"
+              autoComplete="tel"
+              dir="ltr"
+              placeholder="+967770000000"
+              value={userForm.phone}
+              onChange={(e) => setUserForm({ ...userForm, phone: e.target.value })}
+              className="w-full rounded-lg border px-3 py-2 font-mono dark:border-white/15 dark:bg-slate-950"
+            />
           </label>
-          <label className="space-y-1">
-            <span className="font-semibold text-slate-600">{isAr ? "الدور" : "Platform Role"}</span>
-            <select value={userForm.platform_role} onChange={(e) => setUserForm({ ...userForm, platform_role: e.target.value })} className="w-full rounded-lg border px-3 py-2">
+          <label htmlFor="sa-user-platform-role" className="space-y-1">
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              {isAr ? "الدور" : "Platform Role"}
+            </span>
+            <select
+              id="sa-user-platform-role"
+              name="platform_role"
+              value={userForm.platform_role}
+              onChange={(e) => setUserForm({ ...userForm, platform_role: e.target.value })}
+              className="w-full rounded-lg border px-3 py-2 dark:border-white/15 dark:bg-slate-950"
+            >
               <option value="PLATFORM_SUPER_ADMIN">PLATFORM_SUPER_ADMIN</option>
               <option value="SUPPORT_ENGINEER">SUPPORT_ENGINEER</option>
               <option value="BILLING_ADMIN">BILLING_ADMIN</option>
               <option value="MINISTRY_AUDITOR">MINISTRY_AUDITOR</option>
             </select>
           </label>
-          <label className="space-y-1 sm:col-span-2">
-            <span className="font-semibold text-slate-600">
-              {editingUser
-                ? isAr
-                  ? "كلمة مرور جديدة (اختياري)"
-                  : "New Password (optional)"
-                : isAr
-                  ? "كلمة المرور (10+ أحرف مع رمز ورقم)"
-                  : "Password (10+ chars, upper/lower/digit/symbol)"}
-            </span>
-            <input
-              type="password"
-              required={!editingUser}
-              value={userForm.password}
-              onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-              className="w-full rounded-lg border px-3 py-2"
-            />
-          </label>
+
+          {/* Password Field with Live 5-Rule Checklist, Show/Hide Toggle & 1-Click Strong Generator */}
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:col-span-2 dark:border-white/10 dark:bg-slate-950/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="sa-user-password"
+                className="font-semibold text-slate-700 dark:text-slate-200"
+              >
+                {editingUser && !passwordResetMode
+                  ? isAr
+                    ? "كلمة مرور جديدة — اختياري (10+ أحرف تشمل حرفاً كبيراً A-Z وصغيراً ورقماً ورمزاً)"
+                    : "New Password — optional (10+ chars including A-Z uppercase, a-z lowercase, 0-9 digit & symbol)"
+                  : isAr
+                    ? "كلمة المرور (10+ أحرف تشمل حرفاً كبيراً A-Z وصغيراً ورقماً ورمزاً)"
+                    : "Password (10+ chars including A-Z uppercase, a-z lowercase, 0-9 digit & symbol)"}
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleGenerateAndCopyPassword()}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200"
+              >
+                <span>⚡</span>
+                <span>
+                  {passwordCopiedHint
+                    ? isAr
+                      ? "✓ تم التوليد والنسخ"
+                      : "✓ Generated & Copied"
+                    : isAr
+                      ? "توليد كلمة مرور قوية + نسخ"
+                      : "Generate Strong Password + Copy"}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-stretch gap-2">
+              <input
+                id="sa-user-password"
+                name="password"
+                type={showUserPassword ? "text" : "password"}
+                dir="ltr"
+                autoComplete="new-password"
+                required={!editingUser || passwordResetMode}
+                value={userForm.password}
+                onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                placeholder={
+                  isAr ? "مثال: Sanaa@2026#Admin" : "e.g. Sanaa@2026#Admin"
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-white/15 dark:bg-slate-900 dark:text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => setShowUserPassword((prev) => !prev)}
+                aria-pressed={showUserPassword}
+                className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {showUserPassword
+                  ? isAr
+                    ? "🙈 إخفاء"
+                    : "🙈 Hide"
+                  : isAr
+                    ? "👁️ إظهار"
+                    : "👁️ Show"}
+              </button>
+            </div>
+
+            {/* Live 5-Rule Requirement Pills */}
+            <div
+              className="flex flex-wrap items-center gap-1.5 pt-0.5"
+              aria-live="polite"
+              data-testid="sa-password-checklist"
+            >
+              {(
+                [
+                  { ok: userPasswordEval.minLen, ar: "10+ أحرف", en: "10+ chars" },
+                  { ok: userPasswordEval.hasUpper, ar: "A-Z كبير", en: "A-Z upper" },
+                  { ok: userPasswordEval.hasLower, ar: "a-z صغير", en: "a-z lower" },
+                  { ok: userPasswordEval.hasDigit, ar: "0-9 رقم", en: "0-9 digit" },
+                  { ok: userPasswordEval.hasSymbol, ar: "!@# رمز", en: "!@# symbol" },
+                ] as const
+              ).map((rule) => (
+                <span
+                  key={rule.en}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
+                    rule.ok
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+                      : "border-slate-200 bg-slate-100 text-slate-500 dark:border-white/10 dark:bg-slate-800 dark:text-slate-400"
+                  }`}
+                >
+                  <span>{rule.ok ? "✓" : "•"}</span>
+                  <span>{isAr ? rule.ar : rule.en}</span>
+                </span>
+              ))}
+            </div>
+            {isUserSubmitDisabled && (
+              <p dir="auto" className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                {isAr
+                  ? "زر الحفظ سيتفعّل تلقائياً فور استيفاء جميع القواعد الخمس أعلاه."
+                  : "Submit unlocks automatically once all 5 password requirements turn green."}
+              </p>
+            )}
+          </div>
         </div>
         {editingUser && (
-          <label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={userForm.is_active} onChange={(e) => setUserForm({ ...userForm, is_active: e.target.checked })} />
+          <label htmlFor="sa-user-is-active" className="flex items-center gap-2 text-xs">
+            <input
+              id="sa-user-is-active"
+              name="is_active"
+              type="checkbox"
+              checked={userForm.is_active}
+              onChange={(e) => setUserForm({ ...userForm, is_active: e.target.checked })}
+            />
             <span>{isAr ? "الحساب نشط" : "Account Active"}</span>
           </label>
         )}
       </CrudModal>
+
+      {/* Post-Creation / Password-Reset 1-Click Credentials & WhatsApp (wa.me) Handoff Modal */}
+      {credentialsHandoff && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 px-4 pt-6 pb-6 backdrop-blur-xs"
+          dir={isAr ? "rtl" : "ltr"}
+          onClick={() => setCredentialsHandoff(null)}
+        >
+          <div
+            className="erp-thin-scroll max-h-[88vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-emerald-200 bg-white p-5 text-xs shadow-2xl dark:border-emerald-500/30 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <div className="text-sm font-extrabold text-emerald-800 dark:text-emerald-200">
+                🔑{" "}
+                {credentialsHandoff.isReset
+                  ? isAr
+                    ? `تم تحديث كلمة المرور — ${credentialsHandoff.fullNameAr}`
+                    : `Password Updated — ${credentialsHandoff.fullNameEn}`
+                  : isAr
+                    ? `تم إنشاء مشرف المنصة — ${credentialsHandoff.fullNameAr}`
+                    : `Platform Admin Created — ${credentialsHandoff.fullNameEn}`}
+              </div>
+              <button
+                type="button"
+                aria-label={isAr ? "إغلاق" : "Close"}
+                onClick={() => setCredentialsHandoff(null)}
+                className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-500 hover:bg-slate-100 dark:border-white/10 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-white/10 dark:bg-slate-950">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">{isAr ? "البريد الإلكتروني:" : "Email:"}</span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
+                  {credentialsHandoff.email}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">{isAr ? "الدور:" : "Role:"}</span>
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200">
+                  {credentialsHandoff.role}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">{isAr ? "كلمة المرور:" : "Password:"}</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300" dir="ltr">
+                    {showHandoffPassword ? credentialsHandoff.password : "••••••••••••"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowHandoffPassword((v) => !v)}
+                    className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/15 dark:text-slate-300"
+                  >
+                    {showHandoffPassword
+                      ? isAr
+                        ? "إخفاء"
+                        : "Hide"
+                      : isAr
+                        ? "إظهار"
+                        : "Show"}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyHandoffCredentials(credentialsHandoff)}
+                className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 font-bold text-white transition hover:bg-indigo-700"
+              >
+                {copiedHandoff
+                  ? isAr
+                    ? "✓ تم نسخ بيانات الدخول!"
+                    : "✓ Credentials Copied!"
+                  : isAr
+                    ? "📋 نسخ بيانات الدخول"
+                    : "📋 Copy Credentials"}
+              </button>
+              <a
+                href={buildPlatformWhatsAppUrl(
+                  credentialsHandoff,
+                  typeof window !== "undefined"
+                    ? `${window.location.origin}/login?next=/super-admin`
+                    : `https://${baseDomain}/login?next=/super-admin`,
+                  isAr,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 rounded-xl bg-emerald-600 px-4 py-2.5 text-center font-bold text-white transition hover:bg-emerald-700"
+              >
+                💬 {isAr ? "إرسال بيانات الدخول عبر واتساب (wa.me)" : "Send Login via WhatsApp (wa.me)"}
+              </a>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {credentialsHandoff.phone
+                ? isAr
+                  ? `سيفتح واتساب مباشرة لرقم المشرف (${credentialsHandoff.phone}) مع رسالة بيانات الدخول الجاهزة.`
+                  : `Opens WhatsApp directly to ${credentialsHandoff.phone} with pre-filled login details.`
+                : isAr
+                  ? "لم يُدخل رقم هاتف — سيفتح واتساب لاختيار جهة الاتصال مع رسالة بيانات الدخول الجاهزة."
+                  : "No phone was supplied — WhatsApp will open contact picker with pre-filled login details."}
+            </p>
+          </div>
+        </div>
+      )}
 
       <ConfirmDeleteModal
         open={Boolean(deactivatingUser)}

@@ -30,7 +30,11 @@ from app.core.security import (
     require_permission,
     verify_cookie_csrf,
 )
-from app.modules.auth.password_policy import validate_strong_password
+from app.modules.auth.password_policy import (
+    PLATFORM_ADMIN_PASSWORD_MIN_LENGTH,
+    resolve_password_locale,
+    validate_strong_password,
+)
 from app.core.sector_rules import (
     LEGACY_INSTITUTION_TYPE_ALIASES,
     get_sector_institution_policy,
@@ -1432,7 +1436,8 @@ class PlatformUserCreateRequest(BaseModel):
     full_name_ar: str = Field(..., min_length=2, max_length=255)
     phone: str | None = Field(default=None, max_length=50)
     platform_role: str = Field(default="PLATFORM_SUPER_ADMIN", max_length=50)
-    password: str = Field(..., min_length=8, max_length=128)
+    password: str = Field(..., min_length=1, max_length=128)
+    locale: str | None = Field(default=None, max_length=16)
 
 
 class PlatformUserPatchRequest(BaseModel):
@@ -1441,7 +1446,8 @@ class PlatformUserPatchRequest(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     platform_role: str | None = Field(default=None, max_length=50)
     is_active: bool | None = None
-    new_password: str | None = Field(default=None, min_length=8, max_length=128)
+    new_password: str | None = Field(default=None, min_length=1, max_length=128)
+    locale: str | None = Field(default=None, max_length=16)
 
 
 @super_admin_ops_router.get("/users")
@@ -1474,10 +1480,21 @@ async def list_platform_users(
 @super_admin_ops_router.post("/users", status_code=status.HTTP_201_CREATED)
 async def create_platform_user(
     payload: PlatformUserCreateRequest,
+    request: Request,
+    locale: str | None = Query(default=None),
     admin_label: str = Depends(require_platform_super_admin),
 ) -> dict[str, Any]:
+    req_locale = resolve_password_locale(
+        request.headers.get("Accept-Language"),
+        locale or payload.locale,
+    )
+    is_ar = req_locale == "ar"
     try:
-        validate_strong_password(payload.password)
+        validate_strong_password(
+            payload.password,
+            locale=req_locale,
+            min_length=PLATFORM_ADMIN_PASSWORD_MIN_LENGTH,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     email_clean = payload.email.strip().lower()
@@ -1489,7 +1506,14 @@ async def create_platform_user(
             )
         ).first()
         if exists:
-            raise HTTPException(status_code=409, detail="Platform user with this email already exists.")
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "يوجد مشرف منصة مسجل بهذا البريد الإلكتروني مسبقاً."
+                    if is_ar
+                    else "Platform user with this email already exists."
+                ),
+            )
         row = (
             await ctrl_db.execute(
                 text(
@@ -1531,8 +1555,15 @@ async def create_platform_user(
 async def update_platform_user(
     user_id: uuid.UUID,
     payload: PlatformUserPatchRequest,
+    request: Request,
+    locale: str | None = Query(default=None),
     admin_label: str = Depends(require_platform_super_admin),
 ) -> dict[str, Any]:
+    req_locale = resolve_password_locale(
+        request.headers.get("Accept-Language"),
+        locale or payload.locale,
+    )
+    is_ar = req_locale == "ar"
     sets: list[str] = []
     params: dict[str, Any] = {"uid": str(user_id)}
     if payload.full_name_en is not None:
@@ -1552,14 +1583,21 @@ async def update_platform_user(
         params["act"] = payload.is_active
     if payload.new_password is not None:
         try:
-            validate_strong_password(payload.new_password)
+            validate_strong_password(
+                payload.new_password,
+                locale=req_locale,
+                min_length=PLATFORM_ADMIN_PASSWORD_MIN_LENGTH,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         sets.append("password_hash = :pwd")
         sets.append("password_changed_at = NOW()")
         params["pwd"] = hash_password(payload.new_password)
     if not sets:
-        raise HTTPException(status_code=400, detail="No fields supplied.")
+        raise HTTPException(
+            status_code=400,
+            detail="لم يتم إرسال أي حقول للتحديث." if is_ar else "No fields supplied.",
+        )
     sets.append("updated_at = NOW()")
     async with ControlSessionLocal() as ctrl_db:
         row = (
@@ -1576,7 +1614,10 @@ async def update_platform_user(
             )
         ).mappings().first()
         if not row:
-            raise HTTPException(status_code=404, detail="Platform user not found.")
+            raise HTTPException(
+                status_code=404,
+                detail="لم يتم العثور على مشرف المنصة." if is_ar else "Platform user not found.",
+            )
         await ctrl_db.execute(
             text(
                 """

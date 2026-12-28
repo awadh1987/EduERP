@@ -1117,6 +1117,9 @@ export function NextPlatformBrandingPanel() {
 
       <div className="grid gap-3 md:grid-cols-2">
         <input
+          id="sa-platform-brand-name-en"
+          name="platform_brand_name_en"
+          aria-label="Platform Name (EN)"
           type="text"
           value={nameEn}
           onChange={(e) => setNameEn(e.target.value)}
@@ -1124,6 +1127,9 @@ export function NextPlatformBrandingPanel() {
           className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:bg-slate-950"
         />
         <input
+          id="sa-platform-brand-name-ar"
+          name="platform_brand_name_ar"
+          aria-label="اسم المنصة (عربي)"
           type="text"
           value={nameAr}
           onChange={(e) => setNameAr(e.target.value)}
@@ -1133,17 +1139,17 @@ export function NextPlatformBrandingPanel() {
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3 text-xs">
-        <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+        <label htmlFor="sa-platform-brand-primary" className="flex items-center justify-between rounded-lg border px-3 py-2">
           <span>Primary</span>
-          <input type="color" value={primaryColor} onChange={(e) => setPrimaryColor(e.target.value)} />
+          <input id="sa-platform-brand-primary" name="platform_primary_color" type="color" value={primaryColor} onChange={(e) => setPrimaryColor(e.target.value)} />
         </label>
-        <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+        <label htmlFor="sa-platform-brand-secondary" className="flex items-center justify-between rounded-lg border px-3 py-2">
           <span>Secondary</span>
-          <input type="color" value={secondaryColor} onChange={(e) => setSecondaryColor(e.target.value)} />
+          <input id="sa-platform-brand-secondary" name="platform_secondary_color" type="color" value={secondaryColor} onChange={(e) => setSecondaryColor(e.target.value)} />
         </label>
-        <label className="flex items-center justify-between rounded-lg border px-3 py-2">
+        <label htmlFor="sa-platform-brand-accent" className="flex items-center justify-between rounded-lg border px-3 py-2">
           <span>Accent</span>
-          <input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} />
+          <input id="sa-platform-brand-accent" name="platform_accent_color" type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} />
         </label>
       </div>
 
@@ -1158,6 +1164,7 @@ export function NextPlatformBrandingPanel() {
         ).map((item) => (
           <label
             key={item.slot}
+            htmlFor={`sa-platform-brand-upload-${item.slot}`}
             className="flex cursor-pointer flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900/60"
           >
             <span className="font-bold">{isAr ? item.ar : item.en}</span>
@@ -1168,6 +1175,8 @@ export function NextPlatformBrandingPanel() {
               {isAr ? "رفع ملف" : "Upload"}
             </span>
             <input
+              id={`sa-platform-brand-upload-${item.slot}`}
+              name={`platform_brand_${item.slot}`}
               type="file"
               accept="image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon"
               onChange={(e) => void handleAssetUpload(item.slot, e)}

@@ -823,6 +823,9 @@ export default function SuperAdminCommercialConsole() {
                     </div>
                     <div className="flex items-center gap-2">
                       <select
+                        id={`sa-sub-plan-${sub.tenant_id}`}
+                        name={`sub_plan_${sub.tenant_id}`}
+                        aria-label={isAr ? `باقة ${sub.tenant_slug}` : `Plan for ${sub.tenant_slug}`}
                         value={sub.plan_code}
                         onChange={(e) => {
                           const pc = e.target.value;
@@ -839,6 +842,9 @@ export default function SuperAdminCommercialConsole() {
                         ))}
                       </select>
                       <select
+                        id={`sa-sub-status-${sub.tenant_id}`}
+                        name={`sub_status_${sub.tenant_id}`}
+                        aria-label={isAr ? `حالة اشتراك ${sub.tenant_slug}` : `Status for ${sub.tenant_slug}`}
                         value={sub.status}
                         onChange={(e) => {
                           const st = e.target.value as NextSubscriptionStatus;
@@ -948,6 +954,9 @@ export default function SuperAdminCommercialConsole() {
                   >
                     <div className="flex items-start gap-3">
                       <input
+                        id={`sa-invoice-select-${inv.id}`}
+                        name={`invoice_select_${inv.id}`}
+                        aria-label={isAr ? `تحديد الفاتورة ${inv.invoice_number}` : `Select invoice ${inv.invoice_number}`}
                         type="checkbox"
                         className="mt-1"
                         checked={invoiceSel.isSelected(inv.id)}
@@ -1051,43 +1060,43 @@ export default function SuperAdminCommercialConsole() {
         error={planErr}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input required disabled={Boolean(editingPlan)} value={planForm.code} onChange={(e) => setPlanForm({ ...planForm, code: e.target.value.toUpperCase() })} placeholder="PLAN_CODE" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
-          <select value={planForm.billing_cycle} onChange={(e) => setPlanForm({ ...planForm, billing_cycle: e.target.value as "MONTHLY" | "ANNUAL" | "TERM" })} className="rounded-lg border px-3 py-2">
+          <input id="sa-plan-code" name="plan_code" required disabled={Boolean(editingPlan)} value={planForm.code} onChange={(e) => setPlanForm({ ...planForm, code: e.target.value.toUpperCase() })} placeholder="PLAN_CODE" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+          <select id="sa-plan-billing-cycle" name="billing_cycle" value={planForm.billing_cycle} onChange={(e) => setPlanForm({ ...planForm, billing_cycle: e.target.value as "MONTHLY" | "ANNUAL" | "TERM" })} className="rounded-lg border px-3 py-2">
             <option value="MONTHLY">MONTHLY</option>
             <option value="TERM">TERM</option>
             <option value="ANNUAL">ANNUAL</option>
           </select>
-          <input required value={planForm.name_en} onChange={(e) => setPlanForm({ ...planForm, name_en: e.target.value })} placeholder="Plan Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={planForm.name_ar} onChange={(e) => setPlanForm({ ...planForm, name_ar: e.target.value })} placeholder="اسم الباقة (عربي)" className="rounded-lg border px-3 py-2" />
-          <label className="space-y-1">
+          <input id="sa-plan-name-en" name="plan_name_en" required value={planForm.name_en} onChange={(e) => setPlanForm({ ...planForm, name_en: e.target.value })} placeholder="Plan Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input id="sa-plan-name-ar" name="plan_name_ar" required dir="rtl" value={planForm.name_ar} onChange={(e) => setPlanForm({ ...planForm, name_ar: e.target.value })} placeholder="اسم الباقة (عربي)" className="rounded-lg border px-3 py-2" />
+          <label htmlFor="sa-plan-base-price" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "السعر الأساسي ($)" : "Base Price (USD)"}</span>
-            <input type="number" min={0} step="0.01" value={planForm.base_price} onChange={(e) => setPlanForm({ ...planForm, base_price: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="sa-plan-base-price" name="base_price" type="number" min={0} step="0.01" value={planForm.base_price} onChange={(e) => setPlanForm({ ...planForm, base_price: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="sa-plan-included-students" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "حد الطلاب" : "Included Students"}</span>
-            <input type="number" min={10} value={planForm.included_students} onChange={(e) => setPlanForm({ ...planForm, included_students: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="sa-plan-included-students" name="included_students" type="number" min={10} value={planForm.included_students} onChange={(e) => setPlanForm({ ...planForm, included_students: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
           </label>
-          <label className="space-y-1">
+          <label htmlFor="sa-plan-included-teachers" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "حد المعلمين" : "Included Teachers"}</span>
-            <input type="number" min={1} value={planForm.included_teachers} onChange={(e) => setPlanForm({ ...planForm, included_teachers: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
+            <input id="sa-plan-included-teachers" name="included_teachers" type="number" min={1} value={planForm.included_teachers} onChange={(e) => setPlanForm({ ...planForm, included_teachers: Number(e.target.value) })} className="w-full rounded-lg border px-3 py-2" />
           </label>
         </div>
         <div className="flex flex-wrap gap-4 text-xs">
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={planForm.allow_custom_domain} onChange={(e) => setPlanForm({ ...planForm, allow_custom_domain: e.target.checked })} />
+          <label htmlFor="sa-plan-allow-domain" className="flex items-center gap-1.5">
+            <input id="sa-plan-allow-domain" name="allow_custom_domain" type="checkbox" checked={planForm.allow_custom_domain} onChange={(e) => setPlanForm({ ...planForm, allow_custom_domain: e.target.checked })} />
             <span>{isAr ? "نطاق مخصص" : "Custom Domain"}</span>
           </label>
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={planForm.allow_external_db} onChange={(e) => setPlanForm({ ...planForm, allow_external_db: e.target.checked })} />
+          <label htmlFor="sa-plan-allow-ext-db" className="flex items-center gap-1.5">
+            <input id="sa-plan-allow-ext-db" name="allow_external_db" type="checkbox" checked={planForm.allow_external_db} onChange={(e) => setPlanForm({ ...planForm, allow_external_db: e.target.checked })} />
             <span>{isAr ? "قاعدة خارجية" : "External DB"}</span>
           </label>
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={planForm.hide_platform_branding} onChange={(e) => setPlanForm({ ...planForm, hide_platform_branding: e.target.checked })} />
+          <label htmlFor="sa-plan-white-label" className="flex items-center gap-1.5">
+            <input id="sa-plan-white-label" name="hide_platform_branding" type="checkbox" checked={planForm.hide_platform_branding} onChange={(e) => setPlanForm({ ...planForm, hide_platform_branding: e.target.checked })} />
             <span>{isAr ? "هوية بيضاء" : "White-Label"}</span>
           </label>
           {editingPlan && (
-            <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={planForm.is_active} onChange={(e) => setPlanForm({ ...planForm, is_active: e.target.checked })} />
+            <label htmlFor="sa-plan-is-active" className="flex items-center gap-1.5">
+              <input id="sa-plan-is-active" name="plan_is_active" type="checkbox" checked={planForm.is_active} onChange={(e) => setPlanForm({ ...planForm, is_active: e.target.checked })} />
               <span>{isAr ? "نشطة" : "Active"}</span>
             </label>
           )}
@@ -1105,17 +1114,17 @@ export default function SuperAdminCommercialConsole() {
         error={couponErr}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input required disabled={Boolean(editingCoupon)} value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="PROMO20" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
-          <select disabled={Boolean(editingCoupon)} value={couponForm.discount_type} onChange={(e) => setCouponForm({ ...couponForm, discount_type: e.target.value as "PERCENT" | "FIXED" })} className="rounded-lg border px-3 py-2 disabled:bg-slate-100">
+          <input id="sa-coupon-code" name="coupon_code" required disabled={Boolean(editingCoupon)} value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="PROMO20" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+          <select id="sa-coupon-discount-type" name="discount_type" disabled={Boolean(editingCoupon)} value={couponForm.discount_type} onChange={(e) => setCouponForm({ ...couponForm, discount_type: e.target.value as "PERCENT" | "FIXED" })} className="rounded-lg border px-3 py-2 disabled:bg-slate-100">
             <option value="PERCENT">PERCENT (%)</option>
             <option value="FIXED">FIXED (USD)</option>
           </select>
-          <input value={couponForm.name_en} onChange={(e) => setCouponForm({ ...couponForm, name_en: e.target.value })} placeholder="Coupon Label (EN)" className="rounded-lg border px-3 py-2" />
-          <input dir="rtl" value={couponForm.name_ar} onChange={(e) => setCouponForm({ ...couponForm, name_ar: e.target.value })} placeholder="وصف الكوبون (عربي)" className="rounded-lg border px-3 py-2" />
-          <input type="number" min={1} value={couponForm.discount_value} onChange={(e) => setCouponForm({ ...couponForm, discount_value: Number(e.target.value) })} className="rounded-lg border px-3 py-2" />
+          <input id="sa-coupon-name-en" name="coupon_name_en" value={couponForm.name_en} onChange={(e) => setCouponForm({ ...couponForm, name_en: e.target.value })} placeholder="Coupon Label (EN)" className="rounded-lg border px-3 py-2" />
+          <input id="sa-coupon-name-ar" name="coupon_name_ar" dir="rtl" value={couponForm.name_ar} onChange={(e) => setCouponForm({ ...couponForm, name_ar: e.target.value })} placeholder="وصف الكوبون (عربي)" className="rounded-lg border px-3 py-2" />
+          <input id="sa-coupon-discount-value" name="discount_value" type="number" min={1} value={couponForm.discount_value} onChange={(e) => setCouponForm({ ...couponForm, discount_value: Number(e.target.value) })} className="rounded-lg border px-3 py-2" />
           {editingCoupon && (
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={couponForm.is_active} onChange={(e) => setCouponForm({ ...couponForm, is_active: e.target.checked })} />
+            <label htmlFor="sa-coupon-is-active" className="flex items-center gap-2">
+              <input id="sa-coupon-is-active" name="coupon_is_active" type="checkbox" checked={couponForm.is_active} onChange={(e) => setCouponForm({ ...couponForm, is_active: e.target.checked })} />
               <span>{isAr ? "نشط" : "Active"}</span>
             </label>
           )}
@@ -1133,8 +1142,8 @@ export default function SuperAdminCommercialConsole() {
         error={gwErr}
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input required disabled={Boolean(editingGw)} value={gwForm.provider} onChange={(e) => setGwForm({ ...gwForm, provider: e.target.value.toUpperCase() })} placeholder="STRIPE / MOYASAR / KURIMI" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
-          <select value={gwForm.adapter_type} onChange={(e) => setGwForm({ ...gwForm, adapter_type: e.target.value })} className="rounded-lg border px-3 py-2">
+          <input id="sa-gw-provider" name="provider" required disabled={Boolean(editingGw)} value={gwForm.provider} onChange={(e) => setGwForm({ ...gwForm, provider: e.target.value.toUpperCase() })} placeholder="STRIPE / MOYASAR / KURIMI" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
+          <select id="sa-gw-adapter-type" name="adapter_type" value={gwForm.adapter_type} onChange={(e) => setGwForm({ ...gwForm, adapter_type: e.target.value })} className="rounded-lg border px-3 py-2">
             <option value="STRIPE">STRIPE</option>
             <option value="REGIONAL_CARD">REGIONAL_CARD</option>
             <option value="MOBILE_WALLET">MOBILE_WALLET</option>
@@ -1142,25 +1151,25 @@ export default function SuperAdminCommercialConsole() {
             <option value="CASH">CASH</option>
             <option value="CHEQUE">CHEQUE</option>
           </select>
-          <input required value={gwForm.display_name_en} onChange={(e) => setGwForm({ ...gwForm, display_name_en: e.target.value })} placeholder="Display Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input required dir="rtl" value={gwForm.display_name_ar} onChange={(e) => setGwForm({ ...gwForm, display_name_ar: e.target.value })} placeholder="الاسم المعروض (عربي)" className="rounded-lg border px-3 py-2" />
-          <input value={gwForm.supported_currencies} onChange={(e) => setGwForm({ ...gwForm, supported_currencies: e.target.value })} placeholder="USD,SAR,YER" className="rounded-lg border px-3 py-2 font-mono sm:col-span-2" />
-          <label className="space-y-1 sm:col-span-2">
+          <input id="sa-gw-display-name-en" name="display_name_en" required value={gwForm.display_name_en} onChange={(e) => setGwForm({ ...gwForm, display_name_en: e.target.value })} placeholder="Display Name (EN)" className="rounded-lg border px-3 py-2" />
+          <input id="sa-gw-display-name-ar" name="display_name_ar" required dir="rtl" value={gwForm.display_name_ar} onChange={(e) => setGwForm({ ...gwForm, display_name_ar: e.target.value })} placeholder="الاسم المعروض (عربي)" className="rounded-lg border px-3 py-2" />
+          <input id="sa-gw-supported-currencies" name="supported_currencies" value={gwForm.supported_currencies} onChange={(e) => setGwForm({ ...gwForm, supported_currencies: e.target.value })} placeholder="USD,SAR,YER" className="rounded-lg border px-3 py-2 font-mono sm:col-span-2" />
+          <label htmlFor="sa-gw-public-config" className="space-y-1 sm:col-span-2">
             <span className="font-semibold text-slate-600">{isAr ? "الإعدادات العامة (JSON)" : "Public Config (JSON)"}</span>
-            <textarea rows={2} dir="ltr" value={gwForm.public_config_json} onChange={(e) => setGwForm({ ...gwForm, public_config_json: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <textarea id="sa-gw-public-config" name="public_config_json" rows={2} dir="ltr" value={gwForm.public_config_json} onChange={(e) => setGwForm({ ...gwForm, public_config_json: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
-          <label className="space-y-1 sm:col-span-2">
+          <label htmlFor="sa-gw-credentials-json" className="space-y-1 sm:col-span-2">
             <span className="font-semibold text-slate-600">{isAr ? "بيانات الاعتماد السرية (JSON - اختياري عند التعديل)" : "Encrypted Credentials JSON (optional on edit)"}</span>
-            <textarea rows={2} dir="ltr" value={gwForm.credentials_json} onChange={(e) => setGwForm({ ...gwForm, credentials_json: e.target.value })} placeholder='{"secret_key": "..."}' className="w-full rounded-lg border px-3 py-2 font-mono" />
+            <textarea id="sa-gw-credentials-json" name="credentials_json" rows={2} dir="ltr" value={gwForm.credentials_json} onChange={(e) => setGwForm({ ...gwForm, credentials_json: e.target.value })} placeholder='{"secret_key": "..."}' className="w-full rounded-lg border px-3 py-2 font-mono" />
           </label>
         </div>
         <div className="flex gap-4 text-xs">
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={gwForm.is_enabled} onChange={(e) => setGwForm({ ...gwForm, is_enabled: e.target.checked })} />
+          <label htmlFor="sa-gw-is-enabled" className="flex items-center gap-1.5">
+            <input id="sa-gw-is-enabled" name="is_enabled" type="checkbox" checked={gwForm.is_enabled} onChange={(e) => setGwForm({ ...gwForm, is_enabled: e.target.checked })} />
             <span>{isAr ? "مفعّلة" : "Enabled"}</span>
           </label>
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={gwForm.is_sandbox} onChange={(e) => setGwForm({ ...gwForm, is_sandbox: e.target.checked })} />
+          <label htmlFor="sa-gw-is-sandbox" className="flex items-center gap-1.5">
+            <input id="sa-gw-is-sandbox" name="is_sandbox" type="checkbox" checked={gwForm.is_sandbox} onChange={(e) => setGwForm({ ...gwForm, is_sandbox: e.target.checked })} />
             <span>{isAr ? "وضع التجربة (Sandbox)" : "Sandbox Mode"}</span>
           </label>
         </div>

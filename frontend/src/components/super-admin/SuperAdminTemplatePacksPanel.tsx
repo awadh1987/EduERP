@@ -290,6 +290,8 @@ export default function SuperAdminTemplatePacksPanel() {
       >
         <div className="grid gap-3 text-xs sm:grid-cols-2">
           <input
+            id="sa-tpl-code"
+            name="pack_code"
             required
             disabled={Boolean(editing)}
             value={form.code}
@@ -298,6 +300,8 @@ export default function SuperAdminTemplatePacksPanel() {
             className="rounded-lg border px-3 py-2 font-mono disabled:opacity-60"
           />
           <select
+            id="sa-tpl-pack-type"
+            name="pack_type"
             disabled={Boolean(editing)}
             value={form.pack_type}
             onChange={(e) => setForm({ ...form, pack_type: e.target.value as GlobalTemplatePack["pack_type"] })}
@@ -309,6 +313,8 @@ export default function SuperAdminTemplatePacksPanel() {
             <option value="CERT_LAYOUTS">CERT_LAYOUTS (Print Layouts)</option>
           </select>
           <input
+            id="sa-tpl-name-en"
+            name="pack_name_en"
             required
             value={form.name_en}
             onChange={(e) => setForm({ ...form, name_en: e.target.value })}
@@ -316,6 +322,8 @@ export default function SuperAdminTemplatePacksPanel() {
             className="rounded-lg border px-3 py-2"
           />
           <input
+            id="sa-tpl-name-ar"
+            name="pack_name_ar"
             required
             dir="rtl"
             value={form.name_ar}
@@ -324,12 +332,16 @@ export default function SuperAdminTemplatePacksPanel() {
             className="rounded-lg border px-3 py-2"
           />
           <input
+            id="sa-tpl-description-en"
+            name="pack_description_en"
             value={form.description_en}
             onChange={(e) => setForm({ ...form, description_en: e.target.value })}
             placeholder="Description (EN)"
             className="rounded-lg border px-3 py-2"
           />
           <input
+            id="sa-tpl-description-ar"
+            name="pack_description_ar"
             dir="rtl"
             value={form.description_ar}
             onChange={(e) => setForm({ ...form, description_ar: e.target.value })}
@@ -337,6 +349,8 @@ export default function SuperAdminTemplatePacksPanel() {
             className="rounded-lg border px-3 py-2"
           />
           <textarea
+            id="sa-tpl-payload-json"
+            name="pack_payload_json"
             rows={7}
             dir="ltr"
             value={form.payload_text}
@@ -344,8 +358,10 @@ export default function SuperAdminTemplatePacksPanel() {
             placeholder='{"checklists": [...]}'
             className="rounded-lg border px-3 py-2 font-mono text-[11px] sm:col-span-2"
           />
-          <label className="flex items-center gap-2 sm:col-span-2">
+          <label htmlFor="sa-tpl-is-active" className="flex items-center gap-2 sm:col-span-2">
             <input
+              id="sa-tpl-is-active"
+              name="pack_is_active"
               type="checkbox"
               checked={form.is_active}
               onChange={(e) => setForm({ ...form, is_active: e.target.checked })}

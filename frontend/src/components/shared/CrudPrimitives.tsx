@@ -631,6 +631,7 @@ export interface CrudModalProps {
   onSubmit?: (e: React.FormEvent) => void;
   submitLabelAr?: string;
   submitLabelEn?: string;
+  submitDisabled?: boolean;
   busy?: boolean;
   error?: string | null;
   maxWidthClass?: string;
@@ -646,6 +647,7 @@ export function CrudModal({
   onSubmit,
   submitLabelAr = "حفظ التغييرات",
   submitLabelEn = "Save Changes",
+  submitDisabled = false,
   busy = false,
   error,
   maxWidthClass = "max-w-xl",
@@ -699,25 +701,28 @@ export function CrudModal({
           className="space-y-4 p-5"
         >
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+            <div
+              dir="auto"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
+            >
               {error}
             </div>
           )}
           {children}
           {onSubmit && (
-            <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
+            <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4 dark:border-white/10">
               <button
                 type="button"
                 onClick={onClose}
                 disabled={busy}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
               >
                 {isAr ? "إلغاء" : "Cancel"}
               </button>
               <button
                 type="submit"
-                disabled={busy}
-                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60"
+                disabled={busy || submitDisabled}
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {busy && (
                   <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />

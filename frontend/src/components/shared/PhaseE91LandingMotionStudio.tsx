@@ -238,10 +238,12 @@ export default function PhaseE91LandingMotionStudio({
 
       <div className="grid gap-3 md:grid-cols-3 text-xs">
         <div>
-          <label className="font-semibold text-slate-700">
+          <label htmlFor={`cms-${scope}-presentation-mode`} className="font-semibold text-slate-700">
             {isAr ? "نمط العرض" : "Presentation Mode"}
           </label>
           <select
+            id={`cms-${scope}-presentation-mode`}
+            name={`cms_${scope}_presentation_mode`}
             value={draft.presentation_mode}
             onChange={(e) =>
               setDraft({ ...draft, presentation_mode: e.target.value as NextPresentationMode })
@@ -255,10 +257,12 @@ export default function PhaseE91LandingMotionStudio({
         </div>
 
         <div>
-          <label className="font-semibold text-slate-700">
+          <label htmlFor={`cms-${scope}-transition-preset`} className="font-semibold text-slate-700">
             {isAr ? "نمط الانتقال" : "Transition Preset"}
           </label>
           <select
+            id={`cms-${scope}-transition-preset`}
+            name={`cms_${scope}_transition_preset`}
             value={draft.transition_preset}
             onChange={(e) =>
               setDraft({ ...draft, transition_preset: e.target.value as NextTransitionPreset })
@@ -274,10 +278,12 @@ export default function PhaseE91LandingMotionStudio({
         </div>
 
         <div>
-          <label className="font-semibold text-slate-700">
+          <label htmlFor={`cms-${scope}-panoramic-motion`} className="font-semibold text-slate-700">
             {isAr ? "الحركة البانورامية" : "Panoramic Motion"}
           </label>
           <select
+            id={`cms-${scope}-panoramic-motion`}
+            name={`cms_${scope}_panoramic_motion`}
             value={draft.panoramic_motion.mode}
             onChange={(e) =>
               setDraft({
@@ -354,16 +360,20 @@ export default function PhaseE91LandingMotionStudio({
         {activeSlide && (
           <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 lg:col-span-7">
             <div>
-              <label className="font-semibold text-slate-700">Title (EN)</label>
+              <label htmlFor={`cms-${scope}-slide-title-en`} className="font-semibold text-slate-700">Title (EN)</label>
               <input
+                id={`cms-${scope}-slide-title-en`}
+                name={`cms_${scope}_slide_title_en`}
                 value={activeSlide.title_en}
                 onChange={(e) => updateSlide(safeIdx, { title_en: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
               />
             </div>
             <div>
-              <label className="font-semibold text-slate-700">Title (AR)</label>
+              <label htmlFor={`cms-${scope}-slide-title-ar`} className="font-semibold text-slate-700">Title (AR)</label>
               <input
+                id={`cms-${scope}-slide-title-ar`}
+                name={`cms_${scope}_slide_title_ar`}
                 dir="rtl"
                 value={activeSlide.title_ar}
                 onChange={(e) => updateSlide(safeIdx, { title_ar: e.target.value })}
@@ -371,8 +381,10 @@ export default function PhaseE91LandingMotionStudio({
               />
             </div>
             <div>
-              <label className="font-semibold text-slate-700">CTA Target (cta_href)</label>
+              <label htmlFor={`cms-${scope}-slide-cta-href`} className="font-semibold text-slate-700">CTA Target (cta_href)</label>
               <input
+                id={`cms-${scope}-slide-cta-href`}
+                name={`cms_${scope}_slide_cta_href`}
                 dir="ltr"
                 value={activeSlide.cta_href || ""}
                 onChange={(e) => updateSlide(safeIdx, { cta_href: e.target.value })}
@@ -380,8 +392,10 @@ export default function PhaseE91LandingMotionStudio({
               />
             </div>
             <div>
-              <label className="font-semibold text-slate-700">Upload Panorama / MP4</label>
+              <label htmlFor={`cms-${scope}-slide-media-upload`} className="font-semibold text-slate-700">Upload Panorama / MP4</label>
               <input
+                id={`cms-${scope}-slide-media-upload`}
+                name={`cms_${scope}_slide_media_upload`}
                 type="file"
                 accept="image/png,image/jpeg,image/webp,video/mp4,video/webm"
                 onChange={handleUpload}
