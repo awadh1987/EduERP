@@ -79,11 +79,11 @@ jobs:
 
       - name: Build Android APK for edu-ye.online (${{ steps.meta.outputs.flavor }})
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ fromJSON(toJSON(secrets)).ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ fromJSON(toJSON(secrets)).ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ fromJSON(toJSON(secrets)).ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ fromJSON(toJSON(secrets)).ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
             export ALLOW_UNSIGNED_CI="false"
@@ -156,8 +156,8 @@ jobs:
         shell: pwsh
         working-directory: desktop_app/shell
         env:
-          CSC_LINK: ${{ fromJSON(toJSON(secrets)).WINDOWS_CERT_PFX_BASE64 }}
-          CSC_KEY_PASSWORD: ${{ fromJSON(toJSON(secrets)).WINDOWS_CERT_PASSWORD }}
+          CSC_LINK: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           npm version "${{ steps.meta.outputs.version }}" --no-git-tag-version --allow-same-version
           npm install
