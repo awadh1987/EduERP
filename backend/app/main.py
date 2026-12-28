@@ -50,6 +50,10 @@ from app.modules.biometrics.router import biometrics_router
 from app.modules.branding.branding_router import branding_router, platform_branding_router
 from app.modules.campus_life.router import campus_life_router
 from app.modules.cefr.router import cefr_router
+from app.modules.clearance_release.clearance_release_router import (
+    clearance_release_router,
+    public_verify_document_router,
+)
 from app.modules.communications.communications_service import (
     comms_router,
     super_admin_notifications_router,
@@ -330,3 +334,5 @@ app.include_router(public_client_releases_router)
 app.include_router(tenant_settings_router)
 app.include_router(facilities_security_router)
 app.include_router(timetabling_exams_router)
+app.include_router(clearance_release_router)
+app.include_router(public_verify_document_router)

@@ -69,6 +69,7 @@ import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
 import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
 import { CampusFacilitiesAndSecurityHub } from "@/components/dashboard/CampusFacilitiesAndSecurityHub";
+import { DigitalClearanceAndReleaseHub } from "@/components/dashboard/DigitalClearanceAndReleaseHub";
 import { MasterTimetableAndExamSeatingHub } from "@/components/dashboard/MasterTimetableAndExamSeatingHub";
 import {
   LiveAcademicGradesPanel,
@@ -119,6 +120,7 @@ type ModuleId =
   | "canteen_wallet"
   | "campus_life_hub"
   | "facilities_security"
+  | "clearance_release"
   | "users_roles"
   | "tenant_settings"
   | "enterprise_org"
@@ -156,6 +158,7 @@ const MODULE_NAV: Array<{
   { id: "students", group: "academic", sectionId: "admissions_students", label_en: "Student Affairs & SIS", label_ar: "شؤون الطلاب والسجلات" },
   { id: "attendance", group: "academic", sectionId: "admissions_students", label_en: "Attendance & Biometrics", label_ar: "الحضور والغياب والبصمة", moduleKey: "biometric_attendance" },
   { id: "nursery_care", group: "academic", sectionId: "admissions_students", label_en: "Daily Care & Pickup Log", label_ar: "سجل الرعاية اليومي والاستلام", moduleKey: "nursery_care_log" },
+  { id: "clearance_release", group: "academic", sectionId: "admissions_students", label_en: "Clearance & Official Document Release", label_ar: "إخلاء الطرف وإصدار الوثائق الرسمية" },
   { id: "media", group: "platform", sectionId: "admissions_students", label_en: "Official Document Vault & Certificates", label_ar: "خزنة الوثائق الرسمية والشهادات" },
 
   // 3. Academics, LMS & Credentials
@@ -221,6 +224,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "approval_workflows",
     "students",
     "admissions",
+    "clearance_release",
     "media",
     "billing_infra",
   ]),
@@ -234,6 +238,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "shareholders_equity",
     "corporate_teams",
     "students",
+    "clearance_release",
     "media",
   ]),
   HR_MANAGER: new Set<ModuleId>([
@@ -256,6 +261,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "stackable_credentials",
     "cefr_studio",
     "media",
+    "clearance_release",
     "approvals",
     "templates",
     "facilities_security",
@@ -277,6 +283,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "attendance",
     "campus_life_hub",
     "facilities_security",
+    "clearance_release",
     "approvals",
     "media",
   ]),
@@ -328,11 +335,13 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
   LIBRARIAN_STORE: new Set<ModuleId>([
     "library_inventory",
     "inventory_textbooks",
+    "clearance_release",
     "media",
   ]),
   LIBRARIAN: new Set<ModuleId>([
     "library_inventory",
     "inventory_textbooks",
+    "clearance_release",
     "media",
   ]),
   TRANSPORT_MANAGER: new Set<ModuleId>([
@@ -340,6 +349,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "students",
     "attendance",
     "facilities_security",
+    "clearance_release",
   ]),
   TRANSPORT_SUPERVISOR: new Set<ModuleId>([
     "transport",
@@ -411,6 +421,8 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
       return hasPrefix("operations.transport") || hasPrefix("transport");
     case "facilities_security":
       return hasPrefix("facilities") || hasPrefix("security");
+    case "clearance_release":
+      return hasPrefix("clearance") || hasPrefix("registrar.documents");
     case "approvals":
     case "approval_workflows":
       return hasPrefix("approvals");
@@ -1389,6 +1401,18 @@ export default function SchoolAdminDashboard({
         }
         return lang === "ar" ? "الفصول والمعامل وأمن البوابات" : "Classrooms, Labs & Gate Security";
       }
+      if (m.id === "clearance_release") {
+        if (institutionType === "COLLEGE_UNIVERSITY") {
+          return lang === "ar" ? "🎓 إخلاء الطرف ووثائق التخرج" : "🎓 Graduation Clearance & Degrees";
+        }
+        if (institutionType === "KINDERGARTEN_NURSERY") {
+          return lang === "ar" ? "🎓 إخلاء طرف الطفل وبطاقات الاستلام" : "🎓 Child Clearance & Escort Revoke";
+        }
+        if (institutionType === "TRAINING_INSTITUTE") {
+          return lang === "ar" ? "🎓 إخلاء طرف المتدرب والشهادات" : "🎓 Trainee Clearance & Diplomas";
+        }
+        return lang === "ar" ? "🎓 إخلاء الطرف وملفات الانتقال والشهادات" : "🎓 Clearance & Official Certificates";
+      }
       if (m.id === "backups") {
         return lang === "ar" ? "النسخ الاحتياطي المشفّر" : "Encrypted Backups";
       }
@@ -2037,6 +2061,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "canteen_wallet" && <LiveCampusLifeModulePanel mode="canteen_wallet" campusId={activeCampusId} />}
           {activeModule === "campus_life_hub" && <LiveCampusLifeModulePanel mode="campus_life_hub" campusId={activeCampusId} />}
           {activeModule === "facilities_security" && <CampusFacilitiesAndSecurityHub campusId={activeCampusId} />}
+          {activeModule === "clearance_release" && <DigitalClearanceAndReleaseHub />}
 
           {/* 22. Billing & Infrastructure */}
           {activeModule === "billing_infra" && (

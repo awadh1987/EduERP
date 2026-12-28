@@ -1,8 +1,8 @@
 """Real PostgreSQL Integration Tests: Platform Refinement Phase P11 (ZERO Mocks).
 
 Verifies end-to-end against isolated live PostgreSQL databases (Control Plane `0014` +
-isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0040_timetabling_and_exam_seating`):
-  1. Tenant migration head `0040_timetabling_and_exam_seating` and table count parity +
+isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0041_digital_clearance_and_document_release`):
+  1. Tenant migration head `0041_digital_clearance_and_document_release` and table count parity +
      strict cross-tenant isolation (`msu` vs `alwaha`).
   2. Hard 4-Way Conflict Prevention Engine (`HTTP 409 Conflict` with exact `conflict_type`):
      - `ROOM_CONFLICT` (same room overlapping time)
@@ -205,7 +205,7 @@ class TestTimetablingAndExamSeatingP11(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Modern Specialized University P11', 'الجامعة التخصصية الحديثة P11',
                             'COLLEGE_UNIVERSITY', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0040_timetabling_and_exam_seating'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0041_digital_clearance_and_document_release'
                         )
                         RETURNING id::text
                         """
@@ -234,7 +234,7 @@ class TestTimetablingAndExamSeatingP11(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Al-Waha International School P11', 'مدارس الواحة الدولية P11',
                             'K12_SCHOOL', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0040_timetabling_and_exam_seating'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0041_digital_clearance_and_document_release'
                         )
                         RETURNING id::text
                         """
@@ -400,8 +400,8 @@ class TestTimetablingAndExamSeatingP11(unittest.IsolatedAsyncioTestCase):
             r_alw_db = await client.get("/api/v1/tenant-settings/database-status", headers=alw_h)
             self.assertEqual(r_msu_db.status_code, 200, r_msu_db.text)
             self.assertEqual(r_alw_db.status_code, 200, r_alw_db.text)
-            self.assertEqual(r_msu_db.json()["schema_revision"], "0040_timetabling_and_exam_seating")
-            self.assertEqual(r_alw_db.json()["schema_revision"], "0040_timetabling_and_exam_seating")
+            self.assertEqual(r_msu_db.json()["schema_revision"], "0041_digital_clearance_and_document_release")
+            self.assertEqual(r_alw_db.json()["schema_revision"], "0041_digital_clearance_and_document_release")
             self.assertEqual(r_msu_db.json()["table_count"], r_alw_db.json()["table_count"])
 
             # 2. Provision Phase-P10 Buildings & Rooms on MSU

@@ -398,6 +398,10 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "timetable.manage",
             "timetable.view",
             "exams.seating.manage",
+            "clearance.request",
+            "clearance.signoff",
+            "clearance.override",
+            "registrar.documents.release",
         ],
     ),
     "REGISTRAR": (
@@ -434,6 +438,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "timetable.manage",
             "timetable.view",
             "exams.seating.manage",
+            "clearance.request",
+            "clearance.signoff",
+            "registrar.documents.release",
             "cefr.attempts.write",
             "teams.licenses.read",
             "teams.licenses.write",
@@ -471,6 +478,8 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "teams.licenses.write",
             "teams.seats.read",
             "users.read",
+            "clearance.signoff",
+            "clearance.override",
         ],
     ),
     "ACCOUNTANT": (
@@ -499,6 +508,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "teams.licenses.read",
             "teams.licenses.write",
             "teams.seats.read",
+            "clearance.signoff",
         ],
     ),
     "HR_MANAGER": (
@@ -574,12 +584,12 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
     "TRANSPORT_MANAGER": (
         "Transport & Fleet Officer",
         "مشرف النقل والحافلات",
-        ["operations.transport.*", "attendance.bus_boarding.*"],
+        ["operations.transport.*", "attendance.bus_boarding.*", "clearance.signoff"],
     ),
     "LIBRARIAN_STORE": (
         "Librarian & Storekeeper",
         "أمين المكتبة والمخازن",
-        ["operations.library.*", "operations.inventory.*", "library.read"],
+        ["operations.library.*", "operations.inventory.*", "library.read", "clearance.signoff"],
     ),
     "PARENT": (
         "Parent / Guardian",
@@ -608,6 +618,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "security.gates.scan",
             "security.passes.manage",
             "timetable.view",
+            "clearance.request",
             "cefr.attempts.write",
             "teams.licenses.read",
             "teams.seats.read",
@@ -643,6 +654,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "security.gates.scan",
             "security.passes.manage",
             "timetable.view",
+            "clearance.request",
             "cefr.attempts.write",
             "teams.licenses.read",
             "teams.seats.read",
@@ -1712,6 +1724,81 @@ async def seed_tenant_database(
                         "sections": json.dumps(default_sections, ensure_ascii=False),
                         "contact": json.dumps(default_contact, ensure_ascii=False),
                         "cfg": json.dumps(default_deck, ensure_ascii=False),
+                    },
+                )
+
+        # Seed sector-adaptive Digital Clearance Workflow Stations (Phase P12, Migration 0041)
+        has_clearance_stations = (
+            await conn.execute(
+                text("SELECT to_regclass('public.clearance_workflow_stations') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_clearance_stations:
+            norm_inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+            all_types = [
+                "GRADUATION",
+                "TRANSFER_OUT",
+                "WITHDRAWAL",
+                "TERM_COMPLETION",
+                "CERTIFICATE_RELEASE",
+            ]
+            if norm_inst == "COLLEGE_UNIVERSITY":
+                default_stations = [
+                    ("LIBRARY", "المكتبة الجامعية المركزية", "Central University Library", "LIBRARIAN_STORE", "LIBRARY_LOANS", all_types, 10, True),
+                    ("LABS_CUSTODY", "عهد المعامل والكلية", "Labs & Faculty Custody", "ACADEMIC_COORDINATOR", "NONE", all_types, 20, True),
+                    ("TRANSPORT_DORMS", "السكن الجامعي والمواصلات", "Student Dorms & Housing", "TRANSPORT_MANAGER", "NONE", ["GRADUATION", "TRANSFER_OUT", "WITHDRAWAL"], 30, True),
+                    ("CAMPUS_SECURITY", "الأمن الجامعي والبطاقات الذكية", "Campus Security & ID Cards", "SUPER_ADMIN", "SECURITY_PASSES", all_types, 40, True),
+                    ("FINANCE_GL", "الشؤون المالية والرسوم الجامعية", "Student Finance & Tuition GL", "FINANCE_MANAGER", "FINANCE_BALANCE", all_types, 50, True),
+                    ("ACADEMIC_REGISTRAR", "عمادة القبول والتسجيل والمرشد الأكاديمي", "Dean, Academic Advisor & Registrar", "REGISTRAR", "NONE", all_types, 60, True),
+                ]
+            elif norm_inst == "KINDERGARTEN_NURSERY":
+                default_stations = [
+                    ("LABS_CUSTODY", "عهدة وممتلكات الطفل بالروضة", "Nursery Custody & Belongings", "ACADEMIC_COORDINATOR", "NONE", all_types, 10, True),
+                    ("CAMPUS_SECURITY", "إلغاء بطاقات الاستلام والأمن", "Pickup Escort Card Deactivation", "SUPER_ADMIN", "SECURITY_PASSES", ["TRANSFER_OUT", "WITHDRAWAL", "GRADUATION", "TERM_COMPLETION"], 20, True),
+                    ("FINANCE_GL", "تسوية اشتراكات ورسوم الروضة", "Nursery Tuition Settlement", "FINANCE_MANAGER", "FINANCE_BALANCE", all_types, 30, True),
+                    ("ACADEMIC_REGISTRAR", "اعتماد مديرة الروضة والملف", "Nursery Director Sign-Off", "REGISTRAR", "NONE", all_types, 40, True),
+                ]
+            elif norm_inst == "TRAINING_INSTITUTE":
+                default_stations = [
+                    ("LABS_CUSTODY", "عهدة معامل التدريب والأجهزة", "Training Lab & Equipment Custody", "ACADEMIC_COORDINATOR", "NONE", all_types, 10, True),
+                    ("CAMPUS_SECURITY", "بطاقة المتدرب وبوابات المعهد", "Trainee Badge & Access Card", "SUPER_ADMIN", "SECURITY_PASSES", ["GRADUATION", "WITHDRAWAL", "TRANSFER_OUT"], 20, False),
+                    ("FINANCE_GL", "تسوية رسوم الدورة التدريبية", "Course Fee Settlement", "FINANCE_MANAGER", "FINANCE_BALANCE", all_types, 30, True),
+                    ("ACADEMIC_REGISTRAR", "اعتماد المدير الأكاديمي وإصدار الشهادة", "Academic Director & Registrar", "REGISTRAR", "NONE", all_types, 40, True),
+                ]
+            else:
+                default_stations = [
+                    ("LIBRARY", "الكتب المدرسية والمكتبة", "Textbooks & School Library", "LIBRARIAN_STORE", "LIBRARY_LOANS", all_types, 10, True),
+                    ("LABS_CUSTODY", "مختبر العلوم والحاسوب", "Science & Computer Labs", "ACADEMIC_COORDINATOR", "NONE", all_types, 20, True),
+                    ("TRANSPORT_DORMS", "النقل المدرسي والحافلات", "School Bus & Transport", "TRANSPORT_MANAGER", "NONE", ["TRANSFER_OUT", "WITHDRAWAL", "GRADUATION", "TERM_COMPLETION"], 30, True),
+                    ("CAMPUS_SECURITY", "الأمن والبطاقة المدرسية", "Campus Security & Student ID", "SUPER_ADMIN", "SECURITY_PASSES", all_types, 40, True),
+                    ("FINANCE_GL", "المحاسبة والرسوم الدراسية", "Tuition Finance & Billing", "FINANCE_MANAGER", "FINANCE_BALANCE", all_types, 50, True),
+                    ("ACADEMIC_REGISTRAR", "إدارة المدرسة وشؤون الطلاب والتسجيل", "Principal & Student Registrar", "REGISTRAR", "NONE", all_types, 60, True),
+                ]
+
+            for st_code, st_ar, st_en, st_role, st_probe, st_types, st_sort, st_mand in default_stations:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO clearance_workflow_stations (
+                            station_code, name_ar, name_en, required_role_code,
+                            auto_probe_type, applies_to_types, sort_order, is_mandatory, is_active
+                        )
+                        VALUES (
+                            :code, :ar, :en, :role_code,
+                            :probe, CAST(:types AS jsonb), :sort_order, :is_mand, TRUE
+                        )
+                        ON CONFLICT (station_code) DO NOTHING
+                        """
+                    ),
+                    {
+                        "code": st_code,
+                        "ar": st_ar,
+                        "en": st_en,
+                        "role_code": st_role,
+                        "probe": st_probe,
+                        "types": json.dumps(st_types),
+                        "sort_order": st_sort,
+                        "is_mand": st_mand,
                     },
                 )
 

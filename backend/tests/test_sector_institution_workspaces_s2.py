@@ -415,6 +415,7 @@ class TestSectorInstitutionWorkspacesPhaseS2(unittest.TestCase):
                         "0038_oxengl_org_hierarchy_and_api_keys",
                         "0039_facilities_and_campus_security",
                         "0040_timetabling_and_exam_seating",
+                        "0041_digital_clearance_and_document_release",
                             },
                         )
                         uni_admin = await self._seed_admin_user(udb, "SUPER_ADMIN")

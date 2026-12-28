@@ -280,7 +280,7 @@ class TestOxenGlGovernanceBrandingDomainsOrgP9(unittest.IsolatedAsyncioTestCase)
                             :slug, 'Modern Specialized University P9', 'الجامعة التخصصية الحديثة P9',
                             'COLLEGE_UNIVERSITY', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0040_timetabling_and_exam_seating'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0041_digital_clearance_and_document_release'
                         )
                         RETURNING id::text
                         """
@@ -309,7 +309,7 @@ class TestOxenGlGovernanceBrandingDomainsOrgP9(unittest.IsolatedAsyncioTestCase)
                             :slug, 'Al-Waha International School P9', 'مدارس الواحة الدولية P9',
                             'K12_SCHOOL', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0040_timetabling_and_exam_seating'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0041_digital_clearance_and_document_release'
                         )
                         RETURNING id::text
                         """
@@ -627,7 +627,7 @@ class TestOxenGlGovernanceBrandingDomainsOrgP9(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(r_db.status_code, 200, r_db.text)
             db_info = r_db.json()
             self.assertEqual(db_info["isolated_database_name"], self.msu_db)
-            self.assertEqual(db_info["schema_revision"], "0040_timetabling_and_exam_seating")
+            self.assertEqual(db_info["schema_revision"], "0041_digital_clearance_and_document_release")
             self.assertTrue(db_info["is_up_to_date"])
             self.assertGreaterEqual(db_info["table_count"], 200)
 

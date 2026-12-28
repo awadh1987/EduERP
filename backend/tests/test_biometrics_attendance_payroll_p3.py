@@ -341,6 +341,7 @@ class BiometricsAttendancePayrollP3IntegrationTest(unittest.IsolatedAsyncioTestC
                         "0038_oxengl_org_hierarchy_and_api_keys",
                         "0039_facilities_and_campus_security",
                         "0040_timetabling_and_exam_seating",
+                        "0041_digital_clearance_and_document_release",
                     },
                 )
                 for tbl in (
