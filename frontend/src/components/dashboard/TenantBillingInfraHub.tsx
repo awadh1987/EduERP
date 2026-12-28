@@ -5,12 +5,7 @@ import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { getInstitutionTerms } from "@/lib/institutionTerms";
 import { NextActionButton } from "@/components/shared/PhaseE73ThemeAndPrimitives";
-import {
-  ConfirmDeleteModal,
-  CrudEmptyState,
-  CrudModal,
-  CrudToolbar,
-} from "@/components/shared/CrudPrimitives";
+import { CrudModal } from "@/components/shared/CrudPrimitives";
 import {
   NEXT_PLATFORM_BASE_DOMAIN,
   NEXT_PLATFORM_CNAME_TARGET,
@@ -22,14 +17,17 @@ import {
   rollbackTenantExternalDbApi,
   rotateTenantExternalDbApi,
   setTenantCustomDomainApi,
-  upsertTenantPaymentGatewayApi,
   validateNextCustomDomain,
   verifyTenantCustomDomainApi,
   type NextCustomDomainStatus,
-  type NextPaymentGateway,
   type NextSaasPlan,
   type NextSubscriptionStatus,
 } from "@/lib/phaseE10CommercialApi";
+import {
+  getPaymentProviderDefinition,
+  resolveCollectionAccountForCurrency,
+} from "@/lib/paymentProviders";
+import TenantPaymentMethodsPanel from "@/components/dashboard/TenantPaymentMethodsPanel";
 
 export function NextTenantBillingStatusBanner({
   status,
@@ -137,22 +135,47 @@ export default function TenantBillingInfraHub({
   const [domainStatus, setDomainStatus] = useState<NextCustomDomainStatus>("NOT_CONFIGURED");
   const [dnsRecords, setDnsRecords] = useState<Record<string, unknown> | null>(null);
 
-  const [gateways, setGateways] = useState<NextPaymentGateway[]>([]);
-  const [gwModalOpen, setGwModalOpen] = useState(false);
-  const [editingGw, setEditingGw] = useState<NextPaymentGateway | null>(null);
-  const [gwForm, setGwForm] = useState({
-    provider: "",
-    adapter_type: "BANK_TRANSFER",
-    display_name_en: "",
-    display_name_ar: "",
-    is_enabled: true,
-    is_sandbox: true,
-    gl_clearing_account_code: "1103",
-    supported_currencies: "YER,SAR,USD",
-  });
-  const [gwBusy, setGwBusy] = useState(false);
-  const [gwErr, setGwErr] = useState<string | null>(null);
-  const [deletingGw, setDeletingGw] = useState<NextPaymentGateway | null>(null);
+  // Active Platform Payment Methods & Tenant Remittance Requests
+  const [platformMethods, setPlatformMethods] = useState<
+    Array<{
+      id: string;
+      provider: string;
+      adapter_type: string;
+      category?: string;
+      settlement_flow?: string;
+      accent_color?: string;
+      display_name_en: string;
+      display_name_ar: string;
+      is_sandbox: boolean;
+      supported_currencies: string[];
+      public_config_json: Record<string, string>;
+    }>
+  >([]);
+  const [subPayments, setSubPayments] = useState<
+    Array<{
+      payment_id: string;
+      invoice_number?: string;
+      provider: string;
+      amount: number;
+      currency_code: string;
+      reference_no: string;
+      payer_phone_or_account?: string | null;
+      verification_status: string;
+      notes?: string | null;
+      created_at?: string;
+    }>
+  >([]);
+  const [remitOpen, setRemitOpen] = useState(false);
+  const [remitProvider, setRemitProvider] = useState("");
+  const [remitInvoiceId, setRemitInvoiceId] = useState("");
+  const [remitAmount, setRemitAmount] = useState("");
+  const [remitCurrency, setRemitCurrency] = useState("USD");
+  const [remitRef, setRemitRef] = useState("");
+  const [remitPayer, setRemitPayer] = useState("");
+  const [remitFile, setRemitFile] = useState<File | null>(null);
+  const [remitBusy, setRemitBusy] = useState(false);
+  const [remitErr, setRemitErr] = useState<string | null>(null);
+  const [copiedPlatAcct, setCopiedPlatAcct] = useState<string | null>(null);
 
   const [dbMode, setDbMode] = useState<"MANAGED_CLUSTER" | "EXTERNAL_POSTGRES">("MANAGED_CLUSTER");
   const [extHost, setExtHost] = useState("");
@@ -164,7 +187,7 @@ export default function TenantBillingInfraHub({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [subRes, plRes, invRes, domRes, gwRes, dbRes] = await Promise.all([
+      const [subRes, plRes, invRes, domRes, platMethodsRes, subPaysRes, dbRes] = await Promise.all([
         clientApiFetch<TenantSubscriptionPayload>("/api/v1/billing/subscription", { locale }),
         clientApiFetch<NextSaasPlan[]>("/api/v1/billing/plans", { locale }).catch(() => []),
         clientApiFetch<TenantSaasInvoice[]>("/api/v1/billing/invoices", { locale }).catch(() => []),
@@ -173,7 +196,8 @@ export default function TenantBillingInfraHub({
           domain_status?: NextCustomDomainStatus;
           dns_instructions?: Record<string, unknown> | null;
         }>("/api/v1/tenant/infrastructure/custom-domain", { locale }).catch(() => ({})),
-        clientApiFetch<NextPaymentGateway[]>("/api/v1/finance/payment-gateways", { locale }).catch(() => []),
+        clientApiFetch<typeof platformMethods>("/api/v1/billing/payment-methods", { locale }).catch(() => []),
+        clientApiFetch<typeof subPayments>("/api/v1/billing/subscription-payments", { locale }).catch(() => []),
         clientApiFetch<{
           db_hosting_mode?: string;
           db_host?: string;
@@ -195,7 +219,12 @@ export default function TenantBillingInfraHub({
         setDomainStatus(domRes.domain_status || (domRes.custom_domain ? "PENDING_DNS" : "NOT_CONFIGURED"));
         setDnsRecords(domRes.dns_instructions || null);
       }
-      setGateways(Array.isArray(gwRes) ? gwRes : []);
+      const pmList = Array.isArray(platMethodsRes) ? platMethodsRes : [];
+      setPlatformMethods(pmList);
+      if (pmList.length > 0) {
+        setRemitProvider((prev) => prev || pmList[0].provider);
+      }
+      setSubPayments(Array.isArray(subPaysRes) ? subPaysRes : []);
       if (dbRes && "db_hosting_mode" in dbRes) {
         setDbMode(dbRes.db_hosting_mode === "EXTERNAL_POSTGRES" ? "EXTERNAL_POSTGRES" : "MANAGED_CLUSTER");
         if (dbRes.db_host) setExtHost(dbRes.db_host);
@@ -347,6 +376,127 @@ export default function TenantBillingInfraHub({
                 </div>
               </div>
 
+              {/* Active Platform Payment Channels & Subscription Remittance */}
+              <div className="space-y-3 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold">
+                      {isAr ? "💳 قنوات سداد اشتراك المنصة (الكريمي، المحافظ اليمنية، والبطاقات)" : "💳 Platform Subscription Payment Channels"}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isAr
+                        ? "حوّل رسوم الاشتراك عبر إحدى القنوات المفعّلة وأرفق إشعار التحويل لتفعيل الاشتراك."
+                        : "Settle your subscription via an active platform wallet, bank transfer, or online gateway."}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const unpaid = invoices.find((i) => i.status !== "PAID");
+                      if (unpaid) {
+                        setRemitInvoiceId(unpaid.id);
+                        setRemitAmount(String(Math.max(0, Number(unpaid.total_amount) - Number(unpaid.amount_paid))));
+                        setRemitCurrency(unpaid.currency_code || "USD");
+                      }
+                      setRemitErr(null);
+                      setRemitOpen(true);
+                    }}
+                    className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                  >
+                    {isAr ? "📤 إرسال إشعار سداد اشتراك" : "📤 Submit Subscription Transfer Proof"}
+                  </button>
+                </div>
+
+                {platformMethods.length === 0 ? (
+                  <div className="rounded-lg border border-dashed p-3 text-xs text-slate-500">
+                    {isAr
+                      ? "لم يتم نشر قنوات دفع منصة عامة بعد — تواصل مع إدارة المنصة."
+                      : "No active platform payment channels published yet."}
+                  </div>
+                ) : (
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {platformMethods.map((pm) => {
+                      const defn = getPaymentProviderDefinition(pm.provider);
+                      const acct = resolveCollectionAccountForCurrency(
+                        pm.public_config_json,
+                        pm.supported_currencies?.[0] || "YER",
+                      );
+                      return (
+                        <div
+                          key={pm.id}
+                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-white/10 dark:bg-slate-950/60"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 font-bold">
+                              <span>{defn?.icon || "💳"}</span>
+                              <span>{isAr ? pm.display_name_ar : pm.display_name_en}</span>
+                            </div>
+                            <span className="font-mono text-[10px] text-slate-500">
+                              {(pm.supported_currencies || []).join("/")}
+                            </span>
+                          </div>
+                          {acct && (
+                            <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border bg-white px-2.5 py-1.5 dark:border-white/10 dark:bg-slate-900">
+                              <code dir="ltr" className="font-mono text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                                {acct.value}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(acct.value);
+                                    setCopiedPlatAcct(pm.provider);
+                                    setTimeout(() => setCopiedPlatAcct(null), 1800);
+                                  } catch {
+                                    // ignore
+                                  }
+                                }}
+                                className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold hover:bg-slate-200 dark:bg-slate-800"
+                              >
+                                {copiedPlatAcct === pm.provider ? (isAr ? "✓ نُسخ" : "✓ Copied") : isAr ? "نسخ" : "Copy"}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {subPayments.length > 0 && (
+                  <div className="space-y-1.5 border-t pt-3 dark:border-white/10">
+                    <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                      {isAr ? "طلبات سداد الاشتراك المرسلة:" : "Submitted Subscription Payments:"}
+                    </div>
+                    {subPayments.map((sp) => (
+                      <div
+                        key={sp.payment_id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs dark:border-white/10"
+                      >
+                        <div>
+                          <span className="font-mono font-bold">{sp.provider}</span> ·{" "}
+                          <span className="font-mono font-bold text-emerald-700">
+                            {Number(sp.amount).toFixed(2)} {sp.currency_code}
+                          </span>{" "}
+                          · {isAr ? "المرجع:" : "Ref:"} <span className="font-mono">{sp.reference_no}</span>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            sp.verification_status === "VERIFIED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : sp.verification_status === "REJECTED"
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {sp.verification_status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="space-y-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70">
                 <div className="text-xs font-bold">{isAr ? "فواتير الاشتراك السحابي" : "SaaS Subscription Invoices"}</div>
                 {invoices.length === 0 ? (
@@ -365,26 +515,152 @@ export default function TenantBillingInfraHub({
                         </div>
                       </div>
                       {inv.status !== "PAID" && (
-                        <NextActionButton
-                          onAction={async (ikey) => {
-                            setNotice(null);
-                            setErrorMsg(null);
-                            try {
-                              await createSaasBillingCheckoutApi({ invoice_id: inv.id, provider: "BANK_TRANSFER" }, ikey, locale);
-                              setNotice(isAr ? "تم بدء سداد الفاتورة بنجاح." : "SaaS invoice checkout created.");
-                              await loadAll();
-                            } catch (err: unknown) {
-                              setErrorMsg(err instanceof Error ? err.message : "Checkout failed.");
-                            }
-                          }}
-                        >
-                          {isAr ? "سداد الفاتورة" : "Pay Invoice"}
-                        </NextActionButton>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRemitInvoiceId(inv.id);
+                              setRemitAmount(String(Math.max(0, Number(inv.total_amount) - Number(inv.amount_paid))));
+                              setRemitCurrency(inv.currency_code || "USD");
+                              setRemitErr(null);
+                              setRemitOpen(true);
+                            }}
+                            className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                          >
+                            {isAr ? "سداد بحوالة / محفظة" : "Pay via Wallet / Bank"}
+                          </button>
+                          <NextActionButton
+                            variant="secondary"
+                            onAction={async (ikey) => {
+                              setNotice(null);
+                              setErrorMsg(null);
+                              try {
+                                await createSaasBillingCheckoutApi(
+                                  { invoice_id: inv.id, provider: platformMethods[0]?.provider || "BANK_TRANSFER" },
+                                  ikey,
+                                  locale,
+                                );
+                                setNotice(isAr ? "تم بدء سداد الفاتورة بنجاح." : "SaaS invoice checkout created.");
+                                await loadAll();
+                              } catch (err: unknown) {
+                                setErrorMsg(err instanceof Error ? err.message : "Checkout failed.");
+                              }
+                            }}
+                          >
+                            {isAr ? "دفع إلكتروني" : "Online Checkout"}
+                          </NextActionButton>
+                        </div>
                       )}
                     </div>
                   ))
                 )}
               </div>
+
+              <CrudModal
+                open={remitOpen}
+                isAr={isAr}
+                title={isAr ? "إرسال إشعار سداد اشتراك المنصة" : "Submit Subscription Payment Proof"}
+                onClose={() => setRemitOpen(false)}
+                onSubmit={async () => {
+                  setRemitBusy(true);
+                  setRemitErr(null);
+                  try {
+                    const fd = new FormData();
+                    fd.append("provider", remitProvider || platformMethods[0]?.provider || "BANK_EXCHANGE_TRANSFER");
+                    fd.append("amount", remitAmount);
+                    fd.append("currency_code", remitCurrency);
+                    fd.append("reference_no", remitRef.trim());
+                    if (remitPayer.trim()) fd.append("payer_phone_or_account", remitPayer.trim());
+                    if (remitInvoiceId) fd.append("invoice_id", remitInvoiceId);
+                    if (remitFile) fd.append("proof_file", remitFile);
+                    await clientApiFetch("/api/v1/billing/subscription-payments", {
+                      method: "POST",
+                      body: fd,
+                      locale,
+                    });
+                    setRemitOpen(false);
+                    setRemitRef("");
+                    setRemitPayer("");
+                    setRemitFile(null);
+                    setNotice(
+                      isAr
+                        ? "تم إرسال إشعار سداد الاشتراك لمراجعة إدارة المنصة بنجاح."
+                        : "Subscription payment proof submitted for platform verification.",
+                    );
+                    await loadAll();
+                  } catch (err: unknown) {
+                    setRemitErr(err instanceof Error ? err.message : "Failed to submit subscription payment.");
+                  } finally {
+                    setRemitBusy(false);
+                  }
+                }}
+                busy={remitBusy}
+                error={remitErr}
+              >
+                <div className="grid gap-3 text-xs sm:grid-cols-2">
+                  <select
+                    required
+                    value={remitProvider}
+                    onChange={(e) => setRemitProvider(e.target.value)}
+                    className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                  >
+                    {platformMethods.length > 0 ? (
+                      platformMethods.map((pm) => (
+                        <option key={pm.provider} value={pm.provider}>
+                          {isAr ? pm.display_name_ar : pm.display_name_en} ({pm.provider})
+                        </option>
+                      ))
+                    ) : (
+                      <option value="KURAIMI_MFLOOS">KURAIMI_MFLOOS</option>
+                    )}
+                  </select>
+                  <select
+                    value={remitCurrency}
+                    onChange={(e) => setRemitCurrency(e.target.value)}
+                    className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
+                  >
+                    <option value="USD">USD</option>
+                    <option value="SAR">SAR</option>
+                    <option value="YER">YER</option>
+                  </select>
+                  <input
+                    required
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={remitAmount}
+                    onChange={(e) => setRemitAmount(e.target.value)}
+                    placeholder={isAr ? "المبلغ المحوّل" : "Transferred Amount"}
+                    className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
+                  />
+                  <input
+                    required
+                    dir="ltr"
+                    value={remitRef}
+                    onChange={(e) => setRemitRef(e.target.value)}
+                    placeholder={isAr ? "رقم العملية / الحوالة" : "Transfer Reference No."}
+                    className="rounded-lg border px-3 py-2 font-mono dark:bg-slate-950"
+                  />
+                  <input
+                    dir="ltr"
+                    value={remitPayer}
+                    onChange={(e) => setRemitPayer(e.target.value)}
+                    placeholder={isAr ? "رقم الجوال أو الحساب المحوّل منه" : "Payer Phone or Account"}
+                    className="rounded-lg border px-3 py-2 font-mono sm:col-span-2 dark:bg-slate-950"
+                  />
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="font-semibold text-slate-600">
+                      {isAr ? "إرفاق صورة الإيصال أو PDF (اختياري، حتى 4 MB)" : "Upload Receipt Image/PDF (optional, max 4 MB)"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,application/pdf"
+                      onChange={(e) => setRemitFile(e.target.files?.[0] || null)}
+                      className="w-full rounded-lg border border-dashed p-2 text-xs"
+                    />
+                  </label>
+                </div>
+              </CrudModal>
             </div>
           )}
 
@@ -472,189 +748,7 @@ export default function TenantBillingInfraHub({
             </div>
           )}
 
-          {tab === "gateways" && (
-            <div className="space-y-4">
-              <CrudToolbar
-                isAr={isAr}
-                title={isAr ? `بوابات الدفع الخاصة ${terms.entityForAr}` : `${terms.entityName} Payment Gateways`}
-                totalCount={gateways.length}
-                addLabelAr="إضافة بوابة دفع"
-                addLabelEn="Add Gateway"
-                onAdd={() => {
-                  setEditingGw(null);
-                  setGwErr(null);
-                  setGwForm({
-                    provider: "",
-                    adapter_type: "BANK_TRANSFER_SLIP",
-                    display_name_en: "",
-                    display_name_ar: "",
-                    is_enabled: true,
-                    is_sandbox: true,
-                    gl_clearing_account_code: "1103",
-                    supported_currencies: "YER,SAR,USD",
-                  });
-                  setGwModalOpen(true);
-                }}
-                onRefresh={loadAll}
-              />
-              {gateways.length === 0 ? (
-                <CrudEmptyState
-                  isAr={isAr}
-                  titleAr={`لا توجد بوابات دفع مهيأة ${terms.entityForAr}`}
-                  titleEn={`No ${terms.entityName.toLowerCase()} payment gateways configured`}
-                  ctaLabelAr="إضافة أول بوابة دفع"
-                  ctaLabelEn="Add First Gateway"
-                  onAdd={() => {
-                    setEditingGw(null);
-                    setGwModalOpen(true);
-                  }}
-                />
-              ) : (
-                <div className="grid gap-3 md:grid-cols-2">
-                  {gateways.map((gw) => (
-                    <div key={gw.id || gw.provider} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70">
-                      <div>
-                        <div className="text-sm font-bold">{isAr ? gw.display_name_ar : gw.display_name_en}</div>
-                        <div className="font-mono text-xs text-slate-500">
-                          {gw.provider} · {gw.adapter_type} · GL {gw.gl_clearing_account_code || "1103"}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingGw(gw);
-                            setGwErr(null);
-                            setGwForm({
-                              provider: gw.provider,
-                              adapter_type: gw.adapter_type,
-                              display_name_en: gw.display_name_en,
-                              display_name_ar: gw.display_name_ar,
-                              is_enabled: Boolean(gw.is_enabled),
-                              is_sandbox: Boolean(gw.is_sandbox),
-                              gl_clearing_account_code: gw.gl_clearing_account_code || "1103",
-                              supported_currencies: (gw.supported_currencies || ["YER", "USD"]).join(","),
-                            });
-                            setGwModalOpen(true);
-                          }}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          {isAr ? "تعديل" : "Edit"}
-                        </button>
-                        <NextActionButton
-                          variant={gw.is_enabled ? "secondary" : "primary"}
-                          onAction={async (ikey) => {
-                            setNotice(null);
-                            setErrorMsg(null);
-                            const next = !gw.is_enabled;
-                            try {
-                              await upsertTenantPaymentGatewayApi({ ...gw, is_enabled: next }, ikey, locale);
-                              setNotice(`${gw.provider} ${next ? "enabled" : "disabled"}.`);
-                              await loadAll();
-                            } catch (err: unknown) {
-                              setErrorMsg(err instanceof Error ? err.message : "Failed to update payment gateway.");
-                            }
-                          }}
-                        >
-                          {gw.is_enabled ? (isAr ? "إيقاف" : "Disable") : isAr ? "تفعيل" : "Enable"}
-                        </NextActionButton>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingGw(gw)}
-                          className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                        >
-                          {isAr ? "حذف" : "Delete"}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <CrudModal
-                open={gwModalOpen}
-                isAr={isAr}
-                title={
-                  editingGw
-                    ? isAr
-                      ? `تعديل بوابة (${editingGw.provider})`
-                      : `Edit Gateway (${editingGw.provider})`
-                    : isAr
-                      ? `إضافة بوابة دفع ${terms.entityForAr}`
-                      : `Add ${terms.entityName} Payment Gateway`
-                }
-                onClose={() => setGwModalOpen(false)}
-                onSubmit={async () => {
-                  setGwBusy(true);
-                  setGwErr(null);
-                  try {
-                    await upsertTenantPaymentGatewayApi(
-                      {
-                        provider: gwForm.provider.trim().toUpperCase(),
-                        adapter_type: gwForm.adapter_type,
-                        display_name_en: gwForm.display_name_en.trim(),
-                        display_name_ar: gwForm.display_name_ar.trim() || gwForm.display_name_en.trim(),
-                        is_enabled: gwForm.is_enabled,
-                        is_sandbox: gwForm.is_sandbox,
-                        gl_clearing_account_code: gwForm.gl_clearing_account_code.trim() || "1103",
-                        supported_currencies: gwForm.supported_currencies.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean),
-                      },
-                      crypto.randomUUID(),
-                      locale,
-                    );
-                    setGwModalOpen(false);
-                    setNotice(isAr ? "تم حفظ بوابة الدفع بنجاح." : "Payment gateway saved.");
-                    await loadAll();
-                  } catch (err: unknown) {
-                    setGwErr(err instanceof Error ? err.message : "Failed to save payment gateway.");
-                  } finally {
-                    setGwBusy(false);
-                  }
-                }}
-                busy={gwBusy}
-                error={gwErr}
-              >
-                <div className="grid gap-3 text-xs sm:grid-cols-2">
-                  <input required disabled={Boolean(editingGw)} value={gwForm.provider} onChange={(e) => setGwForm({ ...gwForm, provider: e.target.value.toUpperCase() })} placeholder="KURIMI / STRIPE" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
-                  <select value={gwForm.adapter_type} onChange={(e) => setGwForm({ ...gwForm, adapter_type: e.target.value })} className="rounded-lg border px-3 py-2">
-                    <option value="BANK_TRANSFER">BANK_TRANSFER</option>
-                    <option value="STRIPE">STRIPE</option>
-                    <option value="REGIONAL_CARD">REGIONAL_CARD</option>
-                    <option value="MOBILE_WALLET">MOBILE_WALLET</option>
-                    <option value="CASH">CASH</option>
-                    <option value="CHEQUE">CHEQUE</option>
-                  </select>
-                  <input required value={gwForm.display_name_en} onChange={(e) => setGwForm({ ...gwForm, display_name_en: e.target.value })} placeholder="Display Name (EN)" className="rounded-lg border px-3 py-2" />
-                  <input required dir="rtl" value={gwForm.display_name_ar} onChange={(e) => setGwForm({ ...gwForm, display_name_ar: e.target.value })} placeholder="الاسم المعروض (عربي)" className="rounded-lg border px-3 py-2" />
-                  <input value={gwForm.gl_clearing_account_code} onChange={(e) => setGwForm({ ...gwForm, gl_clearing_account_code: e.target.value })} placeholder="GL Account (1103)" className="rounded-lg border px-3 py-2 font-mono" />
-                  <input value={gwForm.supported_currencies} onChange={(e) => setGwForm({ ...gwForm, supported_currencies: e.target.value })} placeholder="YER,SAR,USD" className="rounded-lg border px-3 py-2 font-mono" />
-                </div>
-              </CrudModal>
-
-              <ConfirmDeleteModal
-                open={Boolean(deletingGw)}
-                isAr={isAr}
-                itemLabel={deletingGw?.provider || ""}
-                busy={gwBusy}
-                onCancel={() => setDeletingGw(null)}
-                onConfirm={async () => {
-                  if (!deletingGw) return;
-                  setGwBusy(true);
-                  try {
-                    await clientApiFetch(`/api/v1/finance/payment-gateways/${encodeURIComponent(deletingGw.provider)}`, { method: "DELETE", locale });
-                    setDeletingGw(null);
-                    setNotice(isAr ? "تم حذف بوابة الدفع." : "Payment gateway deleted.");
-                    await loadAll();
-                  } catch (err: unknown) {
-                    setErrorMsg(err instanceof Error ? err.message : "Failed to delete gateway.");
-                    setDeletingGw(null);
-                  } finally {
-                    setGwBusy(false);
-                  }
-                }}
-              />
-            </div>
-          )}
+          {tab === "gateways" && <TenantPaymentMethodsPanel />}
 
           {tab === "external_db" && (
             <div className="space-y-4 rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900/70">

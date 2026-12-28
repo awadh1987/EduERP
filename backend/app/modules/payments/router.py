@@ -30,11 +30,16 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.payment_providers import (
+    list_provider_catalog_dicts,
+    resolve_confined_proof_file,
+)
 from app.core.security import (
     AuthenticatedUser,
     assert_campus_access,
@@ -57,11 +62,14 @@ from app.modules.payments.service import (
     get_staff_payout_method,
     initiate_saas_invoice_checkout,
     initiate_student_online_checkout,
+    list_active_platform_payment_methods_for_tenants,
     list_platform_payment_gateways,
     list_tenant_payment_gateways,
     process_saas_payment_webhook,
     process_tenant_payment_webhook,
     resolve_tenant_by_slug,
+    submit_tenant_subscription_payment_request,
+    test_platform_payment_gateway_config,
     upsert_platform_payment_gateway,
     upsert_staff_payout_method,
     upsert_tenant_payment_gateway,
@@ -114,6 +122,14 @@ class PlatformPaymentGatewayUpsertRequest(BaseModel):
 class SaasBankSlipVerifyRequest(BaseModel):
     decision: Literal["VERIFIED", "REJECTED"]
     notes: str | None = Field(default=None, max_length=500)
+
+
+class PlatformGatewayTestRequest(BaseModel):
+    provider: str = Field(..., min_length=2, max_length=50)
+    is_sandbox: bool | None = None
+    supported_currencies: list[str] | None = None
+    public_config_json: dict[str, Any] | None = None
+    credentials: dict[str, Any] | None = None
 
 
 class SaasBillingCheckoutRequest(BaseModel):
@@ -249,6 +265,64 @@ async def get_platform_payment_gateways(
         return await list_platform_payment_gateways(ctrl_db)
 
 
+@super_admin_payment_gateways_router.get("/catalog")
+async def get_platform_payment_gateway_catalog(
+    _admin: str = Depends(require_platform_super_admin),
+) -> list[dict[str, Any]]:
+    return list_provider_catalog_dicts()
+
+
+@super_admin_payment_gateways_router.post("/test-config")
+async def test_platform_payment_gateway_draft(
+    payload: PlatformGatewayTestRequest,
+    _admin: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        return await test_platform_payment_gateway_config(
+            ctrl_db,
+            provider=payload.provider,
+            public_config_json=payload.public_config_json,
+            credentials=payload.credentials,
+            supported_currencies=payload.supported_currencies,
+            is_sandbox=payload.is_sandbox,
+        )
+
+
+@super_admin_payment_gateways_router.post("/{provider}/test")
+async def test_platform_payment_gateway_by_provider(
+    provider: str,
+    payload: PlatformGatewayTestRequest | None = None,
+    _admin: str = Depends(require_platform_super_admin),
+) -> dict[str, Any]:
+    async with ControlSessionLocal() as ctrl_db:
+        return await test_platform_payment_gateway_config(
+            ctrl_db,
+            provider=provider,
+            public_config_json=payload.public_config_json if payload else None,
+            credentials=payload.credentials if payload else None,
+            supported_currencies=payload.supported_currencies if payload else None,
+            is_sandbox=payload.is_sandbox if payload else None,
+        )
+
+
+@super_admin_payment_gateways_router.get("/proofs/{filename}")
+async def get_platform_subscription_proof_file(
+    filename: str,
+    _admin: str = Depends(require_platform_super_admin),
+) -> FileResponse:
+    try:
+        path, mime = resolve_confined_proof_file(
+            scope_slug="platform",
+            subfolder="subscription_proofs",
+            filename=filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proof file not found.") from exc
+    return FileResponse(path, media_type=mime)
+
+
 @super_admin_payment_gateways_router.put("")
 async def put_platform_payment_gateway(
     payload: PlatformPaymentGatewayUpsertRequest,
@@ -326,15 +400,21 @@ async def delete_platform_payment_gateway(
 
 
 @super_admin_payment_gateways_router.get("/bank-slips")
+@super_admin_payment_gateways_router.get("/subscription-payments")
 async def list_platform_bank_slips(
     slip_status: str | None = Query(default=None, alias="status"),
     _admin: str = Depends(require_platform_super_admin),
 ) -> list[dict[str, Any]]:
-    conds = ["p.payment_method = 'BANK_TRANSFER'"]
+    conds = [
+        "(p.payment_method IN ('BANK_TRANSFER', 'LOCAL_WALLET', 'CASH', 'CHEQUE') "
+        "OR p.proof_attachment_url IS NOT NULL "
+        "OR p.verification_status = 'PENDING_VERIFICATION')"
+    ]
     params: dict[str, Any] = {}
     if slip_status:
-        conds.append("p.status = :st")
-        params["st"] = slip_status.strip().upper()
+        st_norm = slip_status.strip().upper()
+        conds.append("(p.verification_status = :st OR p.status = :st)")
+        params["st"] = st_norm
     async with ControlSessionLocal() as ctrl_db:
         rows = (
             await ctrl_db.execute(
@@ -349,16 +429,24 @@ async def list_platform_bank_slips(
                            i.invoice_number,
                            p.amount,
                            p.currency_code,
+                           p.payment_method,
+                           COALESCE(p.gateway_provider, p.payment_method) AS gateway_provider,
                            COALESCE(p.provider_reference, '') AS bank_reference,
                            COALESCE(p.proof_attachment_url, '') AS proof_attachment_url,
-                           p.status,
+                           p.status AS payment_status,
+                           p.verification_status,
+                           p.verified_by,
+                           p.verified_at,
+                           COALESCE(p.metadata_json, '{{}}'::jsonb) AS metadata_json,
                            p.created_at
                     FROM saas_payments p
                     JOIN tenants t ON t.id = p.tenant_id
                     LEFT JOIN saas_invoices i ON i.id = p.invoice_id
                     WHERE {' AND '.join(conds)}
-                    ORDER BY p.created_at DESC
-                    LIMIT 100
+                    ORDER BY
+                        CASE WHEN p.verification_status = 'PENDING_VERIFICATION' THEN 0 ELSE 1 END,
+                        p.created_at DESC
+                    LIMIT 150
                     """
                 ),
                 params,
@@ -367,16 +455,31 @@ async def list_platform_bank_slips(
     out: list[dict[str, Any]] = []
     for r in rows:
         item = dict(r)
+        meta = item.pop("metadata_json", None) or {}
+        if isinstance(meta, str):
+            try:
+                import json as _json
+                meta = _json.loads(meta)
+            except ValueError:
+                meta = {}
         if item.get("amount") is not None:
             item["amount"] = float(item["amount"])
         if item.get("created_at") is not None and hasattr(item["created_at"], "isoformat"):
             item["created_at"] = item["created_at"].isoformat()
-        item["slip_filename"] = os.path.basename(str(item.get("proof_attachment_url") or "")) or "bank_slip.pdf"
+        if item.get("verified_at") is not None and hasattr(item["verified_at"], "isoformat"):
+            item["verified_at"] = item["verified_at"].isoformat()
+        item["status"] = item.get("verification_status") or item.get("payment_status") or "PENDING_VERIFICATION"
+        item["payer_phone_or_account"] = meta.get("payer_phone_or_account")
+        item["notes"] = meta.get("verification_notes") or meta.get("rejection_notes") or meta.get("notes")
+        item["provider_name_ar"] = meta.get("provider_name_ar")
+        item["provider_name_en"] = meta.get("provider_name_en")
+        item["slip_filename"] = os.path.basename(str(item.get("proof_attachment_url") or "")) or ""
         out.append(item)
     return out
 
 
 @super_admin_payment_gateways_router.post("/bank-slips/{payment_id}/verify")
+@super_admin_payment_gateways_router.post("/subscription-payments/{payment_id}/verify")
 async def verify_platform_bank_slip_endpoint(
     payment_id: UUID,
     payload: SaasBankSlipVerifyRequest,
@@ -389,6 +492,107 @@ async def verify_platform_bank_slip_endpoint(
             decision=payload.decision,
             actor_label=admin_label,
             notes=payload.notes,
+        )
+
+
+@saas_billing_checkout_router.get("/payment-methods")
+async def list_tenant_visible_platform_payment_methods(
+    request: Request,
+) -> list[dict[str, Any]]:
+    """Returns enabled platform payment methods (ZERO secrets) so tenant admins can settle SaaS subscriptions."""
+    await _resolve_billing_tenant(request)
+    async with ControlSessionLocal() as ctrl_db:
+        return await list_active_platform_payment_methods_for_tenants(ctrl_db)
+
+
+@saas_billing_checkout_router.get("/subscription-payments")
+async def list_tenant_subscription_payments(
+    request: Request,
+) -> list[dict[str, Any]]:
+    """Lists this tenant's submitted SaaS subscription payments and verification statuses."""
+    tenant_rec = await _resolve_billing_tenant(request)
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT p.id::text AS payment_id,
+                           p.invoice_id::text AS invoice_id,
+                           i.invoice_number,
+                           COALESCE(p.gateway_provider, p.payment_method) AS provider,
+                           p.payment_method,
+                           p.amount,
+                           p.currency_code,
+                           COALESCE(p.provider_reference, '') AS reference_no,
+                           p.proof_attachment_url,
+                           p.status,
+                           p.verification_status,
+                           COALESCE(p.metadata_json, '{}'::jsonb) AS metadata_json,
+                           p.created_at,
+                           p.verified_at
+                    FROM saas_payments p
+                    LEFT JOIN saas_invoices i ON i.id = p.invoice_id
+                    WHERE p.tenant_id = CAST(:tid AS uuid)
+                    ORDER BY p.created_at DESC
+                    LIMIT 50
+                    """
+                ),
+                {"tid": tenant_rec["id"]},
+            )
+        ).mappings().all()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        meta = item.pop("metadata_json", None) or {}
+        if item.get("amount") is not None:
+            item["amount"] = float(item["amount"])
+        if item.get("created_at") is not None and hasattr(item["created_at"], "isoformat"):
+            item["created_at"] = item["created_at"].isoformat()
+        if item.get("verified_at") is not None and hasattr(item["verified_at"], "isoformat"):
+            item["verified_at"] = item["verified_at"].isoformat()
+        item["payer_phone_or_account"] = meta.get("payer_phone_or_account")
+        item["notes"] = meta.get("rejection_notes") or meta.get("verification_notes") or meta.get("notes")
+        out.append(item)
+    return out
+
+
+@saas_billing_checkout_router.post("/subscription-payments", status_code=status.HTTP_201_CREATED)
+async def submit_tenant_subscription_payment_endpoint(
+    request: Request,
+    provider: str = Form(...),
+    amount: Decimal = Form(...),
+    currency_code: str = Form("USD"),
+    reference_no: str = Form(...),
+    payer_phone_or_account: str | None = Form(default=None),
+    invoice_id: UUID | None = Form(default=None),
+    notes: str | None = Form(default=None),
+    proof_file: UploadFile | None = File(default=None),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
+    """Submits a SaaS subscription wallet/bank remittance with optional magic-byte-validated receipt upload."""
+    tenant_rec = await _resolve_billing_tenant(request)
+    proof_bytes: bytes | None = None
+    proof_filename: str | None = None
+    if proof_file is not None and proof_file.filename:
+        proof_bytes = await proof_file.read()
+        proof_filename = proof_file.filename
+
+    async with ControlSessionLocal() as ctrl_db:
+        return await submit_tenant_subscription_payment_request(
+            ctrl_db,
+            tenant_id=tenant_rec["id"],
+            tenant_slug=tenant_rec["slug"],
+            provider=provider,
+            amount=amount,
+            currency_code=currency_code,
+            reference_no=reference_no,
+            payer_phone_or_account=payer_phone_or_account,
+            invoice_id=str(invoice_id) if invoice_id else None,
+            notes=notes,
+            proof_bytes=proof_bytes,
+            proof_filename=proof_filename,
+            idempotency_key=idempotency_key,
+            recorded_by=f"tenant:{tenant_rec['slug']}",
         )
 
 

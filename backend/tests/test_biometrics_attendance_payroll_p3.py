@@ -337,6 +337,7 @@ class BiometricsAttendancePayrollP3IntegrationTest(unittest.IsolatedAsyncioTestC
                     {
                         "0035_biometrics_attendance_deprivation_and_payroll_sync",
                         "0036_user_profiles_avatars_and_password_recovery",
+                        "0037_tenant_payment_methods_and_payment_submissions",
                     },
                 )
                 for tbl in (

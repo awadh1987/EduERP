@@ -58,6 +58,12 @@ from app.modules.finance.gl_service import (
     resolve_locked_fx_rate,
     validate_balanced_lines,
 )
+from app.core.payment_providers import (
+    build_masked_secrets_summary,
+    get_provider_definition,
+    validate_and_store_payment_proof,
+    validate_provider_configuration,
+)
 from app.modules.payments.adapters import (
     CheckoutRequest,
     get_payment_adapter,
@@ -166,10 +172,17 @@ def serialize_gateway_row(row: Any) -> dict[str, Any]:
             purposes = []
 
     enc = r.get("encrypted_credentials")
+    decrypted_creds = decrypt_vault_payload(enc) if enc else {}
+    secret_summary = build_masked_secrets_summary(decrypted_creds)
+    prov_code = str(r["provider"]).upper()
+    defn = get_provider_definition(prov_code)
     out: dict[str, Any] = {
         "id": str(r["id"]) if r.get("id") else None,
-        "provider": str(r["provider"]).upper(),
+        "provider": prov_code,
         "adapter_type": str(r["adapter_type"]).upper(),
+        "category": defn.category if defn else str(r["adapter_type"]).upper(),
+        "settlement_flow": defn.settlement_flow if defn else "HYBRID",
+        "accent_color": defn.accent_color if defn else "#4F46E5",
         "display_name_en": r.get("display_name_en"),
         "display_name_ar": r.get("display_name_ar"),
         "is_enabled": bool(r.get("is_enabled", False)),
@@ -177,7 +190,10 @@ def serialize_gateway_row(row: Any) -> dict[str, Any]:
         "supported_currencies": currencies if isinstance(currencies, list) else [],
         "public_config_json": pub_cfg if isinstance(pub_cfg, dict) else {},
         "has_credentials": bool(enc),
-        "configured_secret_keys": summarize_configured_secret_keys(enc),
+        "has_secret": secret_summary["has_secret"],
+        "secret_masked": secret_summary["secret_masked"],
+        "masked_secrets": secret_summary["masked_secrets"],
+        "configured_secret_keys": secret_summary["configured_secret_keys"],
         "updated_at": r["updated_at"].isoformat() if hasattr(r.get("updated_at"), "isoformat") else r.get("updated_at"),
     }
     if "supported_purposes" in r:
@@ -1254,6 +1270,401 @@ async def verify_saas_bank_transfer_slip(
         "payment_id": payment_id,
         "verification_status": "VERIFIED",
         **settlement,
+    }
+
+
+async def list_active_platform_payment_methods_for_tenants(
+    ctrl_db: AsyncSession,
+) -> list[dict[str, Any]]:
+    """Returns enabled platform payment gateways with public details ONLY (ZERO secrets) for tenant billing."""
+    rows = (
+        await ctrl_db.execute(
+            text(
+                """
+                SELECT id, provider, adapter_type, display_name_en, display_name_ar,
+                       is_enabled, is_sandbox, supported_currencies, public_config_json,
+                       updated_at
+                FROM platform_payment_gateways
+                WHERE is_enabled = TRUE
+                ORDER BY provider ASC
+                """
+            )
+        )
+    ).mappings().all()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        prov_code = str(r["provider"]).upper()
+        defn = get_provider_definition(prov_code)
+        pub_cfg = r["public_config_json"]
+        if isinstance(pub_cfg, str):
+            try:
+                pub_cfg = json.loads(pub_cfg)
+            except ValueError:
+                pub_cfg = {}
+        currencies = r["supported_currencies"]
+        if isinstance(currencies, str):
+            try:
+                currencies = json.loads(currencies)
+            except ValueError:
+                currencies = []
+        out.append(
+            {
+                "id": str(r["id"]),
+                "provider": prov_code,
+                "adapter_type": str(r["adapter_type"]).upper(),
+                "category": defn.category if defn else str(r["adapter_type"]).upper(),
+                "settlement_flow": defn.settlement_flow if defn else "HYBRID",
+                "accent_color": defn.accent_color if defn else "#4F46E5",
+                "display_name_en": r["display_name_en"],
+                "display_name_ar": r["display_name_ar"],
+                "is_sandbox": bool(r["is_sandbox"]),
+                "supported_currencies": currencies if isinstance(currencies, list) else [],
+                "public_config_json": pub_cfg if isinstance(pub_cfg, dict) else {},
+            }
+        )
+    return out
+
+
+async def test_platform_payment_gateway_config(
+    ctrl_db: AsyncSession,
+    *,
+    provider: str,
+    public_config_json: dict[str, Any] | None = None,
+    credentials: dict[str, Any] | None = None,
+    supported_currencies: list[str] | None = None,
+    is_sandbox: bool | None = None,
+) -> dict[str, Any]:
+    """Validates saved or draft platform payment gateway configuration without returning plaintext secrets."""
+    norm_provider = provider.strip().upper()
+    existing = (
+        await ctrl_db.execute(
+            text(
+                """
+                SELECT provider, adapter_type, is_sandbox, supported_currencies,
+                       public_config_json, encrypted_credentials
+                FROM platform_payment_gateways
+                WHERE UPPER(provider) = UPPER(:prov)
+                LIMIT 1
+                """
+            ),
+            {"prov": norm_provider},
+        )
+    ).mappings().first()
+
+    merged_pub: dict[str, Any] = {}
+    merged_creds: dict[str, Any] = {}
+    effective_currencies = list(supported_currencies or [])
+    effective_sandbox = True if is_sandbox is None else bool(is_sandbox)
+
+    if existing:
+        ex_pub = existing["public_config_json"]
+        if isinstance(ex_pub, str):
+            try:
+                ex_pub = json.loads(ex_pub)
+            except ValueError:
+                ex_pub = {}
+        if isinstance(ex_pub, dict):
+            merged_pub.update(ex_pub)
+        merged_creds.update(decrypt_vault_payload(existing["encrypted_credentials"]))
+        if not effective_currencies:
+            ex_cur = existing["supported_currencies"]
+            if isinstance(ex_cur, str):
+                try:
+                    ex_cur = json.loads(ex_cur)
+                except ValueError:
+                    ex_cur = []
+            if isinstance(ex_cur, list):
+                effective_currencies = [str(c) for c in ex_cur]
+        if is_sandbox is None:
+            effective_sandbox = bool(existing["is_sandbox"])
+
+    if public_config_json:
+        merged_pub.update({k: v for k, v in public_config_json.items() if v is not None})
+    if credentials:
+        for k, v in credentials.items():
+            if v is not None and str(v).strip():
+                merged_creds[str(k)] = v
+
+    return validate_provider_configuration(
+        provider_code=norm_provider,
+        public_config=merged_pub,
+        secrets_dict=merged_creds,
+        supported_currencies=effective_currencies or ["YER", "SAR", "USD"],
+        is_sandbox=effective_sandbox,
+    )
+
+
+async def submit_tenant_subscription_payment_request(
+    ctrl_db: AsyncSession,
+    *,
+    tenant_id: str,
+    tenant_slug: str,
+    provider: str,
+    amount: Decimal,
+    currency_code: str,
+    reference_no: str,
+    payer_phone_or_account: str | None = None,
+    invoice_id: str | None = None,
+    notes: str | None = None,
+    proof_bytes: bytes | None = None,
+    proof_filename: str | None = None,
+    media_root: Path | str | None = None,
+    idempotency_key: str | None = None,
+    recorded_by: str = "tenant_billing_admin",
+) -> dict[str, Any]:
+    """Submits a tenant SaaS subscription remittance / wallet / bank transfer proof for Super-Admin verification."""
+    norm_provider = provider.strip().upper()
+    norm_cur = (currency_code or "USD").strip().upper()[:3]
+    clean_ref = (reference_no or "").strip()
+    if not clean_ref:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Payment reference number is required.",
+        )
+
+    pay_amt = quantize_saas_money(amount)
+    if pay_amt <= Decimal("0.00"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Payment amount must be strictly positive.",
+        )
+
+    gw = (
+        await ctrl_db.execute(
+            text(
+                """
+                SELECT provider, adapter_type, is_enabled, is_sandbox,
+                       display_name_en, display_name_ar
+                FROM platform_payment_gateways
+                WHERE UPPER(provider) = UPPER(:prov)
+                LIMIT 1
+                """
+            ),
+            {"prov": norm_provider},
+        )
+    ).mappings().first()
+    if not gw or not gw["is_enabled"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Platform payment gateway '{norm_provider}' is not enabled.",
+        )
+
+    proof_url: str | None = None
+    proof_meta: dict[str, Any] = {}
+    if proof_bytes is not None:
+        try:
+            stored = validate_and_store_payment_proof(
+                scope_slug="platform",
+                subfolder="subscription_proofs",
+                raw_bytes=proof_bytes,
+                original_filename=proof_filename,
+                media_root=media_root,
+                url_prefix="/api/v1/super-admin/payment-gateways/proofs",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        proof_url = stored["public_url"]
+        proof_meta = {
+            "proof_filename": stored["filename"],
+            "proof_original_filename": stored["original_filename"],
+            "proof_mime_type": stored["mime_type"],
+            "proof_size_bytes": stored["size_bytes"],
+            "proof_sha256": stored["checksum_sha256"],
+        }
+
+    # Resolve target SaaS invoice (explicit, latest unpaid, or auto-issued subscription invoice)
+    inv_row: Any = None
+    if invoice_id:
+        inv_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, invoice_number, status, currency_code,
+                           total_amount, amount_paid
+                    FROM saas_invoices
+                    WHERE id = CAST(:iid AS uuid) AND tenant_id = CAST(:tid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"iid": invoice_id, "tid": tenant_id},
+            )
+        ).mappings().first()
+        if not inv_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SaaS invoice not found.")
+        if inv_row["status"] in {"PAID", "VOIDED"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"SaaS invoice {inv_row['invoice_number']} is already {inv_row['status']}.",
+            )
+    else:
+        inv_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, invoice_number, status, currency_code,
+                           total_amount, amount_paid
+                    FROM saas_invoices
+                    WHERE tenant_id = CAST(:tid AS uuid)
+                      AND status NOT IN ('PAID', 'VOIDED')
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant_id},
+            )
+        ).mappings().first()
+
+    if not inv_row:
+        sub_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id
+                    FROM tenant_subscriptions
+                    WHERE tenant_id = CAST(:tid AS uuid)
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"tid": tenant_id},
+            )
+        ).mappings().first()
+        auto_inv_no = f"INV-SUB-{date.today().strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
+        qr_digest = hashlib.sha256(f"{tenant_id}|{auto_inv_no}|{pay_amt}|{norm_cur}".encode("utf-8")).hexdigest()
+        inv_row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO saas_invoices (
+                        tenant_id, subscription_id, invoice_number, status,
+                        currency_code, subtotal_amount, discount_amount, vat_amount,
+                        total_amount, amount_paid, due_date, qr_verification_digest, line_items_json
+                    )
+                    VALUES (
+                        CAST(:tid AS uuid), CAST(:sid AS uuid), :inv_no, 'ISSUED',
+                        :cur, :amt, 0.00, 0.00,
+                        :amt, 0.00, CURRENT_DATE + INTERVAL '7 days', :qrd, CAST(:items AS jsonb)
+                    )
+                    RETURNING id::text AS id, invoice_number, status, currency_code,
+                              total_amount, amount_paid
+                    """
+                ),
+                {
+                    "tid": tenant_id,
+                    "sid": sub_row["id"] if sub_row else None,
+                    "inv_no": auto_inv_no,
+                    "cur": norm_cur,
+                    "amt": pay_amt,
+                    "qrd": qr_digest,
+                    "items": json.dumps(
+                        [
+                            {
+                                "description_en": f"Subscription Remittance ({norm_provider})",
+                                "description_ar": f"سداد اشتراك عبر {gw['display_name_ar']}",
+                                "amount": float(pay_amt),
+                                "currency_code": norm_cur,
+                            }
+                        ]
+                    ),
+                },
+            )
+        ).mappings().one()
+
+    ikey = (idempotency_key or str(uuid4())).strip()[:128]
+    saas_method = ADAPTER_TO_SAAS_PAYMENT_METHOD.get(str(gw["adapter_type"]).upper(), "BANK_TRANSFER")
+    meta_payload = {
+        "invoice_number": inv_row["invoice_number"],
+        "provider_name_en": gw["display_name_en"],
+        "provider_name_ar": gw["display_name_ar"],
+        "payer_phone_or_account": (payer_phone_or_account or "").strip() or None,
+        "notes": (notes or "").strip() or None,
+        "submitted_via": "tenant_billing_remittance",
+        **proof_meta,
+    }
+
+    payment_row = (
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO saas_payments (
+                    invoice_id, tenant_id, idempotency_key, payment_method,
+                    provider_reference, currency_code, amount, status,
+                    recorded_by, gateway_provider, proof_attachment_url,
+                    verification_status, metadata_json
+                )
+                VALUES (
+                    CAST(:iid AS uuid), CAST(:tid AS uuid), :ikey, :method,
+                    :pref, :cur, :amt, 'PENDING',
+                    :actor, :gprov, :proof_url,
+                    'PENDING_VERIFICATION', CAST(:meta AS jsonb)
+                )
+                RETURNING id::text AS id, created_at
+                """
+            ),
+            {
+                "iid": inv_row["id"],
+                "tid": tenant_id,
+                "ikey": ikey,
+                "method": saas_method,
+                "pref": clean_ref[:150],
+                "cur": norm_cur,
+                "amt": pay_amt,
+                "actor": recorded_by,
+                "gprov": norm_provider,
+                "proof_url": proof_url,
+                "meta": json.dumps(meta_payload),
+            },
+        )
+    ).mappings().one()
+
+    await ctrl_db.execute(
+        text(
+            """
+            INSERT INTO platform_audit_logs (
+                actor_label, tenant_id, action, resource_type, resource_id, new_values
+            )
+            VALUES (
+                :actor, CAST(:tid AS uuid), 'SAAS_SUBSCRIPTION_PAYMENT_SUBMITTED', 'saas_payments',
+                :pid, CAST(:vals AS jsonb)
+            )
+            """
+        ),
+        {
+            "actor": recorded_by,
+            "tid": tenant_id,
+            "pid": payment_row["id"],
+            "vals": json.dumps(
+                {
+                    "invoice_id": inv_row["id"],
+                    "provider": norm_provider,
+                    "amount": float(pay_amt),
+                    "currency_code": norm_cur,
+                    "reference_no": clean_ref,
+                    "proof_attachment_url": proof_url,
+                }
+            ),
+        },
+    )
+    await ctrl_db.commit()
+
+    return {
+        "payment_id": payment_row["id"],
+        "invoice_id": inv_row["id"],
+        "invoice_number": inv_row["invoice_number"],
+        "provider": norm_provider,
+        "payment_method": saas_method,
+        "amount": float(pay_amt),
+        "currency_code": norm_cur,
+        "reference_no": clean_ref,
+        "payer_phone_or_account": meta_payload["payer_phone_or_account"],
+        "proof_attachment_url": proof_url,
+        "status": "PENDING",
+        "verification_status": "PENDING_VERIFICATION",
+        "created_at": (
+            payment_row["created_at"].isoformat()
+            if hasattr(payment_row["created_at"], "isoformat")
+            else str(payment_row["created_at"])
+        ),
     }
 
 

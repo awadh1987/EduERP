@@ -350,7 +350,13 @@ class UserProfilesAvatarsAuthP4IntegrationTest(unittest.IsolatedAsyncioTestCase)
         try:
             async with eng.begin() as conn:
                 ver = (await conn.execute(text("SELECT version_num FROM alembic_version_tenant"))).scalar_one()
-                self.assertEqual(ver, "0036_user_profiles_avatars_and_password_recovery")
+                self.assertIn(
+                    ver,
+                    {
+                        "0036_user_profiles_avatars_and_password_recovery",
+                        "0037_tenant_payment_methods_and_payment_submissions",
+                    },
+                )
                 for tbl in ("user_password_reset_tokens", "tenant_smtp_settings"):
                     cnt = int(
                         (

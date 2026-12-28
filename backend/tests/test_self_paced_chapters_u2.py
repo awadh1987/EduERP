@@ -344,6 +344,7 @@ class TestSelfPacedChaptersPhaseU2(unittest.TestCase):
                             "0034_multi_sheet_annual_budget_and_capex_recovery",
                             "0035_biometrics_attendance_deprivation_and_payroll_sync",
                             "0036_user_profiles_avatars_and_password_recovery",
+                            "0037_tenant_payment_methods_and_payment_submissions",
                         },
                     )
 

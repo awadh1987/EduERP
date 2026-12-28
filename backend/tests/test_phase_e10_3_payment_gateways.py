@@ -238,7 +238,11 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0036_user_profiles_avatars_and_password_recovery"])
+        self.assertEqual(tenant_heads, ["0037_tenant_payment_methods_and_payment_submissions"])
+        self.assertEqual(
+            tenant_revs["0037_tenant_payment_methods_and_payment_submissions"],
+            "0036_user_profiles_avatars_and_password_recovery",
+        )
         self.assertEqual(
             tenant_revs["0036_user_profiles_avatars_and_password_recovery"],
             "0035_biometrics_attendance_deprivation_and_payroll_sync",

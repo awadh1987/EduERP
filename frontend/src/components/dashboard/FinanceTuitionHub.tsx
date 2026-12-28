@@ -18,11 +18,17 @@ import {
   downloadBulkBinary,
   useBulkSelection,
 } from "@/components/shared/CrudPrimitives";
+import {
+  TenantPaymentMethodsTab,
+  TenantPaymentSubmissionsTab,
+} from "@/components/dashboard/TenantPaymentMethodsPanel";
 type FinanceTab =
   | "grade_pricing"
   | "installment_plans"
   | "student_tuition"
   | "collections"
+  | "payment_methods"
+  | "payment_submissions"
   | "revenue_aging";
 
 interface FinanceTuitionHubProps {
@@ -284,6 +290,16 @@ export default function FinanceTuitionHub({
   const { locale, isAr, brand } = useLocale();
   const terms = useMemo(() => getInstitutionTerms(brand.institution_type, locale), [brand.institution_type, locale]);
   const [tab, setTab] = useState<FinanceTab>("grade_pricing");
+  const [pendingSubmissionsCount, setPendingSubmissionsCount] = useState<number>(0);
+
+  useEffect(() => {
+    clientApiFetch<{ pending_count?: number }>(
+      "/api/v1/finance/payment-submissions?status=PENDING_REVIEW",
+      { locale },
+    )
+      .then((res) => setPendingSubmissionsCount(Number(res?.pending_count || 0)))
+      .catch(() => {});
+  }, [locale]);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1153,6 +1169,8 @@ export default function FinanceTuitionHub({
             : "Student Tuition & Schedules",
     },
     { id: "collections", ar: "التحصيل والإيصالات", en: "Collections, Credits & Refunds" },
+    { id: "payment_methods", ar: "💳 بوابات وطرق الدفع الإلكتروني", en: "💳 Payment Methods" },
+    { id: "payment_submissions", ar: "🧾 مراجعة إشعارات السداد الإلكتروني", en: "🧾 Transfer Proofs Queue" },
     { id: "revenue_aging", ar: "الاعتراف بالإيرادات والأعمار", en: "IFRS 15 Revenue & AR Aging" },
   ];
 
@@ -1261,13 +1279,18 @@ export default function FinanceTuitionHub({
               setNotice(null);
               setErrorMsg(null);
             }}
-            className={`rounded-lg px-3.5 py-2 font-bold transition ${
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-bold transition ${
               tab === t.id
                 ? "bg-indigo-600 text-white shadow-xs"
                 : "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
             }`}
           >
-            {isAr ? t.ar : t.en}
+            <span>{isAr ? t.ar : t.en}</span>
+            {t.id === "payment_submissions" && pendingSubmissionsCount > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                {pendingSubmissionsCount}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -2240,7 +2263,15 @@ export default function FinanceTuitionHub({
         </div>
       )}
 
-      {/* TAB 5: IFRS 15 Revenue Recognition Run & AR Aging */}
+      {/* TAB 5A: Tenant Payment Methods & Gateways */}
+      {tab === "payment_methods" && <TenantPaymentMethodsTab />}
+
+      {/* TAB 5B: Student Transfer Proof Verification Queue */}
+      {tab === "payment_submissions" && (
+        <TenantPaymentSubmissionsTab onPendingCountChange={setPendingSubmissionsCount} />
+      )}
+
+      {/* TAB 6: IFRS 15 Revenue Recognition Run & AR Aging */}
       {tab === "revenue_aging" && (
         <div className="space-y-5">
           {/* IFRS 15 Revenue Recognition Card */}

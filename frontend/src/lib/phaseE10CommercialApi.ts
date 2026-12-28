@@ -125,6 +125,9 @@ export interface NextPaymentGateway {
   id: string;
   provider: string;
   adapter_type: NextPaymentAdapterType;
+  category?: string;
+  settlement_flow?: string;
+  accent_color?: string;
   display_name_en: string;
   display_name_ar: string;
   is_enabled: boolean;
@@ -133,7 +136,12 @@ export interface NextPaymentGateway {
   supported_purposes?: NextStudentPaymentPurpose[];
   gl_clearing_account_code?: string;
   public_config_json: Record<string, string>;
+  webhook_url_path?: string;
   has_credentials: boolean;
+  has_secret?: boolean;
+  secret_masked?: string | null;
+  masked_secrets?: Record<string, string>;
+  configured_secret_keys?: string[];
 }
 
 export interface NextBankSlipApproval {
@@ -145,11 +153,19 @@ export interface NextBankSlipApproval {
   tenant_name_ar: string;
   amount: number;
   currency_code: string;
+  payment_method?: string;
+  gateway_provider?: string;
+  provider_name_ar?: string | null;
+  provider_name_en?: string | null;
   bank_reference: string;
+  payer_phone_or_account?: string | null;
+  proof_attachment_url?: string | null;
   slip_filename: string;
-  submitted_at: string;
-  status: "PENDING_VERIFICATION" | "VERIFIED" | "REJECTED";
-  notes?: string;
+  submitted_at?: string;
+  created_at?: string;
+  verification_status?: "PENDING_VERIFICATION" | "VERIFIED" | "REJECTED";
+  status: "PENDING_VERIFICATION" | "VERIFIED" | "REJECTED" | "PENDING" | "COMPLETED" | "FAILED";
+  notes?: string | null;
 }
 
 export interface NextCustomDomainState {

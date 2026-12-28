@@ -269,7 +269,14 @@
 
   <section class="signatures">
     <div class="sig-box">
+      {% if receipt.qr_data_uri %}
+      <div>
+        <img src="{{ receipt.qr_data_uri }}" alt="QR Verification" style="width: 60pt; height: 60pt; display: inline-block; border: 0.75pt solid var(--border-200); padding: 2pt; background: #fff;" />
+      </div>
+      <div style="font-size: 7.5pt; font-family: monospace; color: var(--ink-600); margin-bottom: 4pt;" dir="ltr">{{ receipt.verification_code }}</div>
+      {% else %}
       <div style="height: 44pt;"></div>
+      {% endif %}
       <div class="sig-line">{{ labels.cashier_signature }}</div>
     </div>
 

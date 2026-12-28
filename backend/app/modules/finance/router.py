@@ -177,6 +177,8 @@ def _safe_weasyprint_url_fetcher(url: str) -> dict[str, Any]:
     """Blocks SSRF & local file reads outside MEDIA_ROOT during PDF rendering."""
     from weasyprint import default_url_fetcher
 
+    if url.startswith("data:image/png;base64,"):
+        return default_url_fetcher(url)
     parsed = urlparse(url)
     if parsed.scheme == "file":
         candidate = Path(parsed.path).resolve()
@@ -2328,7 +2330,25 @@ async def export_bilingual_fee_receipt_pdf(
     current_user: AuthenticatedUser = Depends(require_permission("finance.receipts.read")),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> Response:
-    """Renders a white-labeled bilingual Arabic RTL / English LTR PDF fee receipt via WeasyPrint."""
+    """Renders a white-labeled bilingual Arabic RTL / English LTR QR-verified PDF fee receipt via WeasyPrint."""
+    return await render_bilingual_fee_receipt_pdf_response(
+        db=db,
+        tenant=tenant,
+        receipt_id=receipt_id,
+        lang=lang,
+        current_user=current_user,
+    )
+
+
+async def render_bilingual_fee_receipt_pdf_response(
+    *,
+    db: AsyncSession,
+    tenant: TenantContext,
+    receipt_id: UUID,
+    lang: Literal["ar", "en"] = "ar",
+    current_user: AuthenticatedUser | None = None,
+) -> Response:
+    """Shared QR-verified bilingual fee receipt PDF renderer for Finance and Student/Guardian Portal."""
     row = (
         await db.execute(
             text(
@@ -2353,7 +2373,8 @@ async def export_bilingual_fee_receipt_pdf(
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found.")
-    assert_campus_access(current_user, row["campus_id"])
+    if current_user is not None:
+        assert_campus_access(current_user, row["campus_id"])
 
     brand_row = (
         await db.execute(
@@ -2463,6 +2484,25 @@ async def export_bilingual_fee_receipt_pdf(
     paid_amt = quantize_money(row["paid_amount"])
     remaining = max(Decimal("0.00"), net_amt - paid_amt)
 
+    # Generate scannable QR verification code & deterministic verification digest
+    verify_digest = hashlib.sha256(
+        f"{tenant.slug}|{row['receipt_no']}|{row['invoice_no']}|{float(quantize_money(row['amount'])):.2f}|{row['currency_code']}".encode(
+            "utf-8"
+        )
+    ).hexdigest()[:12].upper()
+    verification_code = f"QR-{verify_digest}"
+    qr_payload = (
+        f"EDUERP-RCP|{tenant.slug}|{row['receipt_no']}|{row['invoice_no']}|"
+        f"{float(quantize_money(row['amount'])):.2f} {row['currency_code']}|{verification_code}"
+    )
+    qr_data_uri: str | None = None
+    try:
+        from app.modules.documents.pdf_engine import generate_qr_data_uri
+
+        qr_data_uri = generate_qr_data_uri(qr_payload, box_size=4, border=1)
+    except Exception:
+        qr_data_uri = None
+
     template = _jinja_env.get_template("fee_receipt_template.html")
     html_content = template.render(
         lang=lang,
@@ -2484,6 +2524,8 @@ async def export_bilingual_fee_receipt_pdf(
             "invoice_paid_amount": float(paid_amt),
             "remaining_balance": float(remaining),
             "verification_status": row["verification_status"],
+            "qr_data_uri": qr_data_uri,
+            "verification_code": verification_code,
         },
     )
 

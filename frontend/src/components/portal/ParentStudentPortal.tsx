@@ -24,6 +24,11 @@ import StudentAffairsPortalTab from "@/components/portal/StudentAffairsPortalTab
 import PortalLmsCoursePlayer from "@/components/portal/PortalLmsCoursePlayer";
 import PortalExamPlayer from "@/components/portal/PortalExamPlayer";
 import PortalLibraryTextbooksTab from "@/components/portal/PortalLibraryTextbooksTab";
+import {
+  PortalPaymentCheckoutDrawer,
+  PortalPaymentSubmissionsTracker,
+  type PortalPayableInvoice,
+} from "@/components/portal/PortalSelfServiceCheckoutDrawer";
 import BookDocumentPreviewModal, {
   type PreviewableDocument,
 } from "@/components/shared/BookDocumentPreviewModal";
@@ -297,6 +302,8 @@ export default function ParentStudentPortal() {
   const [transferAmount, setTransferAmount] = useState("");
   const [selectedGateway, setSelectedGateway] = useState("");
   const [proofFile, setProofFile] = useState<File | null>(null);
+  const [checkoutInvoice, setCheckoutInvoice] = useState<PortalPayableInvoice | null>(null);
+  const [submissionsRefreshKey, setSubmissionsRefreshKey] = useState(0);
   const [portalSchedule, setPortalSchedule] = useState<{
     currency_code: string;
     total_invoiced: number;
@@ -1674,17 +1681,32 @@ export default function ParentStudentPortal() {
                       </div>
                     ) : (
                       <div className="space-y-2 text-xs">
-                        {activeChild.invoices.map((inv) => (
-                          <div key={inv.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
-                            <div>
-                              <div className="font-mono font-bold">{inv.invoice_no}</div>
-                              <div className="text-slate-500">{inv.status} · Due: {inv.due_date || "—"}</div>
+                        {activeChild.invoices.map((inv) => {
+                          const remaining = Math.max(0, Number(inv.total_amount) - Number(inv.paid_amount));
+                          const canPay = inv.status !== "PAID" && inv.status !== "CANCELLED" && inv.status !== "VOIDED" && remaining > 0;
+                          return (
+                            <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 dark:border-white/10">
+                              <div>
+                                <div className="font-mono font-bold">{inv.invoice_no}</div>
+                                <div className="text-slate-500">{inv.status} · Due: {inv.due_date || "—"}</div>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <div className="text-end font-mono font-bold">
+                                  {inv.paid_amount} / {inv.total_amount} {inv.currency_code}
+                                </div>
+                                {canPay && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCheckoutInvoice(inv)}
+                                    className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700"
+                                  >
+                                    {isAr ? "💳 سداد الآن" : "💳 Pay Now"}
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            <div className="text-end font-mono font-bold">
-                              {inv.paid_amount} / {inv.total_amount} {inv.currency_code}
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1777,6 +1799,23 @@ export default function ParentStudentPortal() {
                     )}
                   </div>
                 </div>
+
+                {/* Track electronic payment submissions & download QR-verified Official Receipts */}
+                <PortalPaymentSubmissionsTracker
+                  studentId={activeChild?.id}
+                  refreshKey={submissionsRefreshKey}
+                />
+
+                <PortalPaymentCheckoutDrawer
+                  open={Boolean(checkoutInvoice)}
+                  invoice={checkoutInvoice}
+                  onClose={() => setCheckoutInvoice(null)}
+                  onSubmitted={async () => {
+                    setSubmissionsRefreshKey((k) => k + 1);
+                    await loadOverview();
+                    await loadPortalSchedule();
+                  }}
+                />
               </div>
             )}
 

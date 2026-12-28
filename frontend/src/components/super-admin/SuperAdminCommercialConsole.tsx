@@ -26,6 +26,17 @@ import {
   type NextSubscriptionStatus,
   type NextTenantSubscription,
 } from "@/lib/phaseE10CommercialApi";
+import {
+  getPaymentProviderDefinition,
+  resolveCollectionAccountForCurrency,
+} from "@/lib/paymentProviders";
+import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
+import StructuredPaymentGatewayForm, {
+  buildPublicConfigPayload,
+  createEmptyGatewayDraft,
+  type GatewayTestResult,
+  type StructuredGatewayDraftState,
+} from "@/components/shared/StructuredPaymentGatewayForm";
 
 interface PlatformBillingAnalytics {
   mrr_usd: number;
@@ -109,24 +120,31 @@ export default function SuperAdminCommercialConsole() {
   const [couponErr, setCouponErr] = useState<string | null>(null);
   const [deletingCoupon, setDeletingCoupon] = useState<NextSaasCoupon | null>(null);
 
-  // Gateway modal state
+  // Gateway modal state (Structured form + persisted non-secret draft + volatile secrets)
   const [showGwModal, setShowGwModal] = useState(false);
   const [editingGw, setEditingGw] = useState<NextPaymentGateway | null>(null);
-  const [gwForm, setGwForm] = useState({
-    provider: "",
-    adapter_type: "STRIPE",
-    display_name_en: "",
-    display_name_ar: "",
-    is_enabled: true,
-    is_sandbox: true,
-    supported_currencies: "USD,SAR,YER",
-    public_config_json: "{}",
-    credentials_json: "",
-  });
+  const initialGwDraft = useMemo(() => createEmptyGatewayDraft(), []);
+  const gwDraft = usePersistedFormDraft<StructuredGatewayDraftState>(
+    "super_admin_payment_gateway",
+    initialGwDraft,
+    {
+      enabled: !editingGw,
+      excludeKeys: ["secrets", "api_secret", "secret_key", "webhook_secret", "server_key", "api_key"],
+    },
+  );
+  const [gwSecrets, setGwSecrets] = useState<Record<string, string>>({});
+  const [gwTesting, setGwTesting] = useState(false);
+  const [gwTestResult, setGwTestResult] = useState<GatewayTestResult | null>(null);
   const [gwBusy, setGwBusy] = useState(false);
   const [gwErr, setGwErr] = useState<string | null>(null);
   const [deletingGw, setDeletingGw] = useState<NextPaymentGateway | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Subscription transfer proof preview & reject modal state
+  const [previewSlip, setPreviewSlip] = useState<NextBankSlipApproval | null>(null);
+  const [rejectingSlip, setRejectingSlip] = useState<NextBankSlipApproval | null>(null);
+  const [rejectSlipNote, setRejectSlipNote] = useState("");
+  const [slipActionBusy, setSlipActionBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -386,72 +404,118 @@ export default function SuperAdminCommercialConsole() {
   function openCreateGateway() {
     setEditingGw(null);
     setGwErr(null);
-    setGwForm({
-      provider: "",
-      adapter_type: "STRIPE",
-      display_name_en: "",
-      display_name_ar: "",
-      is_enabled: true,
-      is_sandbox: true,
-      supported_currencies: "USD,SAR,YER",
-      public_config_json: "{}",
-      credentials_json: "",
-    });
+    setGwSecrets({});
+    setGwTestResult(null);
+    gwDraft.hydrateDraft(createEmptyGatewayDraft());
     setShowGwModal(true);
   }
 
   function openEditGateway(gw: NextPaymentGateway) {
     setEditingGw(gw);
     setGwErr(null);
-    setGwForm({
-      provider: gw.provider,
+    setGwSecrets({});
+    setGwTestResult(null);
+    const defn = getPaymentProviderDefinition(gw.provider);
+    const knownKeys = new Set((defn?.public_fields || []).map((f) => f.key));
+    const structuredPub: Record<string, string> = {};
+    const extraPub: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(gw.public_config_json || {})) {
+      if (knownKeys.size === 0 || knownKeys.has(k)) {
+        structuredPub[k] = String(v ?? "");
+      } else {
+        extraPub[k] = v;
+      }
+    }
+    gwDraft.setValues({
+      provider_code: gw.provider,
+      category: defn?.category || "MOBILE_WALLET",
       adapter_type: gw.adapter_type,
-      display_name_en: gw.display_name_en,
-      display_name_ar: gw.display_name_ar,
+      name_ar: gw.display_name_ar || gw.display_name_en,
+      name_en: gw.display_name_en,
+      supported_currencies: gw.supported_currencies?.length ? gw.supported_currencies : ["YER", "SAR", "USD"],
+      public_config: structuredPub,
+      extra_public_json: Object.keys(extraPub).length ? JSON.stringify(extraPub, null, 2) : "",
+      gl_account_id: "",
       is_enabled: Boolean(gw.is_enabled),
       is_sandbox: Boolean(gw.is_sandbox),
-      supported_currencies: (gw.supported_currencies || ["USD"]).join(","),
-      public_config_json: JSON.stringify(gw.public_config_json || {}, null, 2),
-      credentials_json: "",
+      allow_portal_checkout: true,
+      require_transfer_proof: defn?.default_require_proof ?? true,
+      sort_order: 20,
     });
     setShowGwModal(true);
+  }
+
+  async function handleTestPlatformGateway(): Promise<GatewayTestResult | null> {
+    setGwTesting(true);
+    setGwTestResult(null);
+    try {
+      const publicCfg = buildPublicConfigPayload(gwDraft.values);
+      const nonEmptySecrets: Record<string, string> = {};
+      for (const [k, v] of Object.entries(gwSecrets)) {
+        if (v && v.trim()) nonEmptySecrets[k] = v.trim();
+      }
+      const res = await clientApiFetch<GatewayTestResult>(
+        "/api/v1/super-admin/payment-gateways/test-config",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            provider: gwDraft.values.provider_code.trim().toUpperCase(),
+            is_sandbox: gwDraft.values.is_sandbox,
+            supported_currencies: gwDraft.values.supported_currencies,
+            public_config_json: publicCfg,
+            credentials: Object.keys(nonEmptySecrets).length > 0 ? nonEmptySecrets : undefined,
+          }),
+          locale,
+        },
+      );
+      setGwTestResult(res);
+      return res;
+    } catch (err: unknown) {
+      const failRes: GatewayTestResult = {
+        ok: false,
+        message_ar: err instanceof Error ? err.message : "فشل فحص الإعدادات.",
+        message_en: err instanceof Error ? err.message : "Configuration validation failed.",
+      };
+      setGwTestResult(failRes);
+      return failRes;
+    } finally {
+      setGwTesting(false);
+    }
   }
 
   async function handleSaveGateway() {
     setGwBusy(true);
     setGwErr(null);
     try {
-      let publicCfg: Record<string, unknown> = {};
-      if (gwForm.public_config_json.trim()) {
-        publicCfg = JSON.parse(gwForm.public_config_json);
-      }
-      let creds: Record<string, unknown> | undefined;
-      if (gwForm.credentials_json.trim()) {
-        creds = JSON.parse(gwForm.credentials_json);
+      const publicCfg = buildPublicConfigPayload(gwDraft.values);
+      const creds: Record<string, string> = {};
+      for (const [k, v] of Object.entries(gwSecrets)) {
+        if (v && v.trim()) creds[k] = v.trim();
       }
       await upsertPlatformPaymentGatewayApi(
         {
-          provider: gwForm.provider.trim().toUpperCase(),
-          adapter_type: gwForm.adapter_type,
-          display_name_en: gwForm.display_name_en.trim(),
-          display_name_ar: gwForm.display_name_ar.trim() || gwForm.display_name_en.trim(),
-          is_enabled: gwForm.is_enabled,
-          is_sandbox: gwForm.is_sandbox,
-          supported_currencies: gwForm.supported_currencies
-            .split(",")
-            .map((s) => s.trim().toUpperCase())
-            .filter(Boolean),
+          provider: gwDraft.values.provider_code.trim().toUpperCase(),
+          adapter_type: gwDraft.values.adapter_type,
+          display_name_en: gwDraft.values.name_en.trim() || gwDraft.values.name_ar.trim(),
+          display_name_ar: gwDraft.values.name_ar.trim() || gwDraft.values.name_en.trim(),
+          is_enabled: gwDraft.values.is_enabled,
+          is_sandbox: gwDraft.values.is_sandbox,
+          supported_currencies: gwDraft.values.supported_currencies,
           public_config_json: publicCfg,
-          ...(creds ? { credentials: creds } : {}),
+          ...(Object.keys(creds).length > 0 ? { credentials: creds } : {}),
         },
         crypto.randomUUID(),
         locale,
       );
+      if (!editingGw) {
+        gwDraft.clearDraft(createEmptyGatewayDraft());
+      }
+      setGwSecrets({});
       setShowGwModal(false);
-      setNotice(isAr ? "تم حفظ إعدادات بوابة الدفع." : "Payment gateway saved.");
+      setNotice(isAr ? "تم حفظ إعدادات بوابة الدفع وتشفير المفاتيح بنجاح." : "Payment gateway saved and secrets encrypted.");
       await loadAll();
     } catch (err: unknown) {
-      setGwErr(err instanceof Error ? err.message : "Invalid JSON or failed to save gateway.");
+      setGwErr(err instanceof Error ? err.message : "Invalid configuration or failed to save gateway.");
     } finally {
       setGwBusy(false);
     }
@@ -531,7 +595,11 @@ export default function SuperAdminCommercialConsole() {
               ["gateways", "Platform Gateways", "بوابات الدفع"],
               ["subscriptions", "Subscriptions", "اشتراكات المدارس"],
               ["invoices", "SaaS Invoices", "فواتير المنصة"],
-              ["bank_slips", "Bank-Slip Approvals", "اعتماد التحويلات"],
+              [
+                "bank_slips",
+                `Subscription Payments (${slips.filter((s) => (s.verification_status || s.status) === "PENDING_VERIFICATION").length})`,
+                `طلبات سداد الاشتراكات (${slips.filter((s) => (s.verification_status || s.status) === "PENDING_VERIFICATION").length})`,
+              ],
             ] as const
           ).map(([id, en, ar]) => (
             <button
@@ -750,52 +818,83 @@ export default function SuperAdminCommercialConsole() {
                 />
               ) : (
                 <div className="grid gap-3 md:grid-cols-2">
-                  {filteredGateways.map((gw) => (
-                    <div
-                      key={gw.id || gw.provider}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70"
-                    >
-                      <div>
-                        <div className="text-sm font-bold">{isAr ? gw.display_name_ar : gw.display_name_en}</div>
-                        <div className="font-mono text-xs text-slate-500">
-                          {gw.provider} · {gw.adapter_type} · {gw.is_sandbox ? "SANDBOX" : "LIVE"}
+                  {filteredGateways.map((gw) => {
+                    const defn = getPaymentProviderDefinition(gw.provider);
+                    const acct = resolveCollectionAccountForCurrency(
+                      gw.public_config_json,
+                      gw.supported_currencies?.[0] || "YER",
+                    );
+                    return (
+                      <div
+                        key={gw.id || gw.provider}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4 shadow-xs dark:border-white/10 dark:bg-slate-900/70"
+                      >
+                        <div className="flex items-start gap-3">
+                          <span
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base text-white"
+                            style={{ backgroundColor: gw.accent_color || defn?.accent_color || "#4F46E5" }}
+                          >
+                            {defn?.icon || "💳"}
+                          </span>
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-bold">{isAr ? gw.display_name_ar : gw.display_name_en}</span>
+                              {gw.has_secret && (
+                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+                                  🔐 {gw.secret_masked || "••••"}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">
+                              {gw.provider} · {gw.adapter_type} · {gw.is_sandbox ? "SANDBOX" : "LIVE"} ·{" "}
+                              {(gw.supported_currencies || []).join("/")}
+                            </div>
+                            {acct && (
+                              <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
+                                {isAr ? acct.label_ar : acct.label_en}:{" "}
+                                <code dir="ltr" className="font-mono font-bold">
+                                  {acct.value}
+                                </code>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditGateway(gw)}
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            {isAr ? "تعديل" : "Edit"}
+                          </button>
+                          <NextActionButton
+                            variant={gw.is_enabled ? "secondary" : "primary"}
+                            onAction={async (ikey) => {
+                              setErrorMsg(null);
+                              setNotice(null);
+                              const next = !gw.is_enabled;
+                              try {
+                                await upsertPlatformPaymentGatewayApi({ ...gw, is_enabled: next }, ikey, locale);
+                                setNotice(`${gw.provider} ${next ? "enabled" : "disabled"}.`);
+                                await loadAll();
+                              } catch (err: unknown) {
+                                setErrorMsg(err instanceof Error ? err.message : "Failed to update gateway.");
+                              }
+                            }}
+                          >
+                            {gw.is_enabled ? (isAr ? "إيقاف" : "Disable") : isAr ? "تفعيل" : "Enable"}
+                          </NextActionButton>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingGw(gw)}
+                            className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                          >
+                            {isAr ? "حذف" : "Delete"}
+                          </button>
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditGateway(gw)}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          {isAr ? "تعديل" : "Edit"}
-                        </button>
-                        <NextActionButton
-                          variant={gw.is_enabled ? "secondary" : "primary"}
-                          onAction={async (ikey) => {
-                            setErrorMsg(null);
-                            setNotice(null);
-                            const next = !gw.is_enabled;
-                            try {
-                              await upsertPlatformPaymentGatewayApi({ ...gw, is_enabled: next }, ikey, locale);
-                              setNotice(`${gw.provider} ${next ? "enabled" : "disabled"}.`);
-                              await loadAll();
-                            } catch (err: unknown) {
-                              setErrorMsg(err instanceof Error ? err.message : "Failed to update gateway.");
-                            }
-                          }}
-                        >
-                          {gw.is_enabled ? (isAr ? "إيقاف" : "Disable") : isAr ? "تفعيل" : "Enable"}
-                        </NextActionButton>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingGw(gw)}
-                          className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                        >
-                          {isAr ? "حذف" : "Delete"}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -983,67 +1082,202 @@ export default function SuperAdminCommercialConsole() {
 
           {tab === "bank_slips" && (
             <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold">
+                  {isAr ? "طلبات سداد الاشتراكات والتحويلات البنكية / المحافظ" : "Pending Subscription Payments & Transfer Proofs"}
+                </h3>
+                <span className="text-xs text-slate-500">
+                  {slips.length} {isAr ? "طلب" : "records"}
+                </span>
+              </div>
               {slips.length === 0 ? (
                 <div className="rounded-xl border border-dashed p-6 text-center text-xs text-slate-500">
-                  {isAr ? "لا توجد إيصالات تحويل بنكي بانتظار المراجعة." : "No SaaS bank transfer slips pending review."}
+                  {isAr ? "لا توجد طلبات سداد اشتراكات بانتظار المراجعة." : "No subscription payment proofs pending review."}
                 </div>
               ) : (
-                slips.map((slip) => (
-                  <div
-                    key={slip.payment_id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900/70"
-                  >
-                    <div>
-                      <div className="text-sm font-bold">
-                        {isAr ? slip.tenant_name_ar : slip.tenant_name_en}
+                slips.map((slip) => {
+                  const vStatus = slip.verification_status || slip.status;
+                  return (
+                    <div
+                      key={slip.payment_id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4 shadow-xs dark:border-white/10 dark:bg-slate-900/70"
+                    >
+                      <div className="space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold">
+                            {isAr ? slip.tenant_name_ar : slip.tenant_name_en}
+                          </span>
+                          <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] dark:bg-slate-800">
+                            {slip.tenant_slug}
+                          </span>
+                          <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-700">
+                            {slip.gateway_provider || slip.payment_method || "BANK_TRANSFER"}
+                          </span>
+                        </div>
+                        <div className="text-slate-600 dark:text-slate-300">
+                          <span className="font-mono font-bold text-emerald-700">
+                            {Number(slip.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })} {slip.currency_code}
+                          </span>
+                          {" · "}
+                          <span className="font-mono">{slip.invoice_number}</span>
+                          {" · "}
+                          {isAr ? "المرجع:" : "Ref:"} <strong className="font-mono">{slip.bank_reference}</strong>
+                          {slip.payer_phone_or_account && (
+                            <>
+                              {" · "}
+                              {isAr ? "المحول:" : "From:"} <span className="font-mono">{slip.payer_phone_or_account}</span>
+                            </>
+                          )}
+                        </div>
+                        {slip.notes && (
+                          <div className="text-[11px] text-slate-500">
+                            {isAr ? "ملاحظة:" : "Note:"} {slip.notes}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-xs text-slate-500">
-                        {slip.invoice_number} · ${Number(slip.amount).toFixed(2)} {slip.currency_code} · Ref:{" "}
-                        {slip.bank_reference}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {slip.proof_attachment_url && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewSlip(slip)}
+                            className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            🖼️ {isAr ? "معاينة الإيصال" : "Preview Receipt"}
+                          </button>
+                        )}
+                        {vStatus === "PENDING_VERIFICATION" ? (
+                          <>
+                            <NextActionButton
+                              onAction={async (ikey) => {
+                                setErrorMsg(null);
+                                setNotice(null);
+                                try {
+                                  await verifyPlatformBankSlipApi(
+                                    slip.payment_id,
+                                    "VERIFIED",
+                                    isAr ? "معتمد وتم تفعيل الاشتراك" : "Approved & subscription activated",
+                                    ikey,
+                                    locale,
+                                  );
+                                  setNotice(
+                                    isAr
+                                      ? `تم اعتماد سداد ${slip.tenant_slug} وتفعيل الاشتراك بنجاح.`
+                                      : `Verified ${slip.bank_reference} and activated ${slip.tenant_slug}.`,
+                                  );
+                                  await loadAll();
+                                } catch (err: unknown) {
+                                  setErrorMsg(err instanceof Error ? err.message : "Failed to verify payment.");
+                                }
+                              }}
+                            >
+                              {isAr ? "✓ اعتماد وتفعيل الاشتراك" : "✓ Approve & Activate"}
+                            </NextActionButton>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingSlip(slip);
+                                setRejectSlipNote("");
+                              }}
+                              className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                            >
+                              {isAr ? "رفض مع ملاحظة" : "Reject"}
+                            </button>
+                          </>
+                        ) : (
+                          <span
+                            className={`rounded-full px-3 py-1 text-xs font-bold ${
+                              vStatus === "VERIFIED"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-rose-100 text-rose-800"
+                            }`}
+                          >
+                            {vStatus}
+                          </span>
+                        )}
                       </div>
                     </div>
-                    {slip.status === "PENDING_VERIFICATION" ? (
-                      <div className="flex gap-2">
-                        <NextActionButton
-                          onAction={async (ikey) => {
-                            setErrorMsg(null);
-                            setNotice(null);
-                            try {
-                              await verifyPlatformBankSlipApi(slip.payment_id, "VERIFIED", "Approved", ikey, locale);
-                              setNotice(`Verified ${slip.bank_reference} and restored tenant.`);
-                              await loadAll();
-                            } catch (err: unknown) {
-                              setErrorMsg(err instanceof Error ? err.message : "Failed to verify bank slip.");
-                            }
-                          }}
-                        >
-                          {isAr ? "اعتماد" : "Verify"}
-                        </NextActionButton>
-                        <NextActionButton
-                          variant="danger"
-                          onAction={async (ikey) => {
-                            setErrorMsg(null);
-                            setNotice(null);
-                            try {
-                              await verifyPlatformBankSlipApi(slip.payment_id, "REJECTED", "Mismatch", ikey, locale);
-                              setNotice(`Rejected ${slip.bank_reference}.`);
-                              await loadAll();
-                            } catch (err: unknown) {
-                              setErrorMsg(err instanceof Error ? err.message : "Failed to reject bank slip.");
-                            }
-                          }}
-                        >
-                          {isAr ? "رفض" : "Reject"}
-                        </NextActionButton>
-                      </div>
-                    ) : (
-                      <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
-                        {slip.status}
-                      </span>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
+
+              {previewSlip && (
+                <div
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+                  onClick={() => setPreviewSlip(null)}
+                >
+                  <div
+                    className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-slate-900"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-center justify-between border-b pb-3">
+                      <div className="text-sm font-bold">
+                        {isAr ? "معاينة إيصال سداد الاشتراك" : "Subscription Payment Receipt"} —{" "}
+                        <span className="font-mono">{previewSlip.bank_reference}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewSlip(null)}
+                        className="rounded-lg border px-2.5 py-1 text-xs font-bold"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div className="mt-4">
+                      {previewSlip.proof_attachment_url?.toLowerCase().endsWith(".pdf") ? (
+                        <iframe
+                          src={previewSlip.proof_attachment_url}
+                          title="Subscription Receipt PDF"
+                          className="h-[60vh] w-full rounded-xl border"
+                        />
+                      ) : (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={previewSlip.proof_attachment_url || ""}
+                          alt="Subscription Receipt Proof"
+                          className="mx-auto max-h-[60vh] rounded-xl border object-contain"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <CrudModal
+                open={Boolean(rejectingSlip)}
+                isAr={isAr}
+                title={isAr ? "رفض طلب سداد الاشتراك" : "Reject Subscription Payment"}
+                onClose={() => setRejectingSlip(null)}
+                onSubmit={async () => {
+                  if (!rejectingSlip) return;
+                  setSlipActionBusy(true);
+                  try {
+                    await verifyPlatformBankSlipApi(
+                      rejectingSlip.payment_id,
+                      "REJECTED",
+                      rejectSlipNote.trim() || "Mismatch",
+                      crypto.randomUUID(),
+                      locale,
+                    );
+                    setNotice(isAr ? `تم رفض الطلب (${rejectingSlip.bank_reference}).` : `Rejected ${rejectingSlip.bank_reference}.`);
+                    setRejectingSlip(null);
+                    await loadAll();
+                  } catch (err: unknown) {
+                    setErrorMsg(err instanceof Error ? err.message : "Failed to reject payment.");
+                  } finally {
+                    setSlipActionBusy(false);
+                  }
+                }}
+                busy={slipActionBusy}
+              >
+                <textarea
+                  required
+                  rows={3}
+                  value={rejectSlipNote}
+                  onChange={(e) => setRejectSlipNote(e.target.value)}
+                  placeholder={isAr ? "سبب الرفض (سيظهر لمدير المؤسسة)" : "Rejection reason (shown to tenant admin)"}
+                  className="w-full rounded-lg border px-3 py-2 text-xs dark:bg-slate-950"
+                />
+              </CrudModal>
             </div>
           )}
         </>
@@ -1131,48 +1365,53 @@ export default function SuperAdminCommercialConsole() {
         </div>
       </CrudModal>
 
-      {/* Gateway Create / Edit Modal */}
+      {/* Gateway Create / Edit Modal (Structured Preset Picker + Masked Secrets + Draft Persistence) */}
       <CrudModal
         open={showGwModal}
         isAr={isAr}
-        title={editingGw ? (isAr ? `تعديل بوابة (${editingGw.provider})` : `Edit Gateway (${editingGw.provider})`) : isAr ? "إضافة بوابة دفع للمنصة" : "Add Platform Payment Gateway"}
+        maxWidthClass="max-w-3xl"
+        hasUnsavedDraft={!editingGw && gwDraft.isDirty}
+        title={
+          editingGw
+            ? isAr
+              ? `تعديل بوابة الدفع للمنصة (${editingGw.display_name_ar || editingGw.provider})`
+              : `Edit Platform Gateway (${editingGw.display_name_en || editingGw.provider})`
+            : isAr
+              ? "إضافة بوابة دفع للمنصة"
+              : "Add Platform Payment Gateway"
+        }
         onClose={() => setShowGwModal(false)}
         onSubmit={handleSaveGateway}
         busy={gwBusy}
         error={gwErr}
       >
-        <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <input id="sa-gw-provider" name="provider" required disabled={Boolean(editingGw)} value={gwForm.provider} onChange={(e) => setGwForm({ ...gwForm, provider: e.target.value.toUpperCase() })} placeholder="STRIPE / MOYASAR / KURIMI" className="rounded-lg border px-3 py-2 font-mono disabled:bg-slate-100" />
-          <select id="sa-gw-adapter-type" name="adapter_type" value={gwForm.adapter_type} onChange={(e) => setGwForm({ ...gwForm, adapter_type: e.target.value })} className="rounded-lg border px-3 py-2">
-            <option value="STRIPE">STRIPE</option>
-            <option value="REGIONAL_CARD">REGIONAL_CARD</option>
-            <option value="MOBILE_WALLET">MOBILE_WALLET</option>
-            <option value="BANK_TRANSFER">BANK_TRANSFER</option>
-            <option value="CASH">CASH</option>
-            <option value="CHEQUE">CHEQUE</option>
-          </select>
-          <input id="sa-gw-display-name-en" name="display_name_en" required value={gwForm.display_name_en} onChange={(e) => setGwForm({ ...gwForm, display_name_en: e.target.value })} placeholder="Display Name (EN)" className="rounded-lg border px-3 py-2" />
-          <input id="sa-gw-display-name-ar" name="display_name_ar" required dir="rtl" value={gwForm.display_name_ar} onChange={(e) => setGwForm({ ...gwForm, display_name_ar: e.target.value })} placeholder="الاسم المعروض (عربي)" className="rounded-lg border px-3 py-2" />
-          <input id="sa-gw-supported-currencies" name="supported_currencies" value={gwForm.supported_currencies} onChange={(e) => setGwForm({ ...gwForm, supported_currencies: e.target.value })} placeholder="USD,SAR,YER" className="rounded-lg border px-3 py-2 font-mono sm:col-span-2" />
-          <label htmlFor="sa-gw-public-config" className="space-y-1 sm:col-span-2">
-            <span className="font-semibold text-slate-600">{isAr ? "الإعدادات العامة (JSON)" : "Public Config (JSON)"}</span>
-            <textarea id="sa-gw-public-config" name="public_config_json" rows={2} dir="ltr" value={gwForm.public_config_json} onChange={(e) => setGwForm({ ...gwForm, public_config_json: e.target.value })} className="w-full rounded-lg border px-3 py-2 font-mono" />
-          </label>
-          <label htmlFor="sa-gw-credentials-json" className="space-y-1 sm:col-span-2">
-            <span className="font-semibold text-slate-600">{isAr ? "بيانات الاعتماد السرية (JSON - اختياري عند التعديل)" : "Encrypted Credentials JSON (optional on edit)"}</span>
-            <textarea id="sa-gw-credentials-json" name="credentials_json" rows={2} dir="ltr" value={gwForm.credentials_json} onChange={(e) => setGwForm({ ...gwForm, credentials_json: e.target.value })} placeholder='{"secret_key": "..."}' className="w-full rounded-lg border px-3 py-2 font-mono" />
-          </label>
-        </div>
-        <div className="flex gap-4 text-xs">
-          <label htmlFor="sa-gw-is-enabled" className="flex items-center gap-1.5">
-            <input id="sa-gw-is-enabled" name="is_enabled" type="checkbox" checked={gwForm.is_enabled} onChange={(e) => setGwForm({ ...gwForm, is_enabled: e.target.checked })} />
-            <span>{isAr ? "مفعّلة" : "Enabled"}</span>
-          </label>
-          <label htmlFor="sa-gw-is-sandbox" className="flex items-center gap-1.5">
-            <input id="sa-gw-is-sandbox" name="is_sandbox" type="checkbox" checked={gwForm.is_sandbox} onChange={(e) => setGwForm({ ...gwForm, is_sandbox: e.target.checked })} />
-            <span>{isAr ? "وضع التجربة (Sandbox)" : "Sandbox Mode"}</span>
-          </label>
-        </div>
+        {!editingGw && (
+          <DraftStatusBar
+            isAr={isAr}
+            hasRestoredDraft={gwDraft.hasRestoredDraft}
+            isDirty={gwDraft.isDirty}
+            lastSavedAt={gwDraft.lastSavedAt}
+            onReset={() => gwDraft.clearDraft(createEmptyGatewayDraft())}
+          />
+        )}
+        <StructuredPaymentGatewayForm
+          mode="platform"
+          isAr={isAr}
+          isEditing={Boolean(editingGw)}
+          draft={gwDraft.values}
+          onDraftChange={(patch) => gwDraft.patchValues(patch)}
+          secrets={gwSecrets}
+          onSecretsChange={setGwSecrets}
+          maskedSecrets={editingGw?.masked_secrets || {}}
+          webhookUrl={
+            typeof window !== "undefined"
+              ? `${window.location.origin}/api/v1/webhooks/saas-payments/${(gwDraft.values.provider_code || "provider").toLowerCase()}`
+              : `https://edu-ye.online/api/v1/webhooks/saas-payments/${(gwDraft.values.provider_code || "provider").toLowerCase()}`
+          }
+          onTestConfig={handleTestPlatformGateway}
+          testing={gwTesting}
+          testResult={gwTestResult}
+        />
       </CrudModal>
 
       <ConfirmDeleteModal

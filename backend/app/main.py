@@ -89,6 +89,10 @@ from app.modules.payments.router import (
     saas_billing_checkout_router,
     super_admin_payment_gateways_router,
 )
+from app.modules.payments.payment_methods_router import (
+    portal_payments_router,
+    tenant_payment_methods_router,
+)
 from app.modules.remote_exams.router import remote_exams_router
 from app.modules.sis.router import sis_router
 from app.modules.sync.cloud_sync_router import cloud_sync_router
@@ -254,6 +258,8 @@ app.include_router(super_admin_payment_gateways_router)
 app.include_router(tenant_billing_router)
 app.include_router(saas_billing_checkout_router)
 app.include_router(public_payment_webhooks_router)
+app.include_router(tenant_payment_methods_router)
+app.include_router(portal_payments_router)
 app.include_router(public_onboarding_router)
 app.include_router(tenant_infrastructure_router)
 app.include_router(external_db_router)
