@@ -73,7 +73,11 @@
     }
 
     .doc-badge {
-      text-align: {{ 'left' if lang == 'ar' else 'right' }};
+      text-align: right;
+    }
+
+    [dir="rtl"] .doc-badge {
+      text-align: left;
     }
 
     .doc-badge h2 {
@@ -128,8 +132,12 @@
       padding: 7pt 8pt;
       font-size: 9.5pt;
       font-weight: 600;
-      text-align: {{ 'right' if lang == 'ar' else 'left' }};
+      text-align: left;
       border: 0.5pt solid var(--brand-primary);
+    }
+
+    [dir="rtl"] .marks-table thead th {
+      text-align: right;
     }
 
     .marks-table thead th.num,
