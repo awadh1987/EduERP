@@ -10,7 +10,7 @@ import { PwaInstallDialog } from "@/components/shared/PwaInstallDialog";
 
 export interface PublicClientReleaseItem {
   id: string;
-  target_platform: "ANDROID_APK" | "WINDOWS_EXE" | "CAMPUS_EDGE_KIT";
+  target_platform: "ANDROID_APK" | "WINDOWS_EXE";
   version: string;
   channel: string;
   title_ar: string;
@@ -23,19 +23,18 @@ export interface PublicClientReleaseItem {
   file_size_bytes?: number | null;
   sha256_checksum?: string | null;
   min_os_requirements?: string | null;
+  requires_active_subscription?: boolean;
   download_count: number;
   download_url?: string | null;
   created_at?: string;
 }
 
-export interface BuiltInCampusEdgeKitMeta {
-  version: string;
-  file_name: string;
-  file_size_bytes: number;
-  sha256_checksum: string;
-  download_url: string;
-  contents: string[];
-  min_os_requirements?: string;
+interface EnterpriseEdgeSummary {
+  enterprise_only: boolean;
+  requires_active_subscription: boolean;
+  public_download_disabled: boolean;
+  lease_duration_days?: number;
+  provision_portal_path?: string;
 }
 
 interface PublicReleasesPayload {
@@ -43,10 +42,10 @@ interface PublicReleasesPayload {
   latest: {
     ANDROID_APK: PublicClientReleaseItem | null;
     WINDOWS_EXE: PublicClientReleaseItem | null;
-    CAMPUS_EDGE_KIT: PublicClientReleaseItem | null;
+    CAMPUS_EDGE_KIT?: null;
   };
   releases: PublicClientReleaseItem[];
-  campus_edge_kit: BuiltInCampusEdgeKitMeta;
+  campus_edge_kit?: EnterpriseEdgeSummary;
 }
 
 function formatBytes(bytes: number | null | undefined): string {
@@ -56,6 +55,19 @@ function formatBytes(bytes: number | null | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function SubscriptionRequiredBadge({ isAr }: { isAr: boolean }) {
+  return (
+    <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/70 bg-amber-50/90 px-2.5 py-1 text-[11px] font-bold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+      <span>🔐</span>
+      <span>
+        {isAr
+          ? "يتطلب حساب منشأة مفعّل واشتراك ساري · Requires Active Institution Subscription"
+          : "Requires Active Institution Subscription · يتطلب حساب منشأة مفعّل واشتراك ساري"}
+      </span>
+    </div>
+  );
+}
+
 export default function DownloadsHubClient() {
   const { locale, dir, isAr, brand, toggleLocale } = useLocale();
   const pwa = usePwaInstallPrompt();
@@ -63,7 +75,6 @@ export default function DownloadsHubClient() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [edgeTab, setEdgeTab] = useState<"windows" | "linux">("windows");
 
   useEffect(() => {
     let active = true;
@@ -98,8 +109,6 @@ export default function DownloadsHubClient() {
   const brandTitle = isAr ? brand.brand_name_ar : brand.brand_name_en;
   const androidRel = data?.latest?.ANDROID_APK ?? null;
   const windowsRel = data?.latest?.WINDOWS_EXE ?? null;
-  const customEdgeRel = data?.latest?.CAMPUS_EDGE_KIT ?? null;
-  const edgeKit = data?.campus_edge_kit ?? null;
 
   return (
     <div
@@ -149,21 +158,21 @@ export default function DownloadsHubClient() {
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="max-w-3xl space-y-2.5">
               <div className="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200">
-                <span>📥 {isAr ? "مركز التحميل والتشغيل المحلي" : "Downloads & Offline Edge Hub"}</span>
+                <span>📥 {isAr ? "مركز تحميل تطبيقات العملاء" : "Official Client Downloads Hub"}</span>
                 <span>·</span>
                 <span dir="ltr" className="inline-block font-mono">
-                  PWA / .apk / .exe / Campus Edge
+                  PWA / .apk / .exe
                 </span>
               </div>
               <h1 className="text-2xl font-extrabold sm:text-3xl">
                 {isAr
-                  ? `تطبيقات ${brandTitle} والعمل المستمر بدون إنترنت`
-                  : `${brandTitle} Client Apps & Offline Campus Edge`}
+                  ? `تطبيقات ${brandTitle} للمنشآت التعليمية المشتركة`
+                  : `${brandTitle} Client Apps for Subscribed Institutions`}
               </h1>
               <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 {isAr
-                  ? "ثبّت النظام فوراً على هاتفك أو حاسوبك كتطبيق ويب تقدمي (PWA) مع طابور مزامنة محلي IndexedDB، أو حمّل الحزم الأصلية للأندرويد والويندوز وحزمة خادم الحرم المحلي الموقّعة ببصمة SHA-256."
-                  : "Install immediately on mobile or desktop as an offline-first PWA with IndexedDB queuing, or download verified Android (.apk), Windows (.exe), and Campus Edge Server Kit (.zip) packages with SHA-256 integrity checksums."}
+                  ? "ثبّت تطبيق الويب التقدمي (PWA) أو حمّل تطبيقات الأندرويد والويندوز الرسمية الموثّقة ببصمة SHA-256 للاتصال بحساب منشأتك التعليمية المفعّل."
+                  : "Install the instant PWA or download verified Android (.apk) and Windows (.exe) client apps with SHA-256 integrity digests to connect to your active institution workspace."}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -196,7 +205,7 @@ export default function DownloadsHubClient() {
           </div>
         )}
 
-        {/* 4 Download Cards */}
+        {/* 4 Cards: PWA, Android APK, Windows EXE, Locked Enterprise Campus Edge */}
         <section className="grid gap-6 md:grid-cols-2">
           {/* Card 1: Instant PWA */}
           <article className="flex flex-col justify-between rounded-3xl border border-emerald-200/80 bg-white/85 p-6 shadow-sm backdrop-blur-md dark:border-emerald-500/25 dark:bg-slate-900/80">
@@ -209,6 +218,7 @@ export default function DownloadsHubClient() {
                   PWA
                 </span>
               </div>
+              <SubscriptionRequiredBadge isAr={isAr} />
               <h2 className="text-lg font-extrabold">
                 {isAr
                   ? "تثبيت فوري بدون متجر (Windows / Android / macOS / iOS)"
@@ -216,12 +226,12 @@ export default function DownloadsHubClient() {
               </h2>
               <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                 {isAr
-                  ? "يعمل مباشرة من المتصفح بملء الشاشة مع أيقونة منشأتك التعليمية وهويتها الخاصة، وتحديثات تلقائية، وطابور IndexedDB لحفظ الحضور وإيصالات التحصيل والمقصف عند انقطاع الإنترنت."
-                  : "Installs directly from your browser with your institution's white-label icon, automatic updates, and an IndexedDB outbox for offline attendance and POS receipts."}
+                  ? "يعمل مباشرة من المتصفح بملء الشاشة مع أيقونة منشأتك التعليمية وهويتها الخاصة، وتحديثات تلقائية، وطابور مزامنة محلي مرخّص لحفظ الحضور وإيصالات التحصيل عند انقطاع الإنترنت المؤقت."
+                  : "Installs directly from your browser with your institution's white-label icon, automatic updates, and a licensed offline sync outbox for temporary internet interruptions."}
               </p>
               <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
                 <li>• {isAr ? "حجم تنزيل شبه فوري وتحديثات صامتة تلقائية" : "Near-zero install footprint & silent automatic updates"}</li>
-                <li>• {isAr ? "طابور مزامنة IndexedDB محلي مع UUIDv7 لمنع التكرار" : "Local IndexedDB outbox with idempotent UUIDv7 replay"}</li>
+                <li>• {isAr ? "طابور مزامنة محلي مرخّص لمدة 14 يوماً مرتبط بالاشتراك الساري" : "14-day authenticated offline lease tied to active subscription"}</li>
                 <li>• {isAr ? "متوافق مع Chrome و Edge و Safari و Android و Windows" : "Works on Chrome, Edge, Safari, Android & Windows"}</li>
               </ul>
             </div>
@@ -273,6 +283,9 @@ export default function DownloadsHubClient() {
                   Android .apk
                 </span>
               </div>
+              {(!androidRel || androidRel.requires_active_subscription !== false) && (
+                <SubscriptionRequiredBadge isAr={isAr} />
+              )}
               <h2 className="text-lg font-extrabold">
                 {isAr ? "تطبيق الأندرويد الأصلي" : "Native Android App"}{" "}
                 <span dir="ltr" className="inline-block font-mono text-base text-indigo-600 dark:text-indigo-400">
@@ -285,11 +298,11 @@ export default function DownloadsHubClient() {
                     ? androidRel.notes_ar || androidRel.title_ar
                     : androidRel.notes_en || androidRel.title_en
                   : isAr
-                    ? "تطبيق Flutter الأصلي لنظام Android مزوّد بقاعدة بيانات SQLCipher مشفّرة للعمل الميداني ومسح QR للحضور دون إنترنت. لم يتم رفع حزمة .apk موقّعة بعد؛ يمكنك استخدام التثبيت الفوري PWA على Android الآن."
-                    : "Native Flutter Android app with encrypted SQLCipher storage for offline QR attendance and cashier desks. No signed .apk has been uploaded yet — install the instant PWA on Android today."}
+                    ? "تطبيق Android الأصلي للمعلمين والمشرفين وأولياء الأمور والطلاب بمسح QR للحضور والتكامل الكامل مع حساب منشأتك السحابي. يمكنك استخدام التثبيت الفوري PWA على Android الآن."
+                    : "Native Android client for staff, guardians, and students with QR attendance and full cloud workspace sync. You can install the instant PWA on Android today."}
               </p>
 
-              {androidRel && (
+              {!loading && androidRel && (
                 <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-[11px] dark:border-white/10 dark:bg-slate-800/60">
                   <div className="flex flex-wrap justify-between gap-2">
                     <span className="text-slate-500">{isAr ? "الحجم" : "Size"}:</span>
@@ -367,6 +380,9 @@ export default function DownloadsHubClient() {
                   Windows .exe
                 </span>
               </div>
+              {(!windowsRel || windowsRel.requires_active_subscription !== false) && (
+                <SubscriptionRequiredBadge isAr={isAr} />
+              )}
               <h2 className="text-lg font-extrabold">
                 {isAr ? "تطبيق سطح المكتب للويندوز" : "Windows Desktop Application"}{" "}
                 <span dir="ltr" className="inline-block font-mono text-base text-sky-600 dark:text-sky-400">
@@ -379,11 +395,11 @@ export default function DownloadsHubClient() {
                     ? windowsRel.notes_ar || windowsRel.title_ar
                     : windowsRel.notes_en || windowsRel.title_en
                   : isAr
-                    ? "مثبّت سطح مكتب أصلي لنظام Windows 10/11 لشبابيك التحصيل والمحاسبة وشؤون الطلاب مع خزنة محلية مشفّرة بـ Windows DPAPI. لم يتم رفع ملف .exe بعد؛ يمكنك التثبيت الفوري كتطبيق سطح مكتب Windows (PWA) الآن."
-                    : "Native Windows 10/11 desktop installer for cashier desks and registrars with Windows DPAPI-encrypted local vault. No .exe installer uploaded yet — use 1-click Windows Desktop PWA install immediately."}
+                    ? "مثبّت سطح مكتب أصلي لنظام Windows 10/11 لشبابيك التحصيل والمحاسبة وشؤون الطلاب متصل بمساحة عمل منشأتك المفعّلة. يمكنك التثبيت الفوري كتطبيق سطح مكتب Windows (PWA) الآن."
+                    : "Native Windows 10/11 desktop client for cashier desks, accounting, and registrars connected to your active institution workspace. Install immediately via Windows Desktop PWA."}
               </p>
 
-              {windowsRel && (
+              {!loading && windowsRel && (
                 <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-[11px] dark:border-white/10 dark:bg-slate-800/60">
                   <div className="flex flex-wrap justify-between gap-2">
                     <span className="text-slate-500">{isAr ? "الحجم" : "Size"}:</span>
@@ -445,184 +461,67 @@ export default function DownloadsHubClient() {
             </div>
           </article>
 
-          {/* Card 4: Campus Edge Server Kit (.zip) */}
-          <article className="flex flex-col justify-between rounded-3xl border border-amber-200/80 bg-white/85 p-6 shadow-sm backdrop-blur-md dark:border-amber-500/25 dark:bg-slate-900/80">
-            <div className="space-y-3">
+          {/* Card 4: Locked Enterprise SaaS Feature Card (Campus Edge Local Server) */}
+          <article className="flex flex-col justify-between rounded-3xl border-2 border-indigo-300/80 bg-gradient-to-br from-indigo-50/90 via-white to-slate-50 p-6 shadow-sm backdrop-blur-md dark:border-indigo-500/40 dark:from-indigo-950/50 dark:via-slate-900 dark:to-slate-950">
+            <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="rounded-full bg-amber-100 px-3 py-1 text-[11px] font-extrabold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200">
-                  {isAr ? "جاهز للتحميل المباشر" : "Live Download Ready"}{" "}
-                  {edgeKit ? `· v${edgeKit.version}` : ""}
+                <span className="rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-extrabold text-white shadow-2xs">
+                  {isAr ? "🔒 حصري لباقة Enterprise" : "🔒 Enterprise Exclusive"}
                 </span>
-                <span dir="ltr" className="font-mono text-xs font-bold text-slate-500">
-                  campus-edge-kit.zip
+                <span className="rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200">
+                  {isAr ? "رخصة مشفّرة متجددة" : "Signed 14-Day Lease"}
                 </span>
               </div>
-              <h2 className="text-lg font-extrabold">
-                {isAr ? "خادم الحرم المحلي بدون إنترنت" : "Offline Campus Edge Server Kit"}{" "}
-                <span dir="ltr" className="inline-block font-mono text-base text-amber-600 dark:text-amber-400">
-                  (.zip)
-                </span>
+
+              <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                {isAr
+                  ? "🔒 خادم الحرم المحلي — حصري للمنشآت المشتركة بباقة Enterprise"
+                  : "🔒 Local Campus Edge Server — Exclusive to Enterprise Subscribers"}
               </h2>
+
               <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                 {isAr
-                  ? "حزمة تشغيل محلي نظيفة وخالية من الأسرار لتشغيل النظام داخل الشبكة المحلية للمدرسة أو الجامعة (LAN) لمدة تصل إلى 14 يوماً بدون إنترنت مع مزامنة تفاضلية تلقائية عبر edge_agent.py."
-                  : "Deterministic, secret-free LAN server bundle allowing up to 14 days of autonomous campus operation with automatic cloud delta sync via edge_agent.py."}
+                  ? "تُجهَّز عقد الاستمرارية المحلية داخل الشبكة الداخلية للمنشأة (LAN Continuity Nodes) حصرياً من داخل لوحة إدارة المنشأة بعد تفعيل الاشتراك السحابي، مع رخصة تشغيل موقّعة رقمياً وعلامة مائية خاصة بكل منشأة."
+                  : "Local LAN Continuity Nodes are provisioned exclusively from inside the Institution Admin Dashboard after subscription activation, complete with per-institution watermarking and cryptographically signed 14-day offline license leases."}
               </p>
 
-              {loading ? (
-                <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-                  {isAr ? "جاري حساب بصمة الحزمة..." : "Computing live package digest..."}
-                </div>
-              ) : (
-                edgeKit && (
-                  <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-[11px] dark:border-white/10 dark:bg-slate-800/60">
-                    <div className="flex flex-wrap justify-between gap-2">
-                      <span className="text-slate-500">{isAr ? "الملف والحجم" : "Package & Size"}:</span>
-                      <span dir="ltr" className="font-mono font-bold">
-                        {edgeKit.file_name} ({formatBytes(edgeKit.file_size_bytes)})
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {edgeKit.contents.map((fname) => (
-                        <span
-                          key={fname}
-                          dir="ltr"
-                          className="rounded-md bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-white/10"
-                        >
-                          {fname}
-                        </span>
-                      ))}
-                    </div>
-                    <div className="space-y-1 border-t border-slate-200 pt-2 dark:border-white/10">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-bold text-slate-500">SHA-256</span>
-                        <button
-                          type="button"
-                          onClick={() => void copySha("edge", edgeKit.sha256_checksum)}
-                          className="font-bold text-amber-700 hover:underline dark:text-amber-300"
-                        >
-                          {copiedKey === "edge"
-                            ? isAr
-                              ? "✅ تم النسخ"
-                              : "✅ Copied"
-                            : isAr
-                              ? "نسخ البصمة"
-                              : "Copy SHA-256"}
-                        </button>
-                      </div>
-                      <code dir="ltr" className="block break-all font-mono text-[10px] text-slate-600 dark:text-slate-300">
-                        {edgeKit.sha256_checksum}
-                      </code>
-                    </div>
-                  </div>
-                )
-              )}
+              <ul className="space-y-1.5 rounded-2xl border border-indigo-200/70 bg-white/80 p-3.5 text-xs text-slate-700 dark:border-indigo-500/20 dark:bg-slate-900/60 dark:text-slate-300">
+                <li>
+                  •{" "}
+                  {isAr
+                    ? "استمرارية التشغيل داخل الشبكة المحلية حتى 14 يوماً عند انقطاع الإنترنت"
+                    : "Up to 14 days of autonomous LAN campus continuity during outages"}
+                </li>
+                <li>
+                  •{" "}
+                  {isAr
+                    ? "توقيع رقمي متجدد تلقائياً مرتبط بحالة الاشتراك السحابي الفعلي"
+                    : "Cryptographically signed rolling lease bound to live cloud subscription status"}
+                </li>
+                <li>
+                  •{" "}
+                  {isAr
+                    ? "متاح لمديري المنشآت المفعّلة عبر: إعدادات المنشأة ← قاعدة البيانات والترحيل"
+                    : "Provisioned by active Institution Admins via Tenant Settings → Database & Migration"}
+                </li>
+              </ul>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-slate-200 pt-4 dark:border-white/10">
-              <a
-                href={edgeKit?.download_url || "/api/v1/public/client-releases/campus-edge-kit.zip"}
-                className="rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-amber-700"
+            <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-indigo-200/70 pt-4 dark:border-indigo-500/20">
+              <Link
+                href="/login"
+                className="rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700"
               >
-                ⬇️ {isAr ? "تحميل حزمة خادم الحرم (campus-edge-kit.zip)" : "Download Campus Edge Kit (.zip)"}
-              </a>
-              {customEdgeRel && customEdgeRel.download_url && (
-                <a
-                  href={customEdgeRel.download_url}
-                  className="rounded-xl border border-amber-300 px-3 py-2 text-[11px] font-bold text-amber-800 hover:bg-amber-50 dark:border-amber-500/40 dark:text-amber-200"
-                >
-                  {isAr ? `حزمة مخصصة v${customEdgeRel.version}` : `Custom Kit v${customEdgeRel.version}`}
-                </a>
-              )}
+                🔐 {isAr ? "تسجيل دخول مدير المنشأة" : "Institution Admin Sign In"}
+              </Link>
+              <Link
+                href="/register-school"
+                className="rounded-xl border border-indigo-300 bg-white px-4 py-2.5 text-xs font-bold text-indigo-800 transition hover:bg-indigo-50 dark:border-indigo-500/40 dark:bg-indigo-950/40 dark:text-indigo-200 dark:hover:bg-indigo-950/70"
+              >
+                🚀 {isAr ? "الاشتراك وتسجيل منشأة جديدة" : "Subscribe & Register Institution"}
+              </Link>
             </div>
           </article>
-        </section>
-
-        {/* Bilingual Windows / Ubuntu Campus Edge Deployment Steps */}
-        <section className="rounded-3xl border border-slate-200/80 bg-white/85 p-6 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-slate-900/80">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-white/10">
-            <div>
-              <h2 className="text-base font-extrabold">
-                {isAr
-                  ? "دليل تشغيل خادم الحرم المحلي على الشبكة الداخلية (LAN)"
-                  : "Campus Edge LAN Deployment Steps (Windows & Ubuntu)"}
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                {isAr
-                  ? "أربع خطوات لتشغيل قاعدة بيانات محلية ومزامنة آمنة مع سحابة edu-ye.online."
-                  : "Four steps to launch an offline LAN campus node with signed delta sync to edu-ye.online."}
-              </p>
-            </div>
-            <div className="flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs font-bold dark:border-white/10 dark:bg-slate-800">
-              <button
-                type="button"
-                onClick={() => setEdgeTab("windows")}
-                className={`rounded-lg px-3 py-1.5 ${
-                  edgeTab === "windows"
-                    ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white"
-                    : "text-slate-500"
-                }`}
-              >
-                Windows 10/11 & Server
-              </button>
-              <button
-                type="button"
-                onClick={() => setEdgeTab("linux")}
-                className={`rounded-lg px-3 py-1.5 ${
-                  edgeTab === "linux"
-                    ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white"
-                    : "text-slate-500"
-                }`}
-              >
-                Ubuntu / Debian Linux
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-4 grid gap-6 md:grid-cols-2">
-            <ol className="list-decimal space-y-2.5 ps-5 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-              <li>
-                {isAr
-                  ? "حمّل ملف campus-edge-kit.zip وفكّ ضغطه على جهاز الخادم داخل شبكة المنشأة (LAN)."
-                  : "Download campus-edge-kit.zip and extract it onto your campus LAN server."}
-              </li>
-              <li>
-                {isAr
-                  ? "من لوحة تحكم منشأتك (/dashboard) أنشئ عقدة Edge Node وانسخ رمز EDGE_SYNC_TOKEN."
-                  : "In your institution /dashboard, register an Edge Node and copy your EDGE_SYNC_TOKEN."}
-              </li>
-              <li>
-                {isAr
-                  ? "انسخ .env.edge.example إلى .env.edge وأدخل نطاق المنشأة (EDGE_TENANT_SLUG) وكلمة مرور القاعدة المحلية ورمز المزامنة."
-                  : "Copy .env.edge.example to .env.edge and fill in EDGE_TENANT_SLUG, EDGE_DB_PASSWORD, and EDGE_SYNC_TOKEN."}
-              </li>
-              <li>
-                {isAr
-                  ? "شغّل سكربت الإطلاق المرفق ليبدأ العمل المحلي والمزامنة التلقائية كل 30 ثانية."
-                  : "Run the bundled launcher script to start local LAN operation and 30-second cloud delta sync."}
-              </li>
-            </ol>
-
-            <pre
-              dir="ltr"
-              className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-950 p-4 font-mono text-[11px] leading-relaxed text-emerald-300"
-            >
-              {edgeTab === "windows"
-                ? `# PowerShell (Windows 10/11 / Server)
-Expand-Archive .\\campus-edge-kit.zip -DestinationPath C:\\EduCloudEdge
-cd C:\\EduCloudEdge
-Copy-Item .env.edge.example .env.edge
-notepad .env.edge   # Fill EDGE_TENANT_SLUG, EDGE_SYNC_TOKEN, EDGE_DB_PASSWORD
-.\\start-edge-windows.ps1`
-                : `# Bash (Ubuntu 22.04+ / Debian 12+)
-unzip campus-edge-kit.zip -d ~/educloud-edge
-cd ~/educloud-edge
-cp .env.edge.example .env.edge
-nano .env.edge      # Fill EDGE_TENANT_SLUG, EDGE_SYNC_TOKEN, EDGE_DB_PASSWORD
-chmod +x start-edge-linux.sh
-./start-edge-linux.sh`}
-            </pre>
-          </div>
         </section>
       </main>
 

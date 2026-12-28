@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.billing_gate import invalidate_billing_entitlements_cache
 from app.core.security import (
     ACCESS_COOKIE_NAME,
     AuthenticatedUser,
@@ -261,6 +262,7 @@ async def list_tenants(
                            status, enabled_modules,
                            COALESCE(workspace_policy_json, '{{}}'::jsonb) AS workspace_policy_json,
                            hide_platform_branding, storage_quota_mb, currency_code,
+                           COALESCE(edge_kit_entitled, FALSE) AS edge_kit_entitled,
                            schema_version, created_at
                     FROM tenants
                     WHERE {' AND '.join(conds)}
@@ -1009,6 +1011,7 @@ class TenantPatchRequest(BaseModel):
     institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$")
     currency_code: str | None = Field(default=None, min_length=3, max_length=3)
     hide_platform_branding: bool | None = None
+    edge_kit_entitled: bool | None = None
     storage_quota_mb: int | None = Field(default=None, ge=256, le=1048576)
     workspace_policy_json: dict[str, Any] | None = None
     enabled_modules: dict[str, bool] | None = None
@@ -1373,7 +1376,9 @@ async def update_tenant_metadata_v1(
                     WHERE LOWER(slug) = :slug
                     RETURNING id::text AS id, slug, custom_domain, name_en, name_ar,
                               institution_type, institution_sector, currency_code,
-                              hide_platform_branding, storage_quota_mb, status
+                              hide_platform_branding,
+                              COALESCE(edge_kit_entitled, FALSE) AS edge_kit_entitled,
+                              storage_quota_mb, status
                     """
                 ),
                 params,
@@ -1392,6 +1397,9 @@ async def update_tenant_metadata_v1(
         )
         await ctrl_db.commit()
     await invalidate_tenant_cache(row["slug"], row["custom_domain"])
+    await invalidate_billing_entitlements_cache(
+        row["id"], slug=row["slug"], custom_domain=row["custom_domain"]
+    )
     return dict(row)
 
 

@@ -5,10 +5,13 @@ import Link from "next/link";
 import { useLocale } from "@/lib/i18n";
 import {
   clearOfflineMutations,
+  evaluateOfflineLease,
   listOfflineMutations,
+  OFFLINE_LEASE_EVENT,
   OFFLINE_OUTBOX_EVENT,
   removeOfflineMutation,
   replayOfflineOutbox,
+  type OfflineLeaseEvaluation,
   type OfflineOutboxItem,
 } from "@/lib/offlineOutbox";
 import { usePwaInstallPrompt } from "@/lib/usePwaInstall";
@@ -23,6 +26,7 @@ export function OfflineSyncStatusPill({ tenantSlug }: OfflineSyncStatusPillProps
   const effectiveSlug = tenantSlug || brand?.slug || "platform";
   const [isOnline, setIsOnline] = useState(true);
   const [items, setItems] = useState<OfflineOutboxItem[]>([]);
+  const [leaseEval, setLeaseEval] = useState<OfflineLeaseEvaluation | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [open, setOpen] = useState(false);
   const [lastSyncNote, setLastSyncNote] = useState<string | null>(null);
@@ -32,6 +36,7 @@ export function OfflineSyncStatusPill({ tenantSlug }: OfflineSyncStatusPillProps
   const refreshQueue = useCallback(async () => {
     const rows = await listOfflineMutations(effectiveSlug);
     setItems(rows);
+    setLeaseEval(evaluateOfflineLease(effectiveSlug));
   }, [effectiveSlug]);
 
   const handleSyncNow = useCallback(async () => {
@@ -81,11 +86,13 @@ export function OfflineSyncStatusPill({ tenantSlug }: OfflineSyncStatusPillProps
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     window.addEventListener(OFFLINE_OUTBOX_EVENT, onOutboxChanged);
+    window.addEventListener(OFFLINE_LEASE_EVENT, onOutboxChanged);
 
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener(OFFLINE_OUTBOX_EVENT, onOutboxChanged);
+      window.removeEventListener(OFFLINE_LEASE_EVENT, onOutboxChanged);
     };
   }, [refreshQueue, handleSyncNow]);
 
@@ -170,6 +177,21 @@ export function OfflineSyncStatusPill({ tenantSlug }: OfflineSyncStatusPillProps
                   : "🔄 Sync Now"}
             </button>
           </div>
+
+          {leaseEval && !leaseEval.allowed && leaseEval.reason !== "UNAUTHENTICATED" && (
+            <div className="mt-2.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-semibold text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
+              🔒 {isAr ? leaseEval.message_ar : leaseEval.message_en}
+            </div>
+          )}
+
+          {leaseEval && leaseEval.allowed && (
+            <div className="mt-2 flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800/70 dark:text-slate-300">
+              <span>{isAr ? "رخصة العمل دون اتصال (14 يوماً)" : "Offline Auth Lease (14-Day Cap)"}</span>
+              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                {isAr ? `متبقي ${leaseEval.remainingDays} يوم` : `${leaseEval.remainingDays}d left`}
+              </span>
+            </div>
+          )}
 
           {lastSyncNote && (
             <div className="mt-2.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-200">

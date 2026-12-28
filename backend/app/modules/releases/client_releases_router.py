@@ -244,9 +244,12 @@ def _serialize_release_row(row: dict[str, Any]) -> dict[str, Any]:
         "min_os_requirements": row.get("min_os_requirements"),
         "is_published": bool(row["is_published"]),
         "is_latest": bool(row["is_latest"]),
+        "requires_active_subscription": bool(row.get("requires_active_subscription", True)),
         "download_count": int(row.get("download_count") or 0),
         "download_url": (
-            f"/api/v1/public/client-releases/{rid}/download" if (has_binary or has_external) else None
+            f"/api/v1/public/client-releases/{rid}/download"
+            if (has_binary or has_external) and row["target_platform"] != "CAMPUS_EDGE_KIT"
+            else None
         ),
         "created_at": row["created_at"].isoformat() if hasattr(row.get("created_at"), "isoformat") else row.get("created_at"),
         "updated_at": row["updated_at"].isoformat() if hasattr(row.get("updated_at"), "isoformat") else row.get("updated_at"),
@@ -256,20 +259,47 @@ def _serialize_release_row(row: dict[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------------
 # Deterministic Secret-Free Campus Edge Server Kit Builder
 # ------------------------------------------------------------------
-def _build_env_edge_example(base_domain: str) -> str:
+def _build_env_edge_example(
+    base_domain: str,
+    *,
+    watermark: dict[str, Any] | None = None,
+) -> str:
+    wm = watermark or {}
+    slug = str(wm.get("tenant_slug") or "your-school-slug")
+    tenant_id = str(wm.get("tenant_id") or "")
+    kit_jti = str(wm.get("kit_jti") or "")
+    issued_by = str(wm.get("issued_by_email") or "")
+    issued_at = str(wm.get("issued_at") or "")
+    expires_at = str(wm.get("expires_at") or "")
+    lease_token = str(wm.get("lease_token") or "CHANGE_ME_PASTE_EDGE_LICENSE_LEASE_TOKEN")
+    wm_block = ""
+    if wm:
+        wm_block = f"""# Licensed Institution Watermark (DO NOT REDISTRIBUTE):
+#   Tenant ID     : {tenant_id}
+#   Tenant Slug   : {slug}
+#   Issued By     : {issued_by}
+#   Issued At UTC : {issued_at}
+#   Lease Expires : {expires_at}
+#   Kit JTI       : {kit_jti}
+# ==============================================================================
+"""
     return f"""# ==============================================================================
 # EduCloud ERP — Campus Edge Local Server Configuration (.env.edge.example)
 # ==============================================================================
-# Copy this file to `.env.edge` and replace ALL CHANGE_ME values before starting.
-# NEVER commit `.env.edge` or share your EDGE_SYNC_TOKEN publicly.
+{wm_block}# Copy this file to `.env.edge` and replace ALL CHANGE_ME values before starting.
+# NEVER commit `.env.edge` or share your EDGE_SYNC_TOKEN or lease token publicly.
 # ==============================================================================
 
-# 1. Institution Cloud Identity
+# 1. Institution Cloud Identity & 14-Day Offline License Lease
 BASE_DOMAIN={base_domain}
 EDGE_MODE=true
-EDGE_TENANT_SLUG=your-school-slug
+EDGE_TENANT_SLUG={slug}
 EDGE_NODE_ID=campus-01-edge
-CLOUD_SYNC_URL=https://your-school-slug.{base_domain}/api/v1/sync/push
+CLOUD_SYNC_URL=https://{slug}.{base_domain}/api/v1/sync/push
+EDGE_LEASE_RENEW_URL=https://{slug}.{base_domain}/api/v1/edge-node/renew-lease
+EDGE_LICENSE_LEASE_FILE=./LICENSE_LEASE.json
+EDGE_LICENSE_KIT_JTI={kit_jti}
+EDGE_LICENSE_LEASE_TOKEN={lease_token}
 
 # Generate this token inside your institution dashboard:
 # Dashboard -> Infrastructure / Edge Sync -> Register Edge Node
@@ -433,21 +463,45 @@ fi
 """
 
 
-def _build_readme_ar_en(base_domain: str) -> str:
+def _build_readme_ar_en(
+    base_domain: str,
+    *,
+    watermark: dict[str, Any] | None = None,
+) -> str:
+    wm = watermark or {}
+    wm_section = ""
+    if wm:
+        wm_section = f"""
+---
+
+## شهادة الترخيص والعلامة المائية | Commercial License Watermark
+
+- **Tenant ID**: `{wm.get("tenant_id")}`
+- **Tenant Slug**: `{wm.get("tenant_slug")}`
+- **Plan Code**: `{wm.get("plan_code")}`
+- **Subscription Status**: `{wm.get("subscription_status", "ACTIVE")}`
+- **Issued By**: `{wm.get("issued_by_email")}`
+- **Issued At (UTC)**: `{wm.get("issued_at")}`
+- **Offline Lease Expires At (UTC)**: `{wm.get("expires_at")}` (14-day rolling lease)
+- **Kit JTI**: `{wm.get("kit_jti")}`
+
+> هذه الحزمة مرخّصة حصرياً للمنشأة المذكورة أعلاه وتتضمن ملف `LICENSE_LEASE.json` موقّعاً رقمياً لمدة 14 يوماً. يتم تجديد الرخصة تلقائياً عبر `POST /api/v1/edge-node/renew-lease` طالما كان الاشتراك السحابي سارياً.
+"""
     return f"""# حزمة خادم الحرم المحلي بدون إنترنت | Campus Edge Server Kit (v{CAMPUS_EDGE_KIT_VERSION})
 
 > **نظام سحابة التعليم المؤسسي — EduCloud ERP (`{base_domain}`)**  
 > تشغيل محلي مستمر داخل شبكة المدرسة أو الجامعة (LAN) لمدة تصل إلى **14 يوماً بدون إنترنت** مع مزامنة تفاضلية آمنة وموقّعة فور عودة الاتصال.
-
+{wm_section}
 ---
 
 ## المحتويات | Package Contents
 
 1. `docker-compose.edge.yml` — ملف تشغيل حزمة الخادم المحلي (PostgreSQL 16 + Redis + API + Sync Agent + Nginx).
-2. `edge_agent.py` — وكيل المزامنة التفاضلية الآمن (`POST /api/v1/sync/push`) مع معالجة التعارضات وتكرار الإيصالات.
-3. `.env.edge.example` — نموذج الإعدادات المحلية (خالٍ تماماً من أي مفاتيح أو أسرار إنتاجية).
-4. `start-edge-windows.ps1` — سكربت تشغيل سريع لنظام **Windows 10/11 / Server** (يدعم Docker Desktop أو Python).
-5. `start-edge-linux.sh` — سكربت تشغيل سريع لنظام **Ubuntu / Debian Linux**.
+2. `edge_agent.py` — وكيل المزامنة التفاضلية الآمن (`POST /api/v1/sync/push`) مع التحقق من رخصة 14 يوماً وتجديدها عبر `POST /api/v1/edge-node/renew-lease`.
+3. `.env.edge.example` — نموذج الإعدادات المحلية (خالٍ تماماً من أي مفاتيح أو أسرار إنتاجية سحابية).
+4. `LICENSE_LEASE.json` — رخصة التشغيل المحلي الموقّعة لمدة 14 يوماً (عند التصدير من لوحة إدارة المنشأة).
+5. `start-edge-windows.ps1` — سكربت تشغيل سريع لنظام **Windows 10/11 / Server** (يدعم Docker Desktop أو Python).
+6. `start-edge-linux.sh` — سكربت تشغيل سريع لنظام **Ubuntu / Debian Linux**.
 
 ---
 
@@ -497,9 +551,19 @@ def _build_readme_ar_en(base_domain: str) -> str:
 """
 
 
-def build_campus_edge_kit_zip() -> tuple[bytes, str, list[str]]:
-    """Deterministically builds a clean, secret-free `campus-edge-kit.zip` archive in memory."""
+def build_campus_edge_kit_zip(
+    *,
+    license_watermark: dict[str, Any] | None = None,
+) -> tuple[bytes, str, list[str]]:
+    """Builds a clean, secret-free `campus-edge-kit.zip` archive in memory.
+
+    When `license_watermark` is provided (authenticated Enterprise provisioning),
+    embeds watermarked `README_CAMPUS_EDGE_AR_EN.md`, `.env.edge.example`, and
+    signed 14-day `LICENSE_LEASE.json` with zero cloud `.env` secrets.
+    """
     base_domain = settings.BASE_DOMAIN or "edu-ye.online"
+    wm = license_watermark or None
+    slug_for_urls = str(wm["tenant_slug"]) if wm and wm.get("tenant_slug") else "your-school-slug"
 
     compose_path = _REPO_ROOT / "deploy" / "docker-compose.edge.yml"
     edge_agent_path = _REPO_ROOT / "backend" / "edge_agent.py"
@@ -516,7 +580,7 @@ def build_campus_edge_kit_zip() -> tuple[bytes, str, list[str]]:
         edge_agent_src = edge_agent_path.read_text(encoding="utf-8")
         edge_agent_src = edge_agent_src.replace(
             "https://erpdomain.com/api/v1/sync/push",
-            f"https://your-school-slug.{base_domain}/api/v1/sync/push",
+            f"https://{slug_for_urls}.{base_domain}/api/v1/sync/push",
         )
     else:
         edge_agent_src = "#!/usr/bin/env python3\n# EduCloud Campus Edge Sync Agent\n"
@@ -524,11 +588,41 @@ def build_campus_edge_kit_zip() -> tuple[bytes, str, list[str]]:
     files: list[tuple[str, bytes, int]] = [
         ("docker-compose.edge.yml", compose_src.encode("utf-8"), 0o644),
         ("edge_agent.py", edge_agent_src.encode("utf-8"), 0o755),
-        (".env.edge.example", _build_env_edge_example(base_domain).encode("utf-8"), 0o644),
+        (".env.edge.example", _build_env_edge_example(base_domain, watermark=wm).encode("utf-8"), 0o644),
         ("start-edge-windows.ps1", _build_start_edge_windows_ps1(base_domain).encode("utf-8"), 0o644),
         ("start-edge-linux.sh", _build_start_edge_linux_sh(base_domain).encode("utf-8"), 0o755),
-        ("README_CAMPUS_EDGE_AR_EN.md", _build_readme_ar_en(base_domain).encode("utf-8"), 0o644),
+        ("README_CAMPUS_EDGE_AR_EN.md", _build_readme_ar_en(base_domain, watermark=wm).encode("utf-8"), 0o644),
     ]
+
+    if wm:
+        lease_payload = {
+            "license_format": "eduerp-campus-edge-lease-v1",
+            "tenant_id": wm["tenant_id"],
+            "tenant_slug": wm["tenant_slug"],
+            "plan_code": wm["plan_code"],
+            "subscription_status": wm.get("subscription_status", "ACTIVE"),
+            "kit_jti": wm["kit_jti"],
+            "issued_by_email": wm.get("issued_by_email"),
+            "issued_at": wm["issued_at"],
+            "expires_at": wm["expires_at"],
+            "lease_duration_days": int(wm.get("lease_duration_days", 14)),
+            "renew_url": f"https://{slug_for_urls}.{base_domain}/api/v1/edge-node/renew-lease",
+            "lease_token": wm["lease_token"],
+            "watermark": {
+                "tenant_id": wm["tenant_id"],
+                "slug": wm["tenant_slug"],
+                "issued_by_email": wm.get("issued_by_email"),
+                "timestamp": wm["issued_at"],
+                "kit_jti": wm["kit_jti"],
+            },
+        }
+        files.append(
+            (
+                "LICENSE_LEASE.json",
+                json.dumps(lease_payload, indent=2, ensure_ascii=False).encode("utf-8"),
+                0o600,
+            )
+        )
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -559,6 +653,7 @@ class ClientReleasePatchRequest(BaseModel):
     min_os_requirements: str | None = Field(default=None, max_length=120)
     is_published: bool | None = None
     is_latest: bool | None = None
+    requires_active_subscription: bool | None = None
 
 
 # ------------------------------------------------------------------
@@ -591,7 +686,9 @@ async def list_super_admin_client_releases(
                            title_ar, title_en, notes_ar, notes_en,
                            file_name, storage_path, external_url,
                            file_size_bytes, sha256_checksum, min_os_requirements,
-                           is_published, is_latest, download_count,
+                           is_published, is_latest,
+                           COALESCE(requires_active_subscription, TRUE) AS requires_active_subscription,
+                           download_count,
                            created_at, updated_at
                     FROM platform_client_releases
                     {where_clause}
@@ -610,7 +707,9 @@ async def list_super_admin_client_releases(
             "file_name": CAMPUS_EDGE_KIT_FILENAME,
             "file_size_bytes": len(kit_bytes),
             "sha256_checksum": kit_sha,
-            "download_url": "/api/v1/public/client-releases/campus-edge-kit.zip",
+            "download_url": None,
+            "requires_authenticated_provisioning": True,
+            "provisioning_endpoint": "/api/v1/tenant-settings/edge-node/provision-kit",
             "contents": kit_files,
         },
     }
@@ -630,6 +729,7 @@ async def create_super_admin_client_release(
     min_os_requirements: str | None = Form(default=None),
     is_published: bool = Form(True),
     is_latest: bool = Form(True),
+    requires_active_subscription: bool = Form(True),
     file: UploadFile | None = File(default=None),
     actor: str = Depends(require_platform_super_admin),
 ) -> dict[str, Any]:
@@ -736,21 +836,21 @@ async def create_super_admin_client_release(
                         title_ar, title_en, notes_ar, notes_en,
                         file_name, storage_path, external_url,
                         file_size_bytes, sha256_checksum, min_os_requirements,
-                        is_published, is_latest
+                        is_published, is_latest, requires_active_subscription
                     )
                     VALUES (
                         :tp, :ver, :ch,
                         :title_ar, :title_en, :notes_ar, :notes_en,
                         :file_name, :storage_path, :external_url,
                         :file_size_bytes, :sha256_checksum, :min_os,
-                        :is_published, :is_latest
+                        :is_published, :is_latest, :requires_active_subscription
                     )
                     RETURNING id, target_platform, version, channel,
                               title_ar, title_en, notes_ar, notes_en,
                               file_name, storage_path, external_url,
                               file_size_bytes, sha256_checksum, min_os_requirements,
-                              is_published, is_latest, download_count,
-                              created_at, updated_at
+                              is_published, is_latest, requires_active_subscription,
+                              download_count, created_at, updated_at
                     """
                 ),
                 {
@@ -769,6 +869,7 @@ async def create_super_admin_client_release(
                     "min_os": min_os_requirements.strip() if min_os_requirements else None,
                     "is_published": bool(is_published),
                     "is_latest": bool(is_latest),
+                    "requires_active_subscription": bool(requires_active_subscription),
                 },
             )
         ).mappings().first()
@@ -865,6 +966,9 @@ async def update_super_admin_client_release(
         if payload.is_published is not None:
             updates.append("is_published = :is_published")
             params["is_published"] = bool(payload.is_published)
+        if payload.requires_active_subscription is not None:
+            updates.append("requires_active_subscription = :requires_active_subscription")
+            params["requires_active_subscription"] = bool(payload.requires_active_subscription)
         if payload.is_latest is not None:
             if payload.is_latest:
                 await ctrl_db.execute(
@@ -889,8 +993,9 @@ async def update_super_admin_client_release(
                                title_ar, title_en, notes_ar, notes_en,
                                file_name, storage_path, external_url,
                                file_size_bytes, sha256_checksum, min_os_requirements,
-                               is_published, is_latest, download_count,
-                               created_at, updated_at
+                               is_published, is_latest,
+                               COALESCE(requires_active_subscription, TRUE) AS requires_active_subscription,
+                               download_count, created_at, updated_at
                         FROM platform_client_releases
                         WHERE id = :rid
                         """
@@ -912,8 +1017,8 @@ async def update_super_admin_client_release(
                               title_ar, title_en, notes_ar, notes_en,
                               file_name, storage_path, external_url,
                               file_size_bytes, sha256_checksum, min_os_requirements,
-                              is_published, is_latest, download_count,
-                              created_at, updated_at
+                              is_published, is_latest, requires_active_subscription,
+                              download_count, created_at, updated_at
                     """
                 ),
                 params,
@@ -995,7 +1100,11 @@ async def delete_super_admin_client_release(
 # ------------------------------------------------------------------
 @public_client_releases_router.get("")
 async def list_public_client_releases() -> dict[str, Any]:
-    """Public unauthenticated endpoint listing published latest client releases + Campus Edge Kit."""
+    """Public endpoint listing published native client apps (ANDROID_APK, WINDOWS_EXE).
+
+    Campus Edge Server Kit downloads and internal server filenames are strictly excluded
+    from public unauthenticated endpoints (Enterprise Institution Admin provisioning only).
+    """
     async with ControlSessionLocal() as ctrl_db:
         rows = (
             await ctrl_db.execute(
@@ -1005,10 +1114,12 @@ async def list_public_client_releases() -> dict[str, Any]:
                            title_ar, title_en, notes_ar, notes_en,
                            file_name, storage_path, external_url,
                            file_size_bytes, sha256_checksum, min_os_requirements,
-                           is_published, is_latest, download_count,
-                           created_at, updated_at
+                           is_published, is_latest,
+                           COALESCE(requires_active_subscription, TRUE) AS requires_active_subscription,
+                           download_count, created_at, updated_at
                     FROM platform_client_releases
                     WHERE is_published = TRUE
+                      AND target_platform <> 'CAMPUS_EDGE_KIT'
                     ORDER BY is_latest DESC, created_at DESC
                     """
                 )
@@ -1023,40 +1134,32 @@ async def list_public_client_releases() -> dict[str, Any]:
     }
     for item in serialized:
         tp = item["target_platform"]
-        if tp in latest_by_platform and latest_by_platform[tp] is None:
+        if tp in ("ANDROID_APK", "WINDOWS_EXE") and latest_by_platform[tp] is None:
             latest_by_platform[tp] = item
 
-    kit_bytes, kit_sha, kit_files = build_campus_edge_kit_zip()
     return {
         "base_domain": settings.BASE_DOMAIN,
         "latest": latest_by_platform,
         "releases": serialized,
         "campus_edge_kit": {
-            "version": CAMPUS_EDGE_KIT_VERSION,
-            "file_name": CAMPUS_EDGE_KIT_FILENAME,
-            "file_size_bytes": len(kit_bytes),
-            "sha256_checksum": kit_sha,
-            "download_url": "/api/v1/public/client-releases/campus-edge-kit.zip",
-            "contents": kit_files,
-            "min_os_requirements": "Windows 10/11/Server (Docker Desktop or Python 3.11+) | Ubuntu 22.04+ / Debian 12+",
+            "enterprise_only": True,
+            "requires_active_subscription": True,
+            "public_download_disabled": True,
+            "lease_duration_days": 14,
+            "provision_portal_path": "/dashboard",
         },
     }
 
 
 @public_client_releases_router.get("/campus-edge-kit.zip")
 async def download_campus_edge_kit_zip() -> Response:
-    """Streams the dynamically built, deterministic, secret-free `campus-edge-kit.zip`."""
-    zip_bytes, sha256_hex, _ = build_campus_edge_kit_zip()
-    return Response(
-        content=zip_bytes,
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{CAMPUS_EDGE_KIT_FILENAME}"',
-            "Content-Length": str(len(zip_bytes)),
-            "X-Checksum-SHA256": sha256_hex,
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "public, max-age=300",
-        },
+    """Strictly rejects anonymous public downloads of the Campus Edge Server Kit (Phase P9.1)."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "Campus Edge Server Kit requires an authenticated Institution Admin session "
+            "with an active Enterprise subscription."
+        ),
     )
 
 
@@ -1064,13 +1167,40 @@ async def download_campus_edge_kit_zip() -> Response:
 async def download_public_client_release(release_id: UUID) -> Response:
     """Atomically increments `download_count` and streams local binary or redirects to HTTPS URL."""
     async with ControlSessionLocal() as ctrl_db:
+        existing = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id, target_platform
+                    FROM platform_client_releases
+                    WHERE id = :rid AND is_published = TRUE
+                    LIMIT 1
+                    """
+                ),
+                {"rid": str(release_id)},
+            )
+        ).mappings().first()
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Published client release not found.",
+            )
+        if existing["target_platform"] == "CAMPUS_EDGE_KIT":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Campus Edge Server Kit requires an authenticated Institution Admin session "
+                    "with an active Enterprise subscription."
+                ),
+            )
+
         row = (
             await ctrl_db.execute(
                 text(
                     """
                     UPDATE platform_client_releases
                     SET download_count = download_count + 1, updated_at = NOW()
-                    WHERE id = :rid AND is_published = TRUE
+                    WHERE id = :rid AND is_published = TRUE AND target_platform <> 'CAMPUS_EDGE_KIT'
                     RETURNING id, target_platform, file_name, storage_path, external_url, sha256_checksum
                     """
                 ),

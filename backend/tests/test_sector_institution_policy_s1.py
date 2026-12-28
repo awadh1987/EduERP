@@ -793,7 +793,8 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                         "0010_global_credential_registry",
                         "0011_platform_notification_and_backup_settings",
                         "0012_platform_client_releases",
-                    "0013_oxengl_custom_domains_and_extended_branding",
+                        "0013_oxengl_custom_domains_and_extended_branding",
+                        "0014_edge_kit_entitlement_and_release_subscription_gate",
                     },
                 )
                 plan_id = (

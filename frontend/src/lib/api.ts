@@ -1,5 +1,10 @@
 import type { SchoolBranding } from "./i18n";
 import { clearAllFormDrafts } from "./useFormDraft";
+import {
+  clearOfflineLease,
+  haltOfflineLease,
+  recordAuthenticatedOfflineLease,
+} from "./offlineLease";
 
 export interface LandingSection {
   type: "PROGRAMS" | "GALLERY" | "NEWS" | "STATS";
@@ -197,7 +202,15 @@ export async function clientApiFetch<T>(
   const isLogoutCall = path.includes("/auth/logout");
   if (isLogoutCall) {
     clearAllFormDrafts();
+    clearOfflineLease();
   }
+  const isPublicEndpoint =
+    path.includes("/api/v1/public/") ||
+    path.includes("/api/v1/branding/public") ||
+    path.includes("/api/v1/tenant/bootstrap") ||
+    path.includes("/manifest.webmanifest") ||
+    path.includes("/api/v1/auth/discover-login");
+
   const res = await fetch(path, {
     credentials: rest.credentials ?? "include",
     ...rest,
@@ -224,7 +237,17 @@ export async function clientApiFetch<T>(
     } catch {
       // ignore json parse error
     }
+    if (!isPublicEndpoint && (res.status === 401 || res.status === 402)) {
+      haltOfflineLease(
+        undefined,
+        res.status === 401 ? "UNAUTHORIZED_401" : "PAYMENT_REQUIRED_402",
+        message,
+      );
+    }
     throw new Error(message);
+  }
+  if (!isPublicEndpoint && !isLogoutCall) {
+    recordAuthenticatedOfflineLease();
   }
   return (await res.json()) as T;
 }

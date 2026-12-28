@@ -203,6 +203,7 @@ class TestOfflineReleasesAndEdgeKitP8(unittest.IsolatedAsyncioTestCase):
                 {
                     "0012_platform_client_releases",
                     "0013_oxengl_custom_domains_and_extended_branding",
+                    "0014_edge_kit_entitlement_and_release_subscription_gate",
                 },
             )
             tbl_exists = (
@@ -420,19 +421,20 @@ class TestOfflineReleasesAndEdgeKitP8(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(del_res.status_code, 200)
 
             # ------------------------------------------------------------------
-            # 4. Built-in Deterministic Campus Edge Server Kit (.zip) + Zero Secrets Leak
+            # 4. Anonymous Campus Edge Server Kit Download Strictly Blocked (403, Phase P9.1)
             # ------------------------------------------------------------------
             kit_res_1 = await client.get("/api/v1/public/client-releases/campus-edge-kit.zip")
-            self.assertEqual(kit_res_1.status_code, 200)
-            self.assertEqual(kit_res_1.headers.get("content-type"), "application/zip")
-            kit_sha_1 = kit_res_1.headers.get("x-checksum-sha256")
-            self.assertEqual(kit_sha_1, hashlib.sha256(kit_res_1.content).hexdigest())
-            self.assertEqual(kit_sha_1, pub_data["campus_edge_kit"]["sha256_checksum"])
+            self.assertEqual(kit_res_1.status_code, 403, kit_res_1.text)
+            self.assertIn("Enterprise subscription", kit_res_1.json().get("detail", ""))
+            self.assertIsNone(pub_data["latest"].get("CAMPUS_EDGE_KIT"))
+            self.assertNotIn("download_url", pub_data.get("campus_edge_kit", {}))
+            self.assertTrue(pub_data.get("campus_edge_kit", {}).get("enterprise_only"))
+            self.assertTrue(pub_data.get("campus_edge_kit", {}).get("public_download_disabled"))
 
-            kit_res_2 = await client.get("/api/v1/public/client-releases/campus-edge-kit.zip")
-            self.assertEqual(kit_res_2.headers.get("x-checksum-sha256"), kit_sha_1)
-
-            with zipfile.ZipFile(io.BytesIO(kit_res_1.content), "r") as zf:
+            # Verify internal builder remains secret-free for authorized provisioning
+            kit_bytes, kit_sha, kit_files = releases_router_mod.build_campus_edge_kit_zip()
+            self.assertEqual(kit_sha, hashlib.sha256(kit_bytes).hexdigest())
+            with zipfile.ZipFile(io.BytesIO(kit_bytes), "r") as zf:
                 names = set(zf.namelist())
                 for required_file in (
                     "docker-compose.edge.yml",

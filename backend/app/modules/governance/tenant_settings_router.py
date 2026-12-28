@@ -40,13 +40,20 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.billing_gate import enforce_infrastructure_feature_for_tenant
+from app.core.edge_license import (
+    enforce_campus_edge_entitlement,
+    evaluate_campus_edge_entitlement,
+    mint_edge_license_lease_jwt,
+    record_edge_kit_issuance,
+)
 from app.core.sector_rules import normalize_institution_type
+from app.modules.releases.client_releases_router import build_campus_edge_kit_zip
 from app.core.security import AuthenticatedUser, get_current_user
 from app.core.tenancy import (
     ControlSessionLocal,
@@ -104,6 +111,9 @@ SIDEBAR_TONE_HEX_BY_ID: dict[str, str] = {p["id"]: p["hex"] for p in SIDEBAR_TON
 _ADMIN_ROLES: frozenset[str] = frozenset(
     {"SUPER_ADMIN", "SCHOOL_ADMIN", "PRINCIPAL", "ADMIN", "OWNER", "PLATFORM_SUPER_ADMIN"}
 )
+_EDGE_KIT_ADMIN_ROLES: frozenset[str] = frozenset(
+    {"SCHOOL_ADMIN", "SUPER_ADMIN", "PLATFORM_SUPER_ADMIN"}
+)
 _UNIT_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$")
 _ALLOWED_ASSET_MAP: dict[str, tuple[str, str | None]] = {
     "logo": ("logo_light_url", None),
@@ -147,6 +157,16 @@ def _require_settings_write(user: AuthenticatedUser = Depends(get_current_user))
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Administrative permissions required to modify tenant governance settings.",
+    )
+
+
+def _require_edge_kit_admin(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    roles = {r.upper() for r in (user.roles or [])}
+    if roles & _EDGE_KIT_ADMIN_ROLES:
+        return user
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only SCHOOL_ADMIN or SUPER_ADMIN can provision the licensed Campus Edge Server Kit.",
     )
 
 
@@ -1797,7 +1817,7 @@ async def delete_org_unit(
 async def get_tenant_database_status(
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
-    _user: AuthenticatedUser = Depends(_require_settings_read),
+    user: AuthenticatedUser = Depends(_require_settings_read),
 ) -> dict[str, Any]:
     started = time.perf_counter()
     db_name = (await db.execute(text("SELECT current_database()"))).scalar_one()
@@ -1867,6 +1887,38 @@ async def get_tenant_database_status(
                 "encrypted": True,
             }
 
+    edge_entitlement = await evaluate_campus_edge_entitlement(tenant.tenant_id)
+    user_roles = {r.upper() for r in (user.roles or [])}
+    latest_issuance: dict[str, Any] | None = None
+    try:
+        async with ControlSessionLocal() as ctrl_db:
+            iss_row = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT kit_jti, action, plan_code, issued_by_email,
+                               issued_at, expires_at
+                        FROM edge_kit_issuance_logs
+                        WHERE tenant_id = CAST(:tid AS uuid)
+                        ORDER BY created_at DESC
+                        LIMIT 1
+                        """
+                    ),
+                    {"tid": tenant.tenant_id},
+                )
+            ).mappings().first()
+            if iss_row:
+                latest_issuance = {
+                    "kit_jti": iss_row["kit_jti"],
+                    "action": iss_row["action"],
+                    "plan_code": iss_row["plan_code"],
+                    "issued_by_email": iss_row["issued_by_email"],
+                    "issued_at": iss_row["issued_at"].isoformat() if hasattr(iss_row["issued_at"], "isoformat") else str(iss_row["issued_at"]),
+                    "expires_at": iss_row["expires_at"].isoformat() if hasattr(iss_row["expires_at"], "isoformat") else str(iss_row["expires_at"]),
+                }
+    except Exception:
+        latest_issuance = None
+
     return {
         "tenant_slug": tenant.slug,
         "isolated_database_name": db_name,
@@ -1881,6 +1933,12 @@ async def get_tenant_database_status(
         "db_size_mb": round(db_size_bytes / (1024 * 1024), 2),
         "latency_ms": latency_ms,
         "external_db_active": bool(t_row and t_row["db_provisioning_mode"] == "EXTERNAL_DEDICATED"),
+        "edge_kit_entitlement": {
+            **edge_entitlement,
+            "can_provision_role": bool(user_roles & _EDGE_KIT_ADMIN_ROLES),
+            "lease_duration_days": 14,
+            "latest_issuance": latest_issuance,
+        },
         "backup_badge": {
             "enabled": True,
             "encryption": (f"{backup_cfg['sse_algorithm']} / Fernet" if backup_cfg and backup_cfg.get("sse_algorithm") else "AES-256-GCM / Fernet"),
@@ -2033,3 +2091,76 @@ async def revoke_tenant_api_key(
     if out.get("revoked_at") is not None and hasattr(out["revoked_at"], "isoformat"):
         out["revoked_at"] = out["revoked_at"].isoformat()
     return {"status": "revoked", "api_key": out}
+
+
+# ------------------------------------------------------------------
+# 6. Paid-Subscription Gated Campus Edge Kit Provisioning (Phase P9.1)
+# ------------------------------------------------------------------
+@tenant_settings_router.get("/edge-node/entitlement")
+async def get_campus_edge_entitlement(
+    tenant: TenantContext = Depends(resolve_tenant),
+    user: AuthenticatedUser = Depends(_require_edge_kit_admin),
+) -> dict[str, Any]:
+    """Returns live Campus Edge entitlement status for SCHOOL_ADMIN / SUPER_ADMIN."""
+    ent = await evaluate_campus_edge_entitlement(tenant.tenant_id)
+    return {
+        **ent,
+        "lease_duration_days": 14,
+        "actor_email": user.email or user.username,
+    }
+
+
+@tenant_settings_router.post("/edge-node/provision-kit")
+async def provision_licensed_campus_edge_kit(
+    tenant: TenantContext = Depends(resolve_tenant),
+    user: AuthenticatedUser = Depends(_require_edge_kit_admin),
+) -> Response:
+    """Provisions a watermarked Campus Edge Server Kit (.zip) with a signed 14-day Offline License Lease.
+
+    Strictly gated to `SCHOOL_ADMIN` / `SUPER_ADMIN` of an ACTIVE paid Enterprise tenant
+    (or a tenant explicitly granted `edge_kit_entitled = TRUE` by Platform Super-Admin).
+    """
+    ent = await enforce_campus_edge_entitlement(tenant.tenant_id)
+    issuer_email = (user.email or user.username or "admin@institution").strip()
+
+    lease = mint_edge_license_lease_jwt(
+        tenant_id=tenant.tenant_id,
+        tenant_slug=tenant.slug,
+        plan_code=str(ent.get("plan_code") or "ENTERPRISE"),
+        subscription_status="ACTIVE",
+        issued_by_email=issuer_email,
+        lease_days=14,
+    )
+
+    zip_bytes, sha256_hex, _files = build_campus_edge_kit_zip(license_watermark=lease)
+
+    await record_edge_kit_issuance(
+        tenant_id=tenant.tenant_id,
+        tenant_slug=tenant.slug,
+        kit_jti=lease["kit_jti"],
+        action="PROVISION",
+        plan_code=lease["plan_code"],
+        subscription_status=lease["subscription_status"],
+        issued_by_user_id=user.user_id,
+        issued_by_email=issuer_email,
+        kit_sha256=sha256_hex,
+        issued_at=lease["issued_at"],
+        expires_at=lease["expires_at"],
+    )
+
+    safe_slug = re.sub(r"[^a-z0-9-]+", "-", tenant.slug.lower()).strip("-") or "campus"
+    download_filename = f"campus-edge-kit-{safe_slug}.zip"
+
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{download_filename}"',
+            "Content-Length": str(len(zip_bytes)),
+            "X-Checksum-SHA256": sha256_hex,
+            "X-Edge-Kit-JTI": lease["kit_jti"],
+            "X-Edge-Lease-Expires-At": lease["expires_at"],
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store, private",
+        },
+    )

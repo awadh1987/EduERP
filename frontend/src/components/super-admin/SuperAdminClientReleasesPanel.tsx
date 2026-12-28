@@ -22,6 +22,7 @@ interface ClientReleaseRow {
   min_os_requirements?: string | null;
   is_published: boolean;
   is_latest: boolean;
+  requires_active_subscription?: boolean;
   download_count: number;
   download_url?: string | null;
   created_at?: string;
@@ -68,6 +69,7 @@ export default function SuperAdminClientReleasesPanel() {
     sha256_checksum: "",
     is_published: true,
     is_latest: true,
+    requires_active_subscription: true,
   });
 
   const loadReleases = useCallback(async () => {
@@ -139,6 +141,7 @@ export default function SuperAdminClientReleasesPanel() {
       if (form.min_os_requirements.trim()) fd.append("min_os_requirements", form.min_os_requirements.trim());
       fd.append("is_published", String(form.is_published));
       fd.append("is_latest", String(form.is_latest));
+      fd.append("requires_active_subscription", String(form.requires_active_subscription));
 
       if (sourceMode === "upload" && file) {
         fd.append("file", file);
@@ -190,6 +193,27 @@ export default function SuperAdminClientReleasesPanel() {
       await loadReleases();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to toggle publication.");
+    }
+  }
+
+  async function handleToggleSubscriptionGate(row: ClientReleaseRow) {
+    setNotice(null);
+    setError(null);
+    const nextVal = !(row.requires_active_subscription ?? true);
+    try {
+      await clientApiFetch(`/api/v1/super-admin/client-releases/${encodeURIComponent(row.id)}`, {
+        method: "PATCH",
+        locale,
+        body: JSON.stringify({ requires_active_subscription: nextVal }),
+      });
+      setNotice(
+        isAr
+          ? `تم تحديث شارة اشتراك المنشأة للإصدار ${row.version}.`
+          : `Updated subscription badge requirement for ${row.version}.`,
+      );
+      await loadReleases();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to update subscription gate.");
     }
   }
 
@@ -275,12 +299,12 @@ export default function SuperAdminClientReleasesPanel() {
             🌐 {isAr ? "معاينة مركز التحميل (/downloads)" : "Preview /downloads Hub"}
           </Link>
           {builtInKit && (
-            <a
-              href={builtInKit.download_url}
-              className="rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700"
-            >
-              ⬇️ {isAr ? `حزمة Edge المدمجة (${formatSize(builtInKit.file_size_bytes)})` : `Built-in Edge Kit (${formatSize(builtInKit.file_size_bytes)})`}
-            </a>
+            <span className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+              🔒{" "}
+              {isAr
+                ? `حزمة خادم الحرم v${builtInKit.version} مقفلة لباقة Enterprise (${formatSize(builtInKit.file_size_bytes)})`
+                : `Campus Edge Kit v${builtInKit.version} Enterprise-Gated (${formatSize(builtInKit.file_size_bytes)})`}
+            </span>
           )}
         </div>
       </div>
@@ -508,6 +532,20 @@ export default function SuperAdminClientReleasesPanel() {
               />
               <span>{isAr ? "اعتماد كأحدث إصدار لهذه المنصة" : "Mark as Latest for platform"}</span>
             </label>
+            <label className="flex items-center gap-2 font-semibold">
+              <input
+                type="checkbox"
+                checked={form.requires_active_subscription}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, requires_active_subscription: e.target.checked }))
+                }
+              />
+              <span>
+                {isAr
+                  ? "يتطلب اشتراك منشأة ساري (requires_active_subscription)"
+                  : "Requires Active Institution Subscription"}
+              </span>
+            </label>
           </div>
 
           <button
@@ -550,8 +588,8 @@ export default function SuperAdminClientReleasesPanel() {
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                   {isAr
-                    ? "لا توجد إصدارات .apk أو .exe مرفوعة بعد. حزمة خادم الحرم campus-edge-kit.zip المدمجة متاحة تلقائياً على /downloads."
-                    : "No .apk or .exe releases uploaded yet. The built-in campus-edge-kit.zip is automatically live on /downloads."}
+                    ? "لا توجد إصدارات .apk أو .exe مرفوعة بعد. حزمة خادم الحرم المحلي متاحة حصرياً عبر لوحة إدارة المنشآت المشتركة بباقة Enterprise."
+                    : "No .apk or .exe releases uploaded yet. Campus Edge Server Kits are provisioned exclusively inside Enterprise institution dashboards."}
                 </td>
               </tr>
             ) : (
@@ -602,15 +640,39 @@ export default function SuperAdminClientReleasesPanel() {
                     {r.download_count.toLocaleString()}
                   </td>
                   <td className="px-4 py-3">
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                        r.is_published
-                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-200"
-                          : "bg-slate-100 text-slate-500 dark:bg-slate-800"
-                      }`}
-                    >
-                      {r.is_published ? (isAr ? "منشور" : "PUBLISHED") : isAr ? "مخفي" : "DRAFT"}
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                          r.is_published
+                            ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-200"
+                            : "bg-slate-100 text-slate-500 dark:bg-slate-800"
+                        }`}
+                      >
+                        {r.is_published ? (isAr ? "منشور" : "PUBLISHED") : isAr ? "مخفي" : "DRAFT"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleSubscriptionGate(r)}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
+                          (r.requires_active_subscription ?? true)
+                            ? "bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-200"
+                            : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-slate-800"
+                        }`}
+                        title={
+                          isAr
+                            ? "تبديل شارة تطلب اشتراك منشأة ساري"
+                            : "Toggle requires_active_subscription badge"
+                        }
+                      >
+                        {(r.requires_active_subscription ?? true)
+                          ? isAr
+                            ? "🔐 يتطلب اشتراكاً سارياً"
+                            : "🔐 Active Sub Required"
+                          : isAr
+                            ? "🌐 بدون شارة اشتراك"
+                            : "🌐 Public Client"}
+                      </button>
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1.5">

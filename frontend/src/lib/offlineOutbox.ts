@@ -1,6 +1,25 @@
 "use client";
 
 import { clientApiFetch } from "@/lib/api";
+import {
+  clearOfflineLease,
+  evaluateOfflineLease,
+  haltOfflineLease,
+  OFFLINE_LEASE_EVENT,
+  OFFLINE_LEASE_MAX_DAYS,
+  recordAuthenticatedOfflineLease,
+  type OfflineLeaseEvaluation,
+} from "@/lib/offlineLease";
+
+export {
+  clearOfflineLease,
+  evaluateOfflineLease,
+  haltOfflineLease,
+  OFFLINE_LEASE_EVENT,
+  OFFLINE_LEASE_MAX_DAYS,
+  recordAuthenticatedOfflineLease,
+  type OfflineLeaseEvaluation,
+};
 
 export const OFFLINE_OUTBOX_DB_NAME = "eduerp_offline_outbox";
 export const OFFLINE_OUTBOX_STORE = "mutations";
@@ -114,6 +133,15 @@ export async function enqueueOfflineMutation(
   input: EnqueueOfflineMutationInput,
 ): Promise<OfflineOutboxItem> {
   const tenantSlug = normalizeTenantSlug(input.tenant_slug);
+  const leaseEval = evaluateOfflineLease(tenantSlug);
+  if (!leaseEval.allowed) {
+    const errMsg =
+      (input.locale === "en" ? leaseEval.message_en : leaseEval.message_ar) ||
+      leaseEval.message_en ||
+      "Offline queuing is halted until you re-authenticate with an active subscription.";
+    throw new Error(errMsg);
+  }
+
   const uuid = input.idempotencyKey || generateUuidV7();
   const item: OfflineOutboxItem = {
     id: uuid,
@@ -283,11 +311,46 @@ export async function replayOfflineOutbox(tenantSlug?: string): Promise<ReplayOu
           body: item.body,
         });
 
-        // 2xx or 409 idempotent replay duplicate -> remove from outbox
+        // 2xx or 409 idempotent replay duplicate -> remove from outbox and refresh 14-day lease
         if (res.ok || res.status === 409) {
+          recordAuthenticatedOfflineLease(slug);
           await removeOfflineMutation(item.id, slug);
           syncedCount += 1;
           continue;
+        }
+
+        // 401 Unauthorized or 402 Payment Required -> halt offline queuing & replay immediately
+        if (res.status === 401 || res.status === 402) {
+          let errMsg =
+            res.status === 401
+              ? "Session expired (401). Re-authenticate online."
+              : "Active paid subscription required (402). Renew in /billing.";
+          try {
+            const parsed = await res.json();
+            if (typeof parsed?.detail === "string") {
+              errMsg = parsed.detail;
+            } else if (parsed?.detail && typeof parsed.detail === "object") {
+              errMsg =
+                (item.locale === "ar" ? parsed.detail.message_ar : parsed.detail.message_en) ||
+                parsed.detail.message_en ||
+                errMsg;
+            }
+          } catch {
+            // ignore parse errors
+          }
+          haltOfflineLease(
+            slug,
+            res.status === 401 ? "UNAUTHORIZED_401" : "PAYMENT_REQUIRED_402",
+            errMsg,
+          );
+          await updateOutboxItem({
+            ...nextAttempt,
+            status: "FAILED",
+            lastError: errMsg,
+          });
+          failedCount += 1;
+          dispatchOutboxChanged(slug);
+          break;
         }
 
         // Transient gateway/service outage -> stop replay and retry on next reconnect

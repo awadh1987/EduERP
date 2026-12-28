@@ -72,6 +72,7 @@ export interface SchoolTenantSummary {
   db_name: string;
   status: "PROVISIONING" | "ACTIVE" | "SUSPENDED" | "ARCHIVED";
   hide_platform_branding: boolean;
+  edge_kit_entitled?: boolean;
   storage_quota_mb: number;
   currency_code?: string;
   created_at: string;
@@ -283,6 +284,7 @@ export default function SuperAdminDashboard({
     currency_code: "USD",
     storage_quota_mb: 5120,
     hide_platform_branding: false,
+    edge_kit_entitled: false,
   });
   const [editTenantBusy, setEditTenantBusy] = useState(false);
   const [editTenantError, setEditTenantError] = useState<string | null>(null);
@@ -566,7 +568,31 @@ export default function SuperAdminDashboard({
       currency_code: school.currency_code || "USD",
       storage_quota_mb: school.storage_quota_mb || 5120,
       hide_platform_branding: Boolean(school.hide_platform_branding),
+      edge_kit_entitled: Boolean(school.edge_kit_entitled),
     });
+  }
+
+  async function handleToggleEdgeKitEntitlement(school: SchoolTenantSummary) {
+    setOpsBanner(null);
+    setOpsError(null);
+    const nextVal = !Boolean(school.edge_kit_entitled);
+    try {
+      await clientApiFetch(`/api/v1/super-admin/tenants/${encodeURIComponent(school.slug)}`, {
+        method: "PATCH",
+        locale,
+        body: JSON.stringify({ edge_kit_entitled: nextVal }),
+      });
+      setSchools((prev) =>
+        prev.map((s) => (s.slug === school.slug ? { ...s, edge_kit_entitled: nextVal } : s)),
+      );
+      setOpsBanner(
+        isAr
+          ? `${nextVal ? "تم تفعيل" : "تم إيقاف"} رخصة خادم الحرم المحلي للمنشأة (${school.slug}).`
+          : `${nextVal ? "Enabled" : "Disabled"} Campus Edge Entitlement for "${school.slug}".`,
+      );
+    } catch (err: unknown) {
+      setOpsError(err instanceof Error ? err.message : "Failed to update Campus Edge entitlement.");
+    }
   }
 
   async function handleSaveTenantEdit() {
@@ -586,6 +612,7 @@ export default function SuperAdminDashboard({
           currency_code: editTenantForm.currency_code.trim().toUpperCase(),
           storage_quota_mb: Number(editTenantForm.storage_quota_mb) || 5120,
           hide_platform_branding: editTenantForm.hide_platform_branding,
+          edge_kit_entitled: editTenantForm.edge_kit_entitled,
         }),
       });
       await refreshTenants();
@@ -1542,6 +1569,28 @@ export default function SuperAdminDashboard({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={() => void handleToggleEdgeKitEntitlement(school)}
+                              title={
+                                isAr
+                                  ? "تفعيل رخصة خادم الحرم المحلي · Campus Edge Entitlement"
+                                  : "Campus Edge Entitlement · تفعيل رخصة خادم الحرم المحلي"
+                              }
+                              className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                                school.edge_kit_entitled
+                                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+                                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-white/15 dark:bg-slate-800 dark:text-slate-300"
+                              }`}
+                            >
+                              {school.edge_kit_entitled
+                                ? isAr
+                                  ? "🖥️ رخصة Edge مفعّلة ✓"
+                                  : "🖥️ Campus Edge ON ✓"
+                                : isAr
+                                  ? "🔒 تفعيل رخصة خادم الحرم المحلي"
+                                  : "🔒 Campus Edge Entitlement"}
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => void openPolicyDrawer(school)}
                               className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
                             >
@@ -1715,6 +1764,22 @@ export default function SuperAdminDashboard({
         <label htmlFor="sa-edit-tenant-hide-branding" className="flex items-center gap-2 text-xs">
           <input id="sa-edit-tenant-hide-branding" name="edit_hide_platform_branding" type="checkbox" checked={editTenantForm.hide_platform_branding} onChange={(e) => setEditTenantForm({ ...editTenantForm, hide_platform_branding: e.target.checked })} />
           <span>{isAr ? "إخفاء شعار المنصة (White-Label)" : "Hide Platform Branding (White-Label)"}</span>
+        </label>
+        <label htmlFor="sa-edit-tenant-edge-kit-entitled" className="flex items-center gap-2 text-xs font-semibold">
+          <input
+            id="sa-edit-tenant-edge-kit-entitled"
+            name="edit_edge_kit_entitled"
+            type="checkbox"
+            checked={editTenantForm.edge_kit_entitled}
+            onChange={(e) =>
+              setEditTenantForm({ ...editTenantForm, edge_kit_entitled: e.target.checked })
+            }
+          />
+          <span>
+            {isAr
+              ? "تفعيل رخصة خادم الحرم المحلي · Campus Edge Entitlement"
+              : "Campus Edge Entitlement · تفعيل رخصة خادم الحرم المحلي"}
+          </span>
         </label>
       </CrudModal>
 

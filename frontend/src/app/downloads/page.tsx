@@ -5,9 +5,9 @@ import DownloadsHubClient from "@/components/public/DownloadsHubClient";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "مركز التحميل والتشغيل المحلي | Downloads & Offline Edge Hub",
+  title: "مركز تحميل التطبيقات | Client Downloads Hub",
   description:
-    "Install offline-first PWA, download verified Android (.apk) and Windows (.exe) clients, and deploy the Campus Edge Server Kit (.zip).",
+    "Install the offline-ready EduCloud ERP PWA and verified Android (.apk) and Windows (.exe) client apps for active subscribed institutions.",
 };
 
 export default function DownloadsPage() {

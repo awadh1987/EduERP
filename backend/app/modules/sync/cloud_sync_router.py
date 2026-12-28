@@ -31,6 +31,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.edge_license import (
+    enforce_campus_edge_entitlement,
+    enforce_sync_push_active_subscription,
+    mint_edge_license_lease_jwt,
+    record_edge_kit_issuance,
+    verify_edge_license_lease_jwt,
+)
 from app.core.security import AuthenticatedUser, require_permission, set_pg_audit_actor
 from app.core.state_machines import validate_invoice_transition
 from app.core.tenancy import (
@@ -49,6 +56,7 @@ from app.modules.finance.gl_service import (
 )
 
 cloud_sync_router = APIRouter(prefix="/api/v1/sync", tags=["Offline Edge Sync"])
+edge_node_lease_router = APIRouter(prefix="/api/v1/edge-node", tags=["Campus Edge License Lease"])
 
 ALLOWED_SYNC_TABLES = frozenset(
     {
@@ -115,6 +123,12 @@ class EdgeNodeRegisterRequest(BaseModel):
 
 class EdgeNodeStatusUpdate(BaseModel):
     status: Literal["ACTIVE", "PAUSED", "REVOKED"]
+
+
+class EdgeLeaseRenewRequest(BaseModel):
+    lease_token: str | None = None
+    edge_node_id: str | None = Field(default=None, max_length=64)
+    software_version: str | None = Field(default=None, max_length=32)
 
 
 # ------------------------------------------------------------------
@@ -838,6 +852,7 @@ async def push_edge_sync_batch(
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    x_edge_license_lease: str | None = Header(default=None, alias="X-Edge-License-Lease"),
 ) -> dict[str, Any]:
     """Ingests Campus Edge outbox events deterministically and returns Cloud delta events."""
     if payload.edge_node_id != edge_node["node_identifier"]:
@@ -845,6 +860,17 @@ async def push_edge_sync_batch(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Body edge_node_id does not match authenticated X-Edge-Node-Id header.",
         )
+
+    # Strictly enforce live active subscription status on every Cloud sync push (HTTP 402 when expired/suspended)
+    await enforce_sync_push_active_subscription(tenant.tenant_id)
+
+    if x_edge_license_lease and x_edge_license_lease.strip():
+        lease_claims = verify_edge_license_lease_jwt(x_edge_license_lease.strip(), allow_expired=False)
+        if str(lease_claims.get("tenant_id")) != str(tenant.tenant_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Campus Edge license lease does not match target tenant.",
+            )
 
     accepted_event_ids: list[str] = []
     duplicate_event_ids: list[str] = []
@@ -1162,3 +1188,81 @@ async def update_edge_node_status(
             )
         await control_db.commit()
     return dict(row)
+
+
+# ------------------------------------------------------------------
+# Campus Edge 14-Day Offline License Lease Renewal (`POST /api/v1/edge-node/renew-lease`)
+# ------------------------------------------------------------------
+@edge_node_lease_router.post("/renew-lease")
+async def renew_campus_edge_license_lease(
+    payload: EdgeLeaseRenewRequest | None = None,
+    authorization: str | None = Header(default=None),
+    x_edge_license_lease: str | None = Header(default=None, alias="X-Edge-License-Lease"),
+    x_tenant_slug: str | None = Header(default=None, alias="X-Tenant-Slug"),
+) -> dict[str, Any]:
+    """Renews a signed 14-day Campus Edge Offline License Lease against live cloud billing state.
+
+    - Cryptographically verifies the submitted `EDGE_LICENSE_LEASE_TOKEN` (`401` on invalid signature).
+    - Queries live `erp_control_plane` tenant & subscription status:
+        * Returns `HTTP 402 Payment Required` immediately if tenant is `SUSPENDED` or subscription
+          is `EXPIRED` / `SUSPENDED` / `PAST_DUE` / `UNPAID` / `CANCELLED` / `READ_ONLY_GRACE`.
+        * Returns `HTTP 403 Forbidden` if tenant plan is no longer entitled to Campus Edge.
+    - When `ACTIVE` and entitled, mints and logs a fresh 14-day signed lease JWT.
+    """
+    raw_token = (
+        (payload.lease_token if payload and payload.lease_token else None)
+        or x_edge_license_lease
+        or (
+            authorization.split(" ", 1)[1].strip()
+            if authorization and authorization.lower().startswith("bearer ")
+            else None
+        )
+    )
+    if not raw_token or not raw_token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing EDGE_LICENSE_LEASE_TOKEN for lease renewal.",
+        )
+
+    # Verify cryptographic signature first (forged/tampered tokens -> 401)
+    claims = verify_edge_license_lease_jwt(raw_token.strip(), allow_expired=True)
+    claim_tenant_id = str(claims["tenant_id"])
+    claim_slug = str(claims["tenant_slug"]).strip().lower()
+
+    if x_tenant_slug and x_tenant_slug.strip().lower() != claim_slug:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="X-Tenant-Slug does not match the signed Campus Edge license lease.",
+        )
+
+    # Enforce live control-plane subscription & entitlement state (returns 402 when suspended/expired/past_due)
+    ent = await enforce_campus_edge_entitlement(claim_tenant_id)
+
+    renewed = mint_edge_license_lease_jwt(
+        tenant_id=claim_tenant_id,
+        tenant_slug=claim_slug,
+        plan_code=str(ent.get("plan_code") or claims.get("plan_code") or "ENTERPRISE"),
+        subscription_status="ACTIVE",
+        issued_by_email=claims.get("issued_by_email"),
+        lease_days=14,
+    )
+
+    await record_edge_kit_issuance(
+        tenant_id=claim_tenant_id,
+        tenant_slug=claim_slug,
+        kit_jti=renewed["kit_jti"],
+        action="RENEW",
+        plan_code=renewed["plan_code"],
+        subscription_status=renewed["subscription_status"],
+        issued_by_user_id=None,
+        issued_by_email=claims.get("issued_by_email") or (payload.edge_node_id if payload else None),
+        kit_sha256=None,
+        issued_at=renewed["issued_at"],
+        expires_at=renewed["expires_at"],
+    )
+
+    return {
+        "status": "renewed",
+        "previous_kit_jti": claims.get("kit_jti"),
+        **renewed,
+    }

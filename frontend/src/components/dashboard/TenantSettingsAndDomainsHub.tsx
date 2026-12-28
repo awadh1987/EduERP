@@ -89,6 +89,27 @@ interface DatabaseStatusPayload {
   db_size_mb: number;
   latency_ms: number;
   external_db_active: boolean;
+  edge_kit_entitlement?: {
+    entitled: boolean;
+    can_provision_role: boolean;
+    reason_code: string;
+    plan_code: string;
+    plan_name_ar?: string;
+    plan_name_en?: string;
+    subscription_status: string;
+    edge_kit_entitled: boolean;
+    lease_duration_days: number;
+    message_ar?: string;
+    message_en?: string;
+    latest_issuance?: {
+      kit_jti: string;
+      action: string;
+      plan_code: string;
+      issued_by_email: string | null;
+      issued_at: string;
+      expires_at: string;
+    } | null;
+  };
   backup_badge: {
     enabled: boolean;
     encryption: string;
@@ -168,6 +189,7 @@ export default function TenantSettingsAndDomainsHub({
   // Database telemetry state
   const [dbStatus, setDbStatus] = useState<DatabaseStatusPayload | null>(null);
   const [dbLoading, setDbLoading] = useState(false);
+  const [provisioningEdgeKit, setProvisioningEdgeKit] = useState(false);
 
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyRow[]>([]);
@@ -492,6 +514,66 @@ export default function TenantSettingsAndDomainsHub({
       setError(err instanceof Error ? err.message : "Failed to delete domain.");
     } finally {
       setDomainBusyId(null);
+    }
+  }
+
+  async function handleProvisionEdgeKit() {
+    setProvisioningEdgeKit(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/v1/tenant-settings/edge-node/provision-kit", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Accept-Language": locale,
+          "X-Requested-With": "school-erp-web",
+        },
+      });
+      if (!res.ok) {
+        let msg = `Request failed (${res.status})`;
+        try {
+          const err = await res.json();
+          if (typeof err?.detail === "string") {
+            msg = err.detail;
+          } else if (err?.detail && typeof err.detail === "object") {
+            msg =
+              (isAr ? err.detail.message_ar : err.detail.message_en) ||
+              err.detail.message_en ||
+              msg;
+          }
+        } catch {
+          // ignore parse error
+        }
+        throw new Error(msg);
+      }
+
+      const blob = await res.blob();
+      const kitJti = res.headers.get("X-Edge-Kit-JTI") || "";
+      const expiresAt = res.headers.get("X-Edge-Lease-Expires-At") || "";
+      const cd = res.headers.get("Content-Disposition") || "";
+      const match = cd.match(/filename="?([^"]+)"?/i);
+      const filename = match?.[1] || `campus-edge-kit-${dbStatus?.tenant_slug || brand.slug || "campus"}.zip`;
+
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+
+      setNotice(
+        isAr
+          ? `✅ تم توليد وتحميل حزمة خادم الحرم المحلي المرخّصة (${filename}) برخصة 14 يوماً (JTI: ${kitJti.slice(0, 8)}… — تنتهي ${expiresAt.slice(0, 10)}).`
+          : `✅ Provisioned & downloaded licensed Campus Edge Kit (${filename}) with 14-day lease (JTI: ${kitJti.slice(0, 8)}…, expires ${expiresAt.slice(0, 10)}).`,
+      );
+      await loadDbStatus();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to provision Campus Edge Kit.");
+    } finally {
+      setProvisioningEdgeKit(false);
     }
   }
 
@@ -1567,6 +1649,91 @@ export default function TenantSettingsAndDomainsHub({
                 </div>
                 <div className="mt-1 text-[10px] text-emerald-700/80 dark:text-emerald-300/80">
                   {dbStatus.backup_badge.storage_provider} • {dbStatus.backup_badge.retention_days}d retention
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Licensed Campus Edge Local Server Kit Provisioning (Phase P9.1) */}
+          {dbStatus?.edge_kit_entitlement && (
+            <div
+              className={`mt-4 rounded-2xl border p-5 ${
+                dbStatus.edge_kit_entitlement.entitled
+                  ? "border-indigo-300/80 bg-indigo-50/60 dark:border-indigo-500/35 dark:bg-indigo-950/30"
+                  : "border-amber-300/70 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20"
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="max-w-2xl space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      {dbStatus.edge_kit_entitlement.entitled
+                        ? isAr
+                          ? "📦 حزمة خادم الحرم المحلي المرخّصة (Campus Edge Kit)"
+                          : "📦 Licensed Campus Edge Local Server Kit"
+                        : isAr
+                          ? "🔒 خادم الحرم المحلي (يتطلب باقة Enterprise مفعّلة)"
+                          : "🔒 Campus Edge Local Server (Enterprise Subscription Required)"}
+                    </h3>
+                    <span className="rounded-full bg-white px-2.5 py-0.5 font-mono text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200 dark:bg-slate-900 dark:text-indigo-300 dark:ring-indigo-500/30">
+                      {dbStatus.edge_kit_entitlement.plan_code} · {dbStatus.edge_kit_entitlement.subscription_status}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    {dbStatus.edge_kit_entitlement.entitled
+                      ? isAr
+                        ? "حزمة تشغيل محلي داخل شبكة المنشأة (LAN) موسوماً ببيانات منشأتك ومزوّداً برخصة رقمية موقّعة لمدة 14 يوماً تتجدد تلقائياً مع استمرار اشتراكك السحابي."
+                        : "Per-institution watermarked LAN continuity kit containing a cryptographically signed 14-day Offline License Lease that auto-renews while your cloud subscription remains active."
+                      : isAr
+                        ? dbStatus.edge_kit_entitlement.message_ar ||
+                          "رخصة خادم الحرم المحلي مقفلة على هذه الباقة. يرجى الترقية إلى باقة Enterprise."
+                        : dbStatus.edge_kit_entitlement.message_en ||
+                          "Campus Edge Kit is locked on your current plan. Upgrade to Enterprise in /billing."}
+                  </p>
+                  {dbStatus.edge_kit_entitlement.latest_issuance && (
+                    <div className="pt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {isAr ? "آخر إصدار مرخّص:" : "Latest licensed lease:"}{" "}
+                      <span>JTI {dbStatus.edge_kit_entitlement.latest_issuance.kit_jti.slice(0, 12)}…</span>
+                      {" · "}
+                      <span>
+                        {isAr ? "ينتهي" : "Expires"}{" "}
+                        {dbStatus.edge_kit_entitlement.latest_issuance.expires_at.slice(0, 10)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {dbStatus.edge_kit_entitlement.entitled &&
+                  dbStatus.edge_kit_entitlement.can_provision_role ? (
+                    <button
+                      type="button"
+                      disabled={provisioningEdgeKit}
+                      onClick={() => void handleProvisionEdgeKit()}
+                      className="rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {provisioningEdgeKit
+                        ? isAr
+                          ? "جاري توقيع وتجهيز الحزمة..."
+                          : "Signing & Packaging Kit..."
+                        : isAr
+                          ? "📦 تحميل حزمة خادم الحرم المحلي المرخصة (Campus Edge Kit)"
+                          : "📦 Download Licensed Campus Edge Kit"}
+                    </button>
+                  ) : !dbStatus.edge_kit_entitlement.entitled ? (
+                    <a
+                      href="/billing"
+                      className="rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-amber-700"
+                    >
+                      🚀 {isAr ? "الترقية إلى باقة Enterprise" : "Upgrade to Enterprise"}
+                    </a>
+                  ) : (
+                    <span className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                      {isAr
+                        ? "التحميل مقتصر على مدير المنشأة (SCHOOL_ADMIN)"
+                        : "Download restricted to SCHOOL_ADMIN"}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
