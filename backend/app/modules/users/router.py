@@ -1570,6 +1570,11 @@ async def admin_update_user(
             {"uid": uid_str},
         )
     ).mappings().one()
+    if payload.is_active is False:
+        from app.modules.facilities_security.facilities_security_router import (
+            revoke_active_passes_for_subject,
+        )
+        await revoke_active_passes_for_subject(db, user_id=uid_str, reason="USER_DEACTIVATED")
     await db.commit()
 
     if payload.is_active is False:

@@ -280,6 +280,10 @@ def resolve_confined_media_file_uri(
         return cleaned
 
     scope = scope_slug.strip().lower()
+    if cleaned.startswith(("http://", "https://")):
+        parsed_u = urlparse(cleaned)
+        cleaned = parsed_u.path or ""
+
     base_prefix = f"{MEDIA_BASE_URL.rstrip('/')}/{scope}/"
     if not cleaned.startswith(base_prefix):
         return None
@@ -288,24 +292,38 @@ def resolve_confined_media_file_uri(
     if not rel_part or ".." in rel_part or "\\" in rel_part or rel_part.startswith("/"):
         return None
 
-    root = (media_root or MEDIA_ROOT).resolve()
-    scope_dir = (root / scope).resolve()
-    if not scope_dir.is_relative_to(root):
-        return None
+    candidate_roots = [media_root] if media_root is not None else [MEDIA_ROOT]
+    if media_root is None:
+        env_root_raw = (os.getenv("MEDIA_ROOT") or "").strip()
+        if env_root_raw:
+            env_root = Path(env_root_raw)
+            if env_root != MEDIA_ROOT:
+                candidate_roots.append(env_root)
 
-    candidate = (scope_dir / rel_part).resolve()
-    if not candidate.is_relative_to(scope_dir) or not candidate.is_file():
-        return None
+    for raw_root in candidate_roots:
+        root = raw_root.resolve()
+        scope_dir = (root / scope).resolve()
+        if not scope_dir.is_relative_to(root):
+            continue
+        candidate = (scope_dir / rel_part).resolve()
+        if candidate.is_relative_to(scope_dir) and candidate.is_file():
+            return candidate.as_uri()
 
-    return candidate.as_uri()
+    return None
 
 
 def _build_confined_url_fetcher(scope_slug: str, media_root: Path | None = None):
     """Creates a WeasyPrint URL fetcher confined strictly to `MEDIA_ROOT/{scope_slug}` and `data:`."""
     from weasyprint import default_url_fetcher
 
-    root = (media_root or MEDIA_ROOT).resolve()
-    allowed_dir = (root / scope_slug.strip().lower()).resolve()
+    roots = [(media_root or MEDIA_ROOT).resolve()]
+    if media_root is None:
+        env_root_raw = (os.getenv("MEDIA_ROOT") or "").strip()
+        if env_root_raw:
+            env_r = Path(env_root_raw).resolve()
+            if env_r not in roots:
+                roots.append(env_r)
+    allowed_dirs = [(r / scope_slug.strip().lower()).resolve() for r in roots]
 
     def _fetcher(url: str) -> dict[str, Any]:
         parsed = urlparse(url)
@@ -313,7 +331,7 @@ def _build_confined_url_fetcher(scope_slug: str, media_root: Path | None = None)
             return default_url_fetcher(url)
         if parsed.scheme == "file":
             candidate = Path(parsed.path).resolve()
-            if not candidate.is_relative_to(allowed_dir):
+            if not any(candidate.is_relative_to(ad) for ad in allowed_dirs):
                 raise ValueError(
                     f"Blocked WeasyPrint local file access outside confined scope '{scope_slug}'."
                 )
@@ -321,6 +339,266 @@ def _build_confined_url_fetcher(scope_slug: str, media_root: Path | None = None)
         raise ValueError(f"Blocked external/disallowed URL scheme in PDF rendering: {parsed.scheme!r}")
 
     return _fetcher
+
+
+# ------------------------------------------------------------------
+# P16: Bilingual Humanizer, Room Deduplication, Bidi & SVG Crest Helpers
+# ------------------------------------------------------------------
+DOC_TYPE_BILINGUAL_BADGES: dict[str, str] = {
+    "CAMPUS_PASS_BADGE": "بطاقة الهوية وتصريح القاعة • Smart Campus & Exam ID",
+    "EXAM_PERMIT": "تصريح دخول الاختبار • Exam Entry Permit",
+    "EXAM_ENTRY_PERMIT": "تصريح دخول الاختبار • Exam Entry Permit",
+    "EXAM_DOOR_ROSTER": "كشف باب قاعة الاختبار • Exam Hall Door Roster",
+    "MASTER_TIMETABLE": "الجدول الدراسي المعتمد • Official Master Timetable",
+    "WEEKLY_TIMETABLE": "الجدول الأسبوعي المعتمد • Official Weekly Timetable",
+    "CLEARANCE_CERTIFICATE": "شهادة إخلاء طرف رسمية • Official Clearance Certificate",
+    "CLEARANCE_FORM": "شهادة إخلاء طرف رسمية • Official Clearance Certificate",
+    "ACADEMIC_TRANSCRIPT": "كشف الدرجات الرسمي • Official Academic Transcript",
+    "TRANSCRIPT": "كشف الدرجات الرسمي • Official Academic Transcript",
+    "GRADUATION_CERTIFICATE": "شهادة التخرج الرسمية • Official Graduation Certificate",
+    "ENROLLMENT_VERIFICATION": "شهادة قيد رسمية • Official Enrollment Certificate",
+    "ENROLLMENT_CERTIFICATE": "شهادة قيد رسمية • Official Enrollment Certificate",
+    "TRANSFER_LETTER": "شهادة انتقال رسمية • Official Transfer Certificate",
+    "TRANSFER_CERTIFICATE": "شهادة انتقال رسمية • Official Transfer Certificate",
+    "GOOD_STANDING_CERTIFICATE": "شهادة حسن سيرة وسلوك • Certificate of Good Standing",
+    "PAYROLL_SHEET": "كشف مسير الرواتب • Monthly Payroll Sheet",
+    "ACADEMIC_HR_PAYROLL_SHEET": "كشف مسير الرواتب • Monthly Payroll Sheet",
+    "HR_PAYROLL_REGISTER": "كشف مسير الرواتب • Monthly Payroll Sheet",
+    "PAYSLIP": "قسيمة راتب • Official Payslip",
+    "ACADEMIC_HR_PAYSLIP": "قسيمة راتب • Official Payslip",
+    "HR_PAYSLIP": "قسيمة راتب • Official Payslip",
+    "ASSET_REGISTER": "سجل الأصول الثابتة • Fixed Asset Register",
+    "FIXED_ASSETS_REGISTER": "سجل الأصول الثابتة • Fixed Asset Register",
+    "ROOM_QR_PLAQUE": "لوحة بلاغات الصيانة الذكية • Smart Room QR Plaque",
+    "ROOM_QR_MAINTENANCE_PLAQUE": "لوحة بلاغات الصيانة الذكية • Smart Room QR Plaque",
+    "VISITOR_GATE_PASS": "تصريح دخول زائر • Campus Visitor Pass",
+    "TRANSPORT_MANIFEST": "كشف ركاب النقل • Transport Passenger Manifest",
+    "BUDGET_VARIANCE_REPORT": "تقرير الموازنة والأداء المالي • Budget vs. Actual Report",
+    "FEE_RECEIPT": "سند قبض مالي رسمي • Official Fee Receipt",
+    "INVOICE": "فاتورة رسوم رسمية • Official Tuition Invoice",
+    "FEE_INVOICE": "فاتورة رسوم رسمية • Official Tuition Invoice",
+    "ATTENDANCE_MATRIX": "كشف الحضور والغياب • Attendance Matrix Report",
+    "LIBRARY_BARCODE_LABELS": "ملصقات باركود المكتبة • Library Barcode Labels",
+    "CURRICULUM_MAP": "خطة المنهج الدراسي • Official Curriculum Syllabus",
+    "OFFICIAL_DOCUMENT": "وثيقة رسمية معتمدة • Official Institutional Document",
+}
+
+ENUM_VALUE_BILINGUAL_MAP: dict[str, str] = {
+    "ACTIVE": "ساري / نشط (Active)",
+    "SUSPENDED": "موقوف (Revoked)",
+    "REVOKED": "موقوف (Revoked)",
+    "EXPIRED": "منتهي الصلاحية (Expired)",
+    "STUDENT": "طالب منتظم (Student)",
+    "STAFF": "هيئة تدريس / موظف (Faculty & Staff)",
+    "TEACHER": "هيئة تدريس / موظف (Faculty & Staff)",
+    "LECTURER": "هيئة تدريس / موظف (Faculty & Staff)",
+    "FACULTY": "هيئة تدريس / موظف (Faculty & Staff)",
+    "VISITOR": "زائر مصرح (Authorized Visitor)",
+    "VEHICLE": "مركبة مصرحة (Authorized Vehicle)",
+    "EARLY_EXIT": "خروج مبكر مصرح (Approved Early Exit)",
+    "POSTED": "مرحّل مالياً (Posted to GL)",
+    "CLEARED": "مكتمل ومعتمد (Cleared)",
+    "COMPLETED": "مكتمل ومعتمد (Cleared)",
+    "APPROVED_COMPLETED": "مكتمل ومعتمد (Cleared)",
+    "APPROVED": "معتمد (Approved)",
+    "VALID": "ساري ومعتمد (Valid)",
+    "CLEAR": "مؤهل للدخول (Clear)",
+    "ELIGIBLE": "مؤهل للدخول (Eligible)",
+    "FINANCIAL_HOLD": "إيقاف مالي (Financial Hold)",
+    "ATTENDANCE_DN": "حرمان غياب (Attendance DN)",
+    "DEPRIVED_DN": "حرمان غياب (Attendance DN)",
+    "ON_HOLD": "موقوف لوجود ذمم / عهد (On Hold)",
+    "PENDING": "قيد المراجعة (Pending)",
+    "PENDING_STATIONS": "قيد استكمال الجهات (Pending Stations)",
+    "IN_PROGRESS": "قيد الإجراء (In Progress)",
+    "DRAFT": "مسودة (Draft)",
+    "PUBLISHED": "منشور ومعتمد (Published)",
+    "CANCELLED": "ملغى (Cancelled)",
+    "PAID": "مدفوع بالكامل (Paid)",
+    "PARTIAL": "مدفوع جزئياً (Partial)",
+    "OVERDUE": "متأخر السداد (Overdue)",
+    "OPERATIONAL": "يعمل بكفاءة (Operational)",
+    "UNDER_MAINTENANCE": "تحت الصيانة (Under Maintenance)",
+    "DAMAGED": "تالف (Damaged)",
+    "RETIRED": "مستبعد / مكهّن (Retired)",
+    "FULL_TIME": "دوام كامل (Full-Time)",
+    "PART_TIME": "دوام جزئي (Part-Time)",
+    "VISITING_HOURLY": "محاضر زائر بالساعة (Visiting Hourly)",
+    "CONTRACTOR": "متعاقد (Contractor)",
+    "ACADEMIC_FACULTY": "عضو هيئة تدريس (Academic Faculty)",
+    "ADMIN_STAFF": "كادر إداري (Admin Staff)",
+    "LAB_EQUIPMENT": "أجهزة معملية (Lab Equipment)",
+    "IT_HARDWARE": "أجهزة تقنية وحاسوب (IT Hardware)",
+    "FURNITURE": "أثاث وتجهيزات (Furniture)",
+    "HVAC": "تكييف وتبريد (HVAC)",
+    "PROJECTOR_AV": "صوتيات وبروجكتر (AV / Projector)",
+    "VEHICLE_FLEET": "أسطول النقل (Fleet Vehicle)",
+    "LECTURE_HALL": "قاعة محاضرات (Lecture Hall)",
+    "EXAM_HALL": "قاعة اختبارات (Exam Hall)",
+    "CLASSROOM": "فصل دراسي (Classroom)",
+    "LAB": "مختبر عملي (Laboratory)",
+    "SCIENCE_LAB": "مختبر علمي (Science Lab)",
+    "COMPUTER_LAB": "معمل حاسوب (Computer Lab)",
+    "AUDITORIUM": "مدرج رئيسي (Auditorium)",
+    "LIBRARY": "مكتبة (Library)",
+    "ROUND_TRIP": "ذهاب وإياب (Round Trip)",
+    "PICKUP_ONLY": "ذهاب فقط (Pickup Only)",
+    "DROPOFF_ONLY": "إياب فقط (Dropoff Only)",
+    "PARENT": "ولي أمر (Parent)",
+    "VENDOR": "مورد / مقاول (Vendor)",
+    "GUEST": "ضيف رسمي (Official Guest)",
+    "CHIEF_INVIGILATOR": "رئيس لجنة (Chief Invigilator)",
+    "INVIGILATOR": "مراقب قاعة (Invigilator)",
+    "PROCTOR": "مراقب قاعة (Invigilator)",
+    "OVER_BUDGET": "تجاوز الموازنة (Over Budget)",
+    "NEAR_LIMIT_85": "قريب من الحد (Near Limit)",
+    "ON_TRACK": "ضمن الموازنة (On Track)",
+    "WITHIN_BUDGET": "ضمن الموازنة (On Track)",
+}
+
+_COMPACT_SINGLE_PAGE_DOC_TYPES = {
+    "CAMPUS_PASS_BADGE",
+    "EXAM_PERMIT",
+    "EXAM_ENTRY_PERMIT",
+    "VISITOR_GATE_PASS",
+    "ROOM_QR_PLAQUE",
+    "ROOM_QR_MAINTENANCE_PLAQUE",
+}
+
+_UPPER_SNAKE_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,48}$")
+_BIDI_LTR_TOKEN_RE = re.compile(
+    r"(?:"
+    r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\s*UTC)?)?"
+    r"|(?:VER|PASS|PERMIT|ROSTER|FAR|QRP|BDG|BUS|PR|PS|CLR|DOC|INV|REC|EXAM|SEAT|LAB|RM)-[A-Za-z0-9._-]+"
+    r"|\b[A-Z]{2,8}-\d{1,6}[A-Za-z0-9-]*\b"
+    r"|\b\d{1,3}(?:,\d{3})*(?:\.\d{2})?\s*(?:YER|USD|SAR|AED|EUR|GBP|EGP|JOD|KWD|OMR|QAR|BHD)\b"
+    r"|\b(?:USD|YER|SAR|AED|EUR|GBP)\s*\d{1,3}(?:,\d{3})*(?:\.\d{2})?\b"
+    r"|\+\d[\d\s-]{6,}"
+    r")"
+)
+_PURE_LTR_VALUE_RE = re.compile(r"^[A-Za-z0-9._/:@#%+,\-–—()\s]+$")
+
+
+def humanize_doc_type(doc_type: str | None, locale: str = "ar") -> str:
+    """Converts raw upper-snake doc_type codes into polished bilingual official document badges."""
+    raw = (doc_type or "OFFICIAL_DOCUMENT").strip().upper()
+    if raw in DOC_TYPE_BILINGUAL_BADGES:
+        return DOC_TYPE_BILINGUAL_BADGES[raw]
+    pretty_en = " ".join(part.capitalize() for part in raw.split("_") if part)
+    if (locale or "ar").lower().startswith("ar"):
+        return f"وثيقة رسمية • {pretty_en}"
+    return pretty_en
+
+
+def humanize_enum_value(value: Any, locale: str = "ar") -> str:
+    """Replaces raw upper-snake database enum tokens with human-readable bilingual labels."""
+    if value is None:
+        return ""
+    s = str(value).strip()
+    if not s:
+        return ""
+    upper = s.upper()
+    if upper in ENUM_VALUE_BILINGUAL_MAP:
+        return ENUM_VALUE_BILINGUAL_MAP[upper]
+    # Handle compound slash-separated enums like "FULL_TIME / ACADEMIC_FACULTY"
+    if " / " in s:
+        parts = [p.strip() for p in s.split(" / ")]
+        if all(p.upper() in ENUM_VALUE_BILINGUAL_MAP for p in parts):
+            return " / ".join(ENUM_VALUE_BILINGUAL_MAP[p.upper()] for p in parts)
+    if _UPPER_SNAKE_RE.fullmatch(s) and "_" in s:
+        return " ".join(part.capitalize() for part in s.split("_") if part)
+    return s
+
+
+def format_room_display(
+    room_code: str | None,
+    room_name: str | None,
+    building_name: str | None = None,
+) -> str:
+    """Formats a room label cleanly without duplicating room codes or trailing room numbers.
+
+    Example:
+      room_code="EXAM-101", room_name="قاعة الاختبارات المركزية 101"
+        -> "قاعة الاختبارات المركزية (EXAM-101)"
+      room_code="EXAM-101", room_name="قاعة الاختبارات المركزية — EXAM-101 101"
+        -> "قاعة الاختبارات المركزية (EXAM-101)"
+    """
+    code = (room_code or "").strip()
+    name = (room_name or "").strip()
+    bldg = (building_name or "").strip()
+
+    if code and name:
+        # Remove exact code occurrences inside name (with surrounding separators/parens)
+        cleaned = re.sub(
+            rf"(?:^|[\s\-—–|/(]+){re.escape(code)}(?:$|[\s\-—–|/)]+)",
+            " ",
+            name,
+            flags=re.IGNORECASE,
+        ).strip(" -—–|/()")
+        # Extract trailing numeric suffix from code (e.g. "101" from "EXAM-101")
+        num_match = re.search(r"(\d+)$", code)
+        if num_match and cleaned:
+            trailing_num = num_match.group(1)
+            cleaned = re.sub(
+                rf"(?:[\s\-—–(]+){re.escape(trailing_num)}\)?$",
+                "",
+                cleaned,
+            ).strip(" -—–|/()")
+        name = cleaned
+
+    if name and code and name.lower() != code.lower():
+        label = f"{name} ({code})"
+    else:
+        label = name or code or "—"
+
+    if bldg and bldg.lower() not in label.lower():
+        label = f"{label} · {bldg}"
+    return label
+
+
+def _format_bidi_html(value: Any, *, locale: str = "ar") -> str:
+    """Escapes text, humanizes raw enum strings, and wraps LTR codes/timestamps/amounts in <bdi dir='ltr'>."""
+    humanized = humanize_enum_value(value, locale=locale)
+    if not humanized:
+        return ""
+    # Pure LTR value (e.g., timestamp, pass code, seat number, admission no, currency amount)
+    if _PURE_LTR_VALUE_RE.fullmatch(humanized) and any(ch.isalnum() for ch in humanized):
+        return f'<bdi dir="ltr" class="bidi-ltr">{html.escape(humanized)}</bdi>'
+    # Mixed RTL/LTR text: escape whole string then isolate embedded LTR codes/timestamps/amounts
+    parts: list[str] = []
+    last = 0
+    for m in _BIDI_LTR_TOKEN_RE.finditer(humanized):
+        if m.start() > last:
+            parts.append(html.escape(humanized[last : m.start()]))
+        parts.append(f'<bdi dir="ltr" class="bidi-ltr">{html.escape(m.group(0))}</bdi>')
+        last = m.end()
+    if last < len(humanized):
+        parts.append(html.escape(humanized[last:]))
+    return "".join(parts)
+
+
+def _build_inline_crest_svg_data_uri(
+    primary_color: str,
+    accent_color: str,
+    monogram: str,
+) -> str:
+    """Builds a crisp, self-contained inline SVG institutional crest badge for PDFs without uploaded logos."""
+    p = _sanitize_hex(primary_color, "#3730A3")
+    a = _sanitize_hex(accent_color, "#D97706")
+    mono = html.escape((monogram or "ED")[:2].upper())
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
+        f'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+        f'<stop offset="0%" stop-color="{p}"/>'
+        f'<stop offset="100%" stop-color="#1E1B4B"/>'
+        f"</linearGradient></defs>"
+        f'<path d="M48 6 L84 18 V46 C84 68 68 83 48 90 C28 83 12 68 12 46 V18 Z" fill="url(#g)" stroke="{a}" stroke-width="3"/>'
+        f'<path d="M48 13 L77 23 V46 C77 64 64 76 48 82 C32 76 19 64 19 46 V23 Z" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.5"/>'
+        f'<text x="48" y="56" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="28" font-weight="700" fill="#FFFFFF">{mono}</text>'
+        f"</svg>"
+    )
+    b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return f"data:image/svg+xml;base64,{b64}"
 
 
 # ------------------------------------------------------------------
@@ -519,14 +797,21 @@ async def load_tenant_pdf_branding(
         if raw_p_ar and raw_p_ar.strip() == "مدير المدرسة":
             raw_p_ar = None
 
+    primary_hex = _sanitize_hex(
+        (brand_row["primary_color"] if brand_row else None) or t_cfg.get("primary_color"), "#1E3A8A"
+    )
+    accent_hex = _sanitize_hex(
+        (brand_row["accent_color"] if brand_row else None) or t_cfg.get("accent_color"), "#D97706"
+    )
     resolved_logo_uri = resolve_confined_media_file_uri(
         logo_url, scope_slug=tenant.slug, media_root=media_root
     )
     hide_plat = bool(
         brand_row["hide_platform_branding"] if brand_row else tenant.hide_platform_branding
     )
-    if not resolved_logo_uri and not hide_plat:
-        resolved_logo_uri = _get_platform_crest_fallback_data_uri()
+    if not resolved_logo_uri:
+        initials = "".join(w[0] for w in str(brand_name_en).split()[:2] if w) or str(brand_name_en)[:2]
+        resolved_logo_uri = _build_inline_crest_svg_data_uri(primary_hex, accent_hex, initials)
 
     return {
         "branding_scope": "tenant",
@@ -552,15 +837,11 @@ async def load_tenant_pdf_branding(
         ),
         "accountant_title_en": (doc_brand_row["accountant_title_en"] if doc_brand_row else None) or "Chief Accountant",
         "accountant_title_ar": (doc_brand_row["accountant_title_ar"] if doc_brand_row else None) or "المحاسب المالي",
-        "primary_color": _sanitize_hex(
-            (brand_row["primary_color"] if brand_row else None) or t_cfg.get("primary_color"), "#1E3A8A"
-        ),
+        "primary_color": primary_hex,
         "secondary_color": _sanitize_hex(
             (brand_row["secondary_color"] if brand_row else None) or t_cfg.get("secondary_color"), "#0D9488"
         ),
-        "accent_color": _sanitize_hex(
-            (brand_row["accent_color"] if brand_row else None) or t_cfg.get("accent_color"), "#D97706"
-        ),
+        "accent_color": accent_hex,
         "report_header_en": brand_row["report_header_en"] if brand_row else None,
         "report_header_ar": brand_row["report_header_ar"] if brand_row else None,
         "footer_note_en": footer_en,
@@ -682,36 +963,53 @@ def _render_single_document_body_fragment(
     license_no = esc(str(branding.get("license_ministry_no") or ""))
 
     logo_uri = branding.get("logo_file_uri")
-    logo_html = (
-        f'<img class="brand-logo" src="{esc(logo_uri)}" alt="{school_primary_name}" />'
-        if logo_uri
-        else f'<div class="brand-monogram">{esc(str(branding["brand_name_en"])[:2].upper())}</div>'
-    )
+    if not logo_uri:
+        initials = "".join(w[0] for w in str(branding["brand_name_en"]).split()[:2] if w) or str(branding["brand_name_en"])[:2]
+        logo_uri = _build_inline_crest_svg_data_uri(
+            str(branding.get("primary_color") or "#3730A3"),
+            str(branding.get("accent_color") or "#D97706"),
+            initials,
+        )
+    logo_html = f'<img class="brand-logo" src="{esc(logo_uri)}" alt="{school_primary_name}" />'
 
     pdf_labels = branding.get("pdf_labels") or _pdf_institution_labels(branding.get("institution_type"))
     meta_pills: list[str] = []
     if campus_name:
         meta_pills.append(
-            f"<span><strong>{pdf_labels['campus_label_ar'] if is_ar else pdf_labels['campus_label_en']}:</strong> {campus_name}</span>"
+            f'<span class="meta-item"><strong class="meta-lbl">{pdf_labels["campus_label_ar"] if is_ar else pdf_labels["campus_label_en"]}:</strong> '
+            f'<span class="meta-val">{campus_name}</span></span>'
         )
     if ay_label:
         meta_pills.append(
-            f"<span><strong>{pdf_labels['year_label_ar'] if is_ar else pdf_labels['year_label_en']}:</strong> {ay_label}</span>"
+            f'<span class="meta-item"><strong class="meta-lbl">{pdf_labels["year_label_ar"] if is_ar else pdf_labels["year_label_en"]}:</strong> '
+            f'<bdi dir="ltr" class="bidi-ltr meta-val">{ay_label}</bdi></span>'
         )
     if sec_label:
         meta_pills.append(
-            f"<span><strong>{pdf_labels['section_label_ar'] if is_ar else pdf_labels['section_label_en']}:</strong> {sec_label}</span>"
+            f'<span class="meta-item"><strong class="meta-lbl">{pdf_labels["section_label_ar"] if is_ar else pdf_labels["section_label_en"]}:</strong> '
+            f'<span class="meta-val">{sec_label}</span></span>'
         )
     if license_no:
-        meta_pills.append(f"<span><strong>{'رقم الترخيص' if is_ar else 'License No'}:</strong> {license_no}</span>")
+        meta_pills.append(
+            f'<span class="meta-item"><strong class="meta-lbl">{"رقم الترخيص" if is_ar else "License No"}:</strong> '
+            f'<bdi dir="ltr" class="bidi-ltr meta-val">{license_no}</bdi></span>'
+        )
     if issued_to:
-        meta_pills.append(f"<span><strong>{'صادرة إلى' if is_ar else 'Issued To'}:</strong> {esc(issued_to)}</span>")
+        meta_pills.append(
+            f'<span class="meta-item"><strong class="meta-lbl">{"صادرة إلى" if is_ar else "Issued To"}:</strong> '
+            f'<span class="meta-val">{esc(issued_to)}</span></span>'
+        )
     if document_no:
         meta_pills.append(
-            f'<span dir="ltr"><strong>{"Ref" if not is_ar else "المرجع"}:</strong> {esc(document_no)}</span>'
+            f'<span class="meta-item"><strong class="meta-lbl">{"المرجع" if is_ar else "Ref"}:</strong> '
+            f'<bdi dir="ltr" class="bidi-ltr meta-val">{esc(document_no)}</bdi></span>'
         )
 
-    campus_contact_bits = [b for b in [campus_addr, campus_phone] if b]
+    campus_contact_bits = []
+    if campus_addr:
+        campus_contact_bits.append(f"<span>{campus_addr}</span>")
+    if campus_phone:
+        campus_contact_bits.append(f'<bdi dir="ltr" class="bidi-ltr">{campus_phone}</bdi>')
     campus_contact_html = (
         f'<div class="school-contact">{" · ".join(campus_contact_bits)}</div>' if campus_contact_bits else ""
     )
@@ -721,33 +1019,37 @@ def _render_single_document_body_fragment(
         cells = []
         for idx in range(0, len(key_values), 2):
             k1, v1 = key_values[idx]
+            v1_html = _format_bidi_html(v1, locale=locale)
             if idx + 1 < len(key_values):
                 k2, v2 = key_values[idx + 1]
+                v2_html = _format_bidi_html(v2, locale=locale)
                 cells.append(
-                    f"<tr><td class='kv-k'>{esc(str(k1))}</td><td class='kv-v'>{esc(str(v1))}</td>"
-                    f"<td class='kv-k'>{esc(str(k2))}</td><td class='kv-v'>{esc(str(v2))}</td></tr>"
+                    f"<tr><td class='kv-k'>{esc(str(k1))}</td><td class='kv-v'>{v1_html}</td>"
+                    f"<td class='kv-k'>{esc(str(k2))}</td><td class='kv-v'>{v2_html}</td></tr>"
                 )
             else:
                 cells.append(
-                    f"<tr><td class='kv-k'>{esc(str(k1))}</td><td class='kv-v' colspan='3'>{esc(str(v1))}</td></tr>"
+                    f"<tr><td class='kv-k'>{esc(str(k1))}</td><td class='kv-v' colspan='3'>{v1_html}</td></tr>"
                 )
         kv_html = f'<table class="kv-table">{"".join(cells)}</table>'
 
     cards_html = ""
     if summary_cards:
-        card_divs = "".join(
-            f'<div class="kpi-card"><div class="kpi-label">{esc(str(c.get("label", "")))}</div>'
-            f'<div class="kpi-value">{esc(str(c.get("value", "")))}</div></div>'
+        card_cells = "".join(
+            f'<td class="kpi-cell"><div class="kpi-card">'
+            f'<div class="kpi-label">{esc(str(c.get("label", "")))}</div>'
+            f'<div class="kpi-value">{_format_bidi_html(c.get("value", ""), locale=locale)}</div>'
+            f"</div></td>"
             for c in summary_cards
         )
-        cards_html = f'<div class="kpi-row">{card_divs}</div>'
+        cards_html = f'<table class="kpi-table" role="presentation"><tr>{card_cells}</tr></table>'
 
     table_html = ""
     if table_columns:
         th_html = "".join(f"<th>{esc(str(col))}</th>" for col in table_columns)
         tr_list = []
         for row in (table_rows or []):
-            tds = "".join(f"<td>{esc('' if cell is None else str(cell))}</td>" for cell in row)
+            tds = "".join(f"<td>{_format_bidi_html(cell, locale=locale)}</td>" for cell in row)
             tr_list.append(f"<tr>{tds}</tr>")
         if not tr_list:
             empty_txt = "لا توجد سجلات مطابقة" if is_ar else "No matching records"
@@ -771,14 +1073,14 @@ def _render_single_document_body_fragment(
         a_box = ""
         if show_accountant_signature:
             a_img = f'<img class="sig-img" src="{esc(a_sig_uri)}" alt="{a_title}" />' if a_sig_uri else '<div class="sig-spacer"></div>'
-            a_box = f'<div class="sig-col">{a_img}<div class="sig-line">{a_title}</div></div>'
+            a_box = f'<td class="sig-col">{a_img}<div class="sig-line">{a_title}</div></td>'
 
         signatures_html = (
-            '<section class="signatures-block">'
-            f'<div class="sig-col">{p_img}<div class="sig-line">{p_title}</div></div>'
-            f'<div class="sig-col">{s_img}<div class="sig-line">{stamp_label}</div></div>'
+            '<table class="signatures-block" role="presentation"><tr>'
+            f'<td class="sig-col">{p_img}<div class="sig-line">{p_title}</div></td>'
+            f'<td class="sig-col">{s_img}<div class="sig-line">{stamp_label}</div></td>'
             f"{a_box}"
-            "</section>"
+            "</tr></table>"
         )
 
     qr_block_html = ""
@@ -790,15 +1092,15 @@ def _render_single_document_body_fragment(
             else "Scan QR code to verify official authenticity and integrity"
         )
         qr_block_html = (
-            '<div class="verify-strip">'
-            f'<img class="qr-img" src="{qr_data_uri}" alt="QR Verification" />'
-            '<div class="verify-meta">'
+            '<table class="verify-strip" role="presentation"><tr>'
+            f'<td class="verify-qr-cell"><img class="qr-img" src="{qr_data_uri}" alt="QR Verification" /></td>'
+            '<td class="verify-meta">'
             f'<div class="verify-title">{verify_heading}</div>'
             f'<div class="verify-hint">{verify_hint}</div>'
-            f'<div class="verify-code" dir="ltr">Token: <strong>{esc(verification_token)}</strong></div>'
-            f'<div class="verify-url" dir="ltr">{esc(verify_url or "")}</div>'
-            "</div>"
-            "</div>"
+            f'<div class="verify-code"><bdi dir="ltr" class="bidi-ltr">Token: <strong>{esc(verification_token)}</strong></bdi></div>'
+            f'<div class="verify-url"><bdi dir="ltr" class="bidi-ltr">{esc(verify_url or "")}</bdi></div>'
+            "</td>"
+            "</tr></table>"
         )
 
     footer_note = esc(str((branding.get("footer_note_ar") if is_ar else branding.get("footer_note_en")) or ""))
@@ -813,26 +1115,32 @@ def _render_single_document_body_fragment(
         watermark_html = f'<div class="watermark">{wm_text}</div>'
 
     ts_label = "تاريخ الإصدار" if is_ar else "Generated"
+    doc_type_badge = esc(humanize_doc_type(doc_type, locale=locale))
+    compact_cls = " compact-card" if (doc_type or "").strip().upper() in _COMPACT_SINGLE_PAGE_DOC_TYPES else ""
 
     return (
-        '<div class="doc-sheet">'
+        f'<div class="doc-sheet{compact_cls}">'
         f"{watermark_html}"
         '<header class="letterhead">'
-        '<div class="brand-identity">'
-        f"{logo_html}"
-        '<div class="brand-text">'
+        '<table class="letterhead-table" role="presentation"><tr>'
+        '<td class="letterhead-brand-cell">'
+        '<table class="brand-identity-table" role="presentation"><tr>'
+        f'<td class="brand-logo-cell">{logo_html}</td>'
+        '<td class="brand-text-cell">'
         f'<h1 class="school-name">{school_primary_name}</h1>'
-        f'<div class="school-name-alt" dir="{"ltr" if is_ar else "rtl"}">{school_secondary_name}</div>'
+        f'<div class="school-name-alt"><bdi dir="{"ltr" if is_ar else "rtl"}">{school_secondary_name}</bdi></div>'
         f"{campus_contact_html}"
-        "</div>"
-        "</div>"
-        '<div class="doc-header-badge">'
-        f'<div class="doc-type-chip">{esc(doc_type)}</div>'
+        "</td>"
+        "</tr></table>"
+        "</td>"
+        '<td class="letterhead-badge-cell">'
+        f'<div class="doc-type-chip">{doc_type_badge}</div>'
         f'<h2 class="doc-title">{doc_title}</h2>'
         f'<div class="doc-title-alt">{doc_title_alt}</div>'
         f'{f"<div class=doc-subtitle>{doc_subtitle}</div>" if doc_subtitle else ""}'
-        f'<div class="doc-timestamp" dir="ltr">{ts_label}: {esc(generated_at_iso)}</div>'
-        "</div>"
+        f'<div class="doc-timestamp">{ts_label}: <bdi dir="ltr" class="bidi-ltr">{esc(generated_at_iso)}</bdi></div>'
+        "</td>"
+        "</tr></table>"
         "</header>"
         f'{f"<div class=meta-strip>{chr(10).join(meta_pills)}</div>" if meta_pills else ""}'
         f"{kv_html}"
@@ -874,6 +1182,10 @@ def build_branded_document_html(
     footer_brand_css = str(footer_brand).replace("\\", "\\\\").replace('"', '\\"')
     text_align = "right" if is_ar else "left"
     opp_align = "left" if is_ar else "right"
+    logo_gap_side = "padding-left" if is_ar else "padding-right"
+    brand_gap_side = "padding-left" if is_ar else "padding-right"
+    meta_div_side = "border-left" if is_ar else "border-right"
+    qr_gap_side = "padding-left" if is_ar else "padding-right"
 
     joined = '<div class="page-break"></div>'.join(fragments)
 
@@ -885,7 +1197,7 @@ def build_branded_document_html(
   <style>
     @page {{
       size: {page_spec};
-      margin: 13mm 12mm 17mm 12mm;
+      margin: 11mm 11mm 15mm 11mm;
       @bottom-left {{
         content: "{footer_brand_css} · {generated_stamp}";
         font-family: "DejaVu Sans", Arial, sans-serif;
@@ -918,10 +1230,16 @@ def build_branded_document_html(
       margin: 0;
       padding: 0;
       font-family: "DejaVu Sans", "Noto Naskh Arabic", "Cairo", Arial, sans-serif;
-      font-size: 9.5pt;
+      font-size: 9.2pt;
       line-height: 1.45;
       color: var(--ink-900);
       background: #ffffff;
+    }}
+
+    .bidi-ltr {{
+      direction: ltr;
+      unicode-bidi: isolate;
+      display: inline-block;
     }}
 
     .doc-sheet {{
@@ -947,154 +1265,197 @@ def build_branded_document_html(
       z-index: 0;
     }}
 
+    /* Table-based letterhead guarantees zero RTL/LTR logo overlap in WeasyPrint */
     .letterhead {{
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12pt;
       border-bottom: 2.5pt solid var(--brand-primary);
-      padding-bottom: 9pt;
-      margin-bottom: 10pt;
+      padding-bottom: 8pt;
+      margin-bottom: 9pt;
       position: relative;
       z-index: 1;
+      width: 100%;
     }}
 
-    .brand-identity {{
-      display: flex;
-      align-items: center;
-      gap: 10pt;
-      max-width: 58%;
+    .letterhead-table {{
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }}
+
+    .letterhead-brand-cell {{
+      width: 57%;
+      vertical-align: middle;
+      {brand_gap_side}: 14pt;
+    }}
+
+    .letterhead-badge-cell {{
+      width: 43%;
+      vertical-align: middle;
+      text-align: {opp_align};
+    }}
+
+    .brand-identity-table {{
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: auto;
+    }}
+
+    .brand-logo-cell {{
+      width: 66pt;
+      vertical-align: middle;
+      {logo_gap_side}: 14pt;
+    }}
+
+    .brand-text-cell {{
+      vertical-align: middle;
+      text-align: {text_align};
+      word-wrap: break-word;
+      overflow-wrap: break-word;
     }}
 
     .brand-logo {{
-      width: 52pt;
-      height: 52pt;
+      width: 50pt;
+      height: 50pt;
+      max-width: 50pt;
+      max-height: 50pt;
       object-fit: contain;
-      flex-shrink: 0;
-    }}
-
-    .brand-monogram {{
-      width: 48pt;
-      height: 48pt;
-      border-radius: 10pt;
-      background: var(--brand-primary);
-      color: #ffffff;
-      font-size: 16pt;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
+      display: block;
+      border-radius: 6pt;
     }}
 
     .school-name {{
       margin: 0;
-      font-size: 13.5pt;
+      font-size: 13pt;
       font-weight: 700;
+      line-height: 1.3;
       color: var(--brand-primary);
+      word-wrap: break-word;
     }}
 
     .school-name-alt {{
-      font-size: 9pt;
+      font-size: 8.6pt;
       font-weight: 600;
       color: var(--ink-700);
-      margin-top: 1pt;
+      margin-top: 2pt;
+      word-wrap: break-word;
     }}
 
     .school-contact {{
-      font-size: 7.8pt;
+      font-size: 7.6pt;
       color: var(--ink-500);
       margin-top: 2pt;
-    }}
-
-    .doc-header-badge {{
-      text-align: {opp_align};
-      max-width: 42%;
     }}
 
     .doc-type-chip {{
       display: inline-block;
       background: var(--brand-secondary);
       color: #ffffff;
-      padding: 2pt 7pt;
+      padding: 2.5pt 8pt;
       border-radius: 4pt;
-      font-size: 7pt;
+      font-size: 7.2pt;
       font-weight: 700;
-      letter-spacing: 0.4pt;
-      text-transform: uppercase;
-      margin-bottom: 3pt;
+      line-height: 1.35;
+      margin-bottom: 4pt;
+      max-width: 100%;
+      word-wrap: break-word;
     }}
 
     .doc-title {{
       margin: 0;
-      font-size: 12pt;
+      font-size: 11.5pt;
       font-weight: 700;
+      line-height: 1.3;
       color: var(--ink-900);
     }}
 
     .doc-title-alt {{
-      font-size: 8.5pt;
-      color: var(--ink-500);
-    }}
-
-    .doc-subtitle {{
       font-size: 8.2pt;
-      color: var(--brand-accent);
-      font-weight: 600;
+      color: var(--ink-500);
       margin-top: 1pt;
     }}
 
-    .doc-timestamp {{
-      font-size: 7.5pt;
-      color: var(--ink-500);
+    .doc-subtitle {{
+      font-size: 8pt;
+      color: var(--brand-accent);
+      font-weight: 600;
       margin-top: 2pt;
     }}
 
+    .doc-timestamp {{
+      font-size: 7.4pt;
+      color: var(--ink-500);
+      margin-top: 3pt;
+    }}
+
+    /* Structured inline-block metadata ribbon with explicit padding & RTL/LTR dividers */
     .meta-strip {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6pt 14pt;
       background: var(--surface);
       border: 0.75pt solid var(--border);
       border-radius: 5pt;
-      padding: 6pt 9pt;
-      margin-bottom: 10pt;
-      font-size: 8.2pt;
+      padding: 4pt 6pt;
+      margin-bottom: 9pt;
+      font-size: 8pt;
+      color: var(--ink-700);
+      line-height: 1.55;
+    }}
+
+    .meta-item {{
+      display: inline-block;
+      padding: 2pt 9pt;
+      margin: 1.5pt 0;
+      {meta_div_side}: 0.75pt solid #cbd5e1;
+      vertical-align: middle;
+    }}
+
+    .meta-item:last-child {{
+      {meta_div_side}: none;
+    }}
+
+    .meta-lbl {{
+      color: var(--ink-900);
+      font-weight: 700;
+    }}
+
+    .meta-val {{
       color: var(--ink-700);
     }}
 
     .kv-table {{
       width: 100%;
       border-collapse: collapse;
-      margin-bottom: 10pt;
-      font-size: 8.5pt;
+      margin-bottom: 9pt;
+      font-size: 8.4pt;
     }}
 
     .kv-table td {{
-      padding: 4.5pt 7pt;
+      padding: 4pt 7pt;
       border: 0.5pt solid var(--border);
+      vertical-align: middle;
     }}
 
     .kv-k {{
       background: var(--surface);
       font-weight: 700;
       color: var(--ink-700);
-      width: 18%;
+      width: 19%;
     }}
 
     .kv-v {{
-      width: 32%;
+      width: 31%;
       color: var(--ink-900);
     }}
 
-    .kpi-row {{
-      display: flex;
-      gap: 8pt;
-      margin-bottom: 11pt;
+    .kpi-table {{
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 6pt 0;
+      margin: 0 -6pt 10pt -6pt;
+    }}
+
+    .kpi-cell {{
+      vertical-align: top;
     }}
 
     .kpi-card {{
-      flex: 1;
       border: 0.75pt solid var(--border);
       border-top: 2.5pt solid var(--brand-primary);
       border-radius: 4pt;
@@ -1103,12 +1464,12 @@ def build_branded_document_html(
     }}
 
     .kpi-label {{
-      font-size: 7.5pt;
+      font-size: 7.4pt;
       color: var(--ink-500);
     }}
 
     .kpi-value {{
-      font-size: 11.5pt;
+      font-size: 11pt;
       font-weight: 700;
       color: var(--ink-900);
       margin-top: 2pt;
@@ -1117,21 +1478,21 @@ def build_branded_document_html(
     .data-table {{
       width: 100%;
       border-collapse: collapse;
-      margin-bottom: 12pt;
-      font-size: 8.2pt;
+      margin-bottom: 11pt;
+      font-size: 8.1pt;
     }}
 
     .data-table thead th {{
       background: var(--brand-primary);
       color: #ffffff;
-      padding: 5.5pt 6pt;
+      padding: 5pt 6pt;
       text-align: {text_align};
       border: 0.5pt solid var(--brand-primary);
       font-weight: 700;
     }}
 
     .data-table tbody td {{
-      padding: 5pt 6pt;
+      padding: 4.5pt 6pt;
       border: 0.5pt solid var(--border);
       text-align: {text_align};
       vertical-align: top;
@@ -1149,72 +1510,78 @@ def build_branded_document_html(
     }}
 
     .custom-body {{
-      margin-bottom: 12pt;
+      margin-bottom: 10pt;
     }}
 
     .signatures-block {{
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-end;
-      gap: 12pt;
-      margin-top: 16pt;
-      padding-top: 6pt;
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 12pt 0;
+      margin-top: 12pt;
+      padding-top: 4pt;
       page-break-inside: avoid;
+      break-inside: avoid;
     }}
 
     .sig-col {{
-      flex: 1;
       text-align: center;
+      vertical-align: bottom;
     }}
 
     .sig-img {{
-      max-height: 40pt;
-      max-width: 110pt;
+      max-height: 36pt;
+      max-width: 104pt;
       object-fit: contain;
       display: block;
       margin: 0 auto 4pt auto;
     }}
 
     .stamp-img {{
-      max-height: 54pt;
-      max-width: 82pt;
+      max-height: 48pt;
+      max-width: 76pt;
       object-fit: contain;
       display: block;
       margin: 0 auto 4pt auto;
     }}
 
     .sig-spacer {{
-      height: 36pt;
+      height: 28pt;
     }}
 
     .stamp-placeholder {{
-      height: 44pt;
+      height: 34pt;
     }}
 
     .sig-line {{
       border-top: 0.75pt solid var(--ink-500);
-      padding-top: 4pt;
-      font-size: 8.2pt;
+      padding-top: 3.5pt;
+      font-size: 8pt;
       font-weight: 700;
       color: var(--ink-700);
     }}
 
     .verify-strip {{
-      display: flex;
-      align-items: center;
-      gap: 10pt;
-      margin-top: 14pt;
-      padding: 7pt 9pt;
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10pt;
       border: 0.75pt dashed var(--border);
       border-radius: 6pt;
       background: var(--surface);
       page-break-inside: avoid;
+      break-inside: avoid;
+    }}
+
+    .verify-qr-cell {{
+      width: 70pt;
+      padding: 6pt;
+      vertical-align: middle;
+      {qr_gap_side}: 10pt;
     }}
 
     .qr-img {{
-      width: 58pt;
-      height: 58pt;
-      flex-shrink: 0;
+      width: 54pt;
+      height: 54pt;
+      display: block;
       background: #ffffff;
       padding: 2pt;
       border: 0.5pt solid var(--border);
@@ -1222,36 +1589,75 @@ def build_branded_document_html(
     }}
 
     .verify-meta {{
-      font-size: 7.8pt;
+      padding: 6pt 8pt;
+      vertical-align: middle;
+      font-size: 7.6pt;
       color: var(--ink-700);
       line-height: 1.4;
+      text-align: {text_align};
     }}
 
     .verify-title {{
       font-weight: 700;
       color: var(--brand-primary);
-      font-size: 8.4pt;
+      font-size: 8.2pt;
     }}
 
     .verify-code {{
       font-family: "DejaVu Sans Mono", monospace;
-      font-size: 7.6pt;
+      font-size: 7.4pt;
       margin-top: 2pt;
     }}
 
     .verify-url {{
       font-family: "DejaVu Sans Mono", monospace;
-      font-size: 7pt;
+      font-size: 6.9pt;
       color: var(--ink-500);
+      word-break: break-all;
     }}
 
     .official-footer-note {{
-      margin-top: 10pt;
-      padding-top: 6pt;
+      margin-top: 8pt;
+      padding-top: 5pt;
       border-top: 0.5pt solid var(--border);
-      font-size: 7.8pt;
+      font-size: 7.6pt;
       color: var(--ink-500);
       text-align: center;
+    }}
+
+    /* Compact single-page fit for Smart Passes, Exam Permits, Visitor Badges & Room QR Plaques */
+    .compact-card .letterhead {{
+      padding-bottom: 6pt;
+      margin-bottom: 7pt;
+    }}
+    .compact-card .meta-strip {{
+      margin-bottom: 7pt;
+      padding: 3pt 5pt;
+    }}
+    .compact-card .kv-table {{
+      margin-bottom: 7pt;
+    }}
+    .compact-card .kv-table td {{
+      padding: 3.5pt 6pt;
+    }}
+    .compact-card .custom-body {{
+      margin-bottom: 7pt;
+    }}
+    .compact-card .signatures-block {{
+      margin-top: 8pt;
+    }}
+    .compact-card .sig-spacer {{
+      height: 20pt;
+    }}
+    .compact-card .stamp-placeholder {{
+      height: 24pt;
+    }}
+    .compact-card .verify-strip {{
+      margin-top: 8pt;
+    }}
+    .compact-card .qr-img {{
+      width: 48pt;
+      height: 48pt;
     }}
   </style>
 </head>

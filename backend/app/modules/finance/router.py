@@ -1687,6 +1687,12 @@ async def collect_payment_receipt(
             currency_code=rcp_currency,
             locale=payload.notify_locale,
         )
+        from app.modules.clearance_release.clearance_release_router import (
+            sync_open_clearance_holds_for_student,
+        )
+        await sync_open_clearance_holds_for_student(
+            db, inv["student_id"], actor_user_id=current_user.user_id
+        )
 
     await db.commit()
     return {
@@ -2003,6 +2009,12 @@ async def verify_bank_transfer_receipt(
         balance=new_balance,
         currency_code=rcp_currency,
         locale=payload.notify_locale,
+    )
+    from app.modules.clearance_release.clearance_release_router import (
+        sync_open_clearance_holds_for_student,
+    )
+    await sync_open_clearance_holds_for_student(
+        db, rec["student_id"], actor_user_id=current_user.user_id
     )
     await db.commit()
 

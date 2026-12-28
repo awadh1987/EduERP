@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.sector_rules import normalize_institution_type
 from app.core.security import AuthenticatedUser, get_current_user, has_permission
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
-from app.modules.documents.pdf_engine import render_branded_pdf
+from app.modules.documents.pdf_engine import humanize_enum_value, render_branded_pdf
 from app.modules.finance.gl_service import JournalLineInput, post_journal_entry
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
@@ -1885,7 +1885,7 @@ async def download_payroll_run_sheet_pdf(
         f"<div style='margin-top:10px;'>"
         f"<h3 style='margin:0 0 6px 0;font-size:10pt;color:#1e3a8a;'>"
         f"{'ملخص قيد الأستاذ العام المتوازن (Double-Entry GL Voucher)' if is_ar else 'Balanced Double-Entry GL Voucher Summary'}"
-        f" — {html.escape(str(run_data.get('gl_journal_ref') or run_data['status']))}</h3>"
+        f" — {html.escape(str(run_data.get('gl_journal_ref') or humanize_enum_value(run_data['status'], locale=eff_locale)))}</h3>"
         f"<table style='width:100%;border-collapse:collapse;font-size:8.5pt;'>"
         f"<thead><tr style='background:#0f766e;color:#fff;'>"
         f"<th style='padding:5px;'>{'رقم الحساب' if is_ar else 'Account'}</th>"

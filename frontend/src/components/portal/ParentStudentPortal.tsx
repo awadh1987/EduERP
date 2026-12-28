@@ -128,6 +128,68 @@ interface PortalChild {
     logged_by_en?: string | null;
     logged_by_ar?: string | null;
   }>;
+  campus_passes?: Array<{
+    id: string;
+    pass_code: string;
+    subject_type: string;
+    status: string;
+    seat_number: string | null;
+    room_display_ar: string | null;
+    room_display_en: string | null;
+    valid_until: string | null;
+    badge_pdf_url: string;
+  }>;
+  exam_seating?: Array<{
+    seat_id: string;
+    exam_session_id: string;
+    course_code: string;
+    section_code: string | null;
+    exam_title_ar: string;
+    exam_title_en: string;
+    exam_date: string;
+    start_time: string;
+    end_time: string;
+    seat_number: string;
+    eligibility_flag: string;
+    room_display_ar: string;
+    room_display_en: string;
+    permit_pdf_url: string;
+  }>;
+  clearance_requests?: Array<{
+    id: string;
+    request_number: string;
+    clearance_type: string;
+    status: string;
+    finance_snapshot_due: number;
+    signoffs: Array<{
+      station_code: string;
+      decision: string;
+      hold_amount: number;
+      station_name_ar: string;
+      station_name_en: string;
+    }>;
+  }>;
+  library_loans?: Array<{
+    id: string;
+    barcode: string;
+    title_ar: string;
+    title_en: string;
+    status: string;
+    due_at: string | null;
+    fine_amount: number;
+    fine_paid: boolean;
+  }>;
+  lab_custody_items?: Array<{
+    id: string;
+    asset_tag: string;
+    name_ar: string;
+    name_en: string;
+    category: string;
+    status: string;
+    expected_return_date: string | null;
+    damage_fee_due: number;
+    damage_fee_paid: boolean;
+  }>;
 }
 
 interface PortalOverviewData {
@@ -246,6 +308,103 @@ export default function ParentStudentPortal() {
     "overview" | "care_log" | "timetable" | "textbooks" | "library" | "grades" | "fees" | "documents" | "credentials" | "cefr" | "my_team" | "student_affairs" | "lms" | "teacher" | "messages"
   >("overview");
   const [hasManagedTeamLicense, setHasManagedTeamLicense] = useState(false);
+  const [facultySelfService, setFacultySelfService] = useState<{
+    currency_code: string;
+    teaching_schedule: Array<{
+      id: string;
+      course_code: string;
+      course_name_ar: string;
+      course_name_en: string;
+      section_code: string;
+      day_of_week: number;
+      start_time: string;
+      end_time: string;
+      room_display_ar: string;
+      room_display_en: string;
+    }>;
+    workload_summary: {
+      contract_number: string;
+      contract_type: string;
+      academic_rank: string | null;
+      weekly_quorum_hours: number;
+      scheduled_weekly_hours: number;
+      overload_weekly_hours: number;
+    } | null;
+    payslips: Array<{
+      id: string;
+      payslip_serial: string;
+      period_month: string;
+      currency_code: string;
+      run_status: string;
+      gross_pay: number;
+      total_deductions: number;
+      net_pay: number;
+      pdf_url: string;
+    }>;
+    rooms: Array<{ id: string; room_code: string; name_ar: string; name_en: string; room_type: string }>;
+    reported_tickets: Array<{
+      id: string;
+      ticket_number: string;
+      issue_category: string;
+      priority: string;
+      status: string;
+      description: string;
+      room_code: string | null;
+    }>;
+  } | null>(null);
+  const [ticketRoomId, setTicketRoomId] = useState("");
+  const [ticketCategory, setTicketCategory] = useState("PROJECTOR");
+  const [ticketPriority, setTicketPriority] = useState<"LOW" | "MEDIUM" | "HIGH" | "CRITICAL_SAFETY">("MEDIUM");
+  const [ticketDesc, setTicketDesc] = useState("");
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+
+  const loadFacultySelfService = useCallback(async () => {
+    try {
+      const res = await clientApiFetch<NonNullable<typeof facultySelfService>>(
+        "/api/v1/portal/me/faculty/self-service",
+        { locale },
+      );
+      setFacultySelfService(res);
+      if (res.rooms.length > 0 && !ticketRoomId) {
+        setTicketRoomId(res.rooms[0].id);
+      }
+    } catch {
+      // non-staff user
+    }
+  }, [locale, ticketRoomId]);
+
+  useEffect(() => {
+    if (portalTab === "teacher") {
+      void loadFacultySelfService();
+    }
+  }, [portalTab, loadFacultySelfService]);
+
+  const handleSubmitFacultyTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ticketRoomId || ticketDesc.trim().length < 4) return;
+    setSubmittingTicket(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await clientApiFetch("/api/v1/portal/me/faculty/maintenance-tickets", {
+        method: "POST",
+        locale,
+        body: JSON.stringify({
+          room_id: ticketRoomId,
+          issue_category: ticketCategory,
+          priority: ticketPriority,
+          description: ticketDesc.trim(),
+        }),
+      });
+      setTicketDesc("");
+      setNotice(isAr ? "تم إرسال بلاغ صيانة القاعة بنجاح." : "Room maintenance ticket submitted successfully.");
+      await loadFacultySelfService();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to submit maintenance ticket.");
+    } finally {
+      setSubmittingTicket(false);
+    }
+  };
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -794,8 +953,8 @@ export default function ParentStudentPortal() {
     if (hasManagedTeamLicense) {
       list.push(["my_team", "My Team", "فريقي (مقاعد المؤسسة)"]);
     }
-    if (data?.teacher_profile) {
-      list.push(["teacher", "Teacher Payslips & Payout", "رواتب المعلم"]);
+    if (isStaff || data?.teacher_profile) {
+      list.push(["teacher", "Faculty Schedule, Payslips & Maintenance", "بوابة المعلم والرواتب والصيانة"]);
     }
     list.push(["messages", "Messages", "المحادثات والتنبيهات"]);
     return list;
@@ -1127,6 +1286,140 @@ export default function ParentStudentPortal() {
                       </div>
                     </div>
                   </div>
+
+                  {/* P10-P15 Self-Service Cards: Exam Seating & QR Permits, Smart Passes, Clearance Progress & Custody */}
+                  {((activeChild.exam_seating?.length || 0) > 0 ||
+                    (activeChild.campus_passes?.length || 0) > 0 ||
+                    (activeChild.clearance_requests?.length || 0) > 0 ||
+                    (activeChild.library_loans?.length || 0) > 0 ||
+                    (activeChild.lab_custody_items?.length || 0) > 0) && (
+                    <div className="grid gap-4 lg:grid-cols-2">
+                      {((activeChild.exam_seating?.length || 0) > 0 || (activeChild.campus_passes?.length || 0) > 0) && (
+                        <div className="rounded-xl border bg-white p-4 text-xs dark:border-white/10 dark:bg-slate-900">
+                          <h3 className="text-sm font-bold">
+                            🪪 {isAr ? "بطاقة الدخول الذكية وتصاريح قاعات الاختبارات (QR)" : "Smart Campus ID & QR Exam Entry Permits"}
+                          </h3>
+                          {(activeChild.exam_seating || []).length > 0 && (
+                            <div className="mt-3 space-y-2">
+                              {(activeChild.exam_seating || []).map((es) => (
+                                <div key={es.seat_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-indigo-50/50 p-2.5 dark:border-indigo-500/20 dark:bg-indigo-950/25">
+                                  <div>
+                                    <div className="font-bold text-indigo-900 dark:text-indigo-200">
+                                      {es.course_code} — {isAr ? es.exam_title_ar : es.exam_title_en}
+                                    </div>
+                                    <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                      {isAr ? es.room_display_ar : es.room_display_en} · {isAr ? "المقعد" : "Seat"}: <span className="font-mono font-bold">{es.seat_number}</span> · {es.exam_date} ({es.start_time}–{es.end_time})
+                                    </div>
+                                  </div>
+                                  <a
+                                    href={`${es.permit_pdf_url}?locale=${locale}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-700"
+                                  >
+                                    🖨️ {isAr ? "تصريح الاختبار PDF" : "Exam Permit PDF"}
+                                  </a>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {(activeChild.campus_passes || []).length > 0 && (
+                            <div className="mt-3 space-y-2">
+                              {(activeChild.campus_passes || []).map((cp) => (
+                                <div key={cp.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 dark:border-white/10">
+                                  <div>
+                                    <span className="font-mono font-bold">{cp.pass_code}</span>
+                                    <span className="mx-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
+                                      {cp.status}
+                                    </span>
+                                    {(cp.room_display_ar || cp.seat_number) && (
+                                      <div className="mt-0.5 text-[11px] text-slate-500">
+                                        {isAr ? cp.room_display_ar : cp.room_display_en} {cp.seat_number ? `• ${cp.seat_number}` : ""}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <a
+                                    href={`${cp.badge_pdf_url}?locale=${locale}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-bold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200"
+                                  >
+                                    🪪 {isAr ? "بطاقة الحرم PDF" : "Campus Pass PDF"}
+                                  </a>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {((activeChild.clearance_requests?.length || 0) > 0 ||
+                        (activeChild.library_loans?.length || 0) > 0 ||
+                        (activeChild.lab_custody_items?.length || 0) > 0) && (
+                        <div className="rounded-xl border bg-white p-4 text-xs dark:border-white/10 dark:bg-slate-900">
+                          <h3 className="text-sm font-bold">
+                            📋 {isAr ? "متابعة إخلاء الطرف وعُهد المكتبة والمعامل" : "Digital Clearance Tracker & Library/Lab Custody"}
+                          </h3>
+                          {(activeChild.clearance_requests || []).map((cr) => (
+                            <div key={cr.id} className="mt-3 rounded-lg border p-3 dark:border-white/10">
+                              <div className="flex items-center justify-between">
+                                <span className="font-mono font-bold">{cr.request_number}</span>
+                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${cr.status === "APPROVED_COMPLETED" ? "bg-emerald-100 text-emerald-800" : cr.status === "ON_HOLD" ? "bg-rose-100 text-rose-800" : "bg-amber-100 text-amber-800"}`}>
+                                  {cr.status}
+                                </span>
+                              </div>
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {cr.signoffs.map((sg) => (
+                                  <span
+                                    key={sg.station_code}
+                                    className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                                      sg.decision === "CLEARED" || sg.decision === "WAIVED_OVERRIDE"
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                        : sg.decision === "HOLD_ACTIVE"
+                                          ? "border-rose-200 bg-rose-50 text-rose-800"
+                                          : "border-slate-200 bg-slate-50 text-slate-600"
+                                    }`}
+                                  >
+                                    {isAr ? sg.station_name_ar : sg.station_name_en}: {sg.decision}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                          {(activeChild.library_loans || []).length > 0 && (
+                            <div className="mt-3">
+                              <div className="font-bold text-slate-600 dark:text-slate-300">
+                                📚 {isAr ? "إعارات المكتبة" : "Library Loans"} ({activeChild.library_loans?.length})
+                              </div>
+                              <div className="mt-1.5 space-y-1">
+                                {(activeChild.library_loans || []).slice(0, 5).map((ln) => (
+                                  <div key={ln.id} className="flex items-center justify-between rounded border px-2.5 py-1.5 dark:border-white/10">
+                                    <span>{isAr ? ln.title_ar : ln.title_en} (<span className="font-mono">{ln.barcode}</span>)</span>
+                                    <span className="font-mono text-[10px] font-bold">{ln.status}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {(activeChild.lab_custody_items || []).length > 0 && (
+                            <div className="mt-3">
+                              <div className="font-bold text-slate-600 dark:text-slate-300">
+                                🔬 {isAr ? "عُهد المعامل والأجهزة" : "Lab Equipment Custody"} ({activeChild.lab_custody_items?.length})
+                              </div>
+                              <div className="mt-1.5 space-y-1">
+                                {(activeChild.lab_custody_items || []).slice(0, 5).map((ci) => (
+                                  <div key={ci.id} className="flex items-center justify-between rounded border px-2.5 py-1.5 dark:border-white/10">
+                                    <span>{isAr ? ci.name_ar : ci.name_en} (<span className="font-mono">{ci.asset_tag}</span>)</span>
+                                    <span className="font-mono text-[10px] font-bold">{ci.status}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* University Semester Courses & Credit Hours Table */}
                   {portalMode === "STUDENT_SELF_SERVICE" && studentTranscript && (
@@ -1830,46 +2123,211 @@ export default function ParentStudentPortal() {
               />
             )}
 
-            {portalTab === "teacher" && data?.teacher_profile && (
-              <div className="grid gap-6 md:grid-cols-2">
-                <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
-                  <h2 className="text-sm font-bold">{isAr ? "قسائم الراتب الشهرية" : "My Payslips"}</h2>
-                  {data.teacher_profile.payslips.length === 0 ? (
-                    <div className="mt-4 text-xs text-slate-500">
-                      {isAr ? "لا توجد قسائم راتب مسجلة بعد." : "No payslips generated yet."}
+            {portalTab === "teacher" && (isStaff || data?.teacher_profile) && (
+              <div className="space-y-6">
+                {/* P14 Workload & Quorum Summary */}
+                {facultySelfService?.workload_summary && (
+                  <div className="grid gap-3 sm:grid-cols-4 text-xs">
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-slate-500">{isAr ? "رقم العقد" : "Contract No."}</div>
+                      <div className="mt-1 font-mono text-sm font-extrabold">{facultySelfService.workload_summary.contract_number}</div>
                     </div>
-                  ) : (
-                    <div className="mt-4 space-y-2 text-xs">
-                      {data.teacher_profile.payslips.map((ps) => (
-                        <div key={ps.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
-                          <span className="font-mono font-bold">{ps.month_year} ({ps.run_status})</span>
-                          <span className="font-mono font-bold text-emerald-700">
-                            {ps.net_salary.toLocaleString()} {data.teacher_profile?.currency_code}
-                          </span>
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-slate-500">{isAr ? "النصاب الأسبوعي" : "Weekly Quorum"}</div>
+                      <div className="mt-1 font-mono text-lg font-extrabold">{facultySelfService.workload_summary.weekly_quorum_hours} h</div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-slate-500">{isAr ? "الساعات المجدولة (P11)" : "Scheduled Hours (P11)"}</div>
+                      <div className="mt-1 font-mono text-lg font-extrabold text-indigo-700 dark:text-indigo-300">
+                        {facultySelfService.workload_summary.scheduled_weekly_hours} h
+                      </div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-4 dark:border-white/10 dark:bg-slate-900">
+                      <div className="text-slate-500">{isAr ? "ساعات إضافية مستحقة" : "Overload Hours"}</div>
+                      <div className="mt-1 font-mono text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
+                        +{facultySelfService.workload_summary.overload_weekly_hours} h
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* P11 Live Teaching Schedule */}
+                {facultySelfService && facultySelfService.teaching_schedule.length > 0 && (
+                  <div className="rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">
+                      📅 {isAr ? "جدول التدريس والمحاضرات المعتمد (P11)" : "Official Teaching Schedule (P11)"}
+                    </h2>
+                    <div className="mt-3 overflow-x-auto">
+                      <table className="w-full text-start">
+                        <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                          <tr>
+                            <th className="px-3 py-2">{isAr ? "المقرر" : "Course"}</th>
+                            <th className="px-3 py-2">{isAr ? "الشعبة" : "Section"}</th>
+                            <th className="px-3 py-2">{isAr ? "الوقت" : "Time"}</th>
+                            <th className="px-3 py-2">{isAr ? "القاعة" : "Room"}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y dark:divide-white/5">
+                          {facultySelfService.teaching_schedule.map((sl) => (
+                            <tr key={sl.id}>
+                              <td className="px-3 py-2 font-semibold">{sl.course_code} — {isAr ? sl.course_name_ar : sl.course_name_en}</td>
+                              <td className="px-3 py-2 font-mono">{sl.section_code}</td>
+                              <td className="px-3 py-2 font-mono">{sl.start_time}–{sl.end_time}</td>
+                              <td className="px-3 py-2">{isAr ? sl.room_display_ar : sl.room_display_en}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid gap-6 md:grid-cols-2">
+                  {/* P14 + Legacy Payslips with PDF Download */}
+                  <div className="rounded-xl border bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">{isAr ? "قسائم الراتب الشهرية (PDF)" : "My Official Payslips (PDF)"}</h2>
+                    {(facultySelfService?.payslips?.length || 0) > 0 ? (
+                      <div className="mt-4 space-y-2 text-xs">
+                        {facultySelfService!.payslips.map((ps) => (
+                          <div key={ps.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 dark:border-white/10">
+                            <div>
+                              <div className="font-mono font-bold">{ps.period_month} • {ps.payslip_serial}</div>
+                              <div className="text-[11px] text-slate-500">{ps.run_status}</div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-emerald-700">
+                                {ps.net_pay.toLocaleString()} {ps.currency_code}
+                              </span>
+                              <a
+                                href={`${ps.pdf_url}?locale=${locale}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="rounded-lg bg-indigo-600 px-2.5 py-1 font-bold text-white hover:bg-indigo-700"
+                              >
+                                PDF
+                              </a>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : data?.teacher_profile && data.teacher_profile.payslips.length > 0 ? (
+                      <div className="mt-4 space-y-2 text-xs">
+                        {data.teacher_profile.payslips.map((ps) => (
+                          <div key={ps.id} className="flex items-center justify-between rounded-lg border p-3 dark:border-white/10">
+                            <span className="font-mono font-bold">{ps.month_year} ({ps.run_status})</span>
+                            <span className="font-mono font-bold text-emerald-700">
+                              {ps.net_salary.toLocaleString()} {data.teacher_profile?.currency_code}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-4 text-xs text-slate-500">
+                        {isAr ? "لا توجد قسائم راتب مسجلة بعد." : "No payslips generated yet."}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* P15 Classroom/Lab QR Maintenance Ticket Reporter */}
+                  <div className="space-y-3 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">
+                      🛠️ {isAr ? "الإبلاغ عن عطل أو صيانة قاعة / معمل (P15)" : "Report Classroom / Lab Maintenance Issue (P15)"}
+                    </h2>
+                    <form onSubmit={handleSubmitFacultyTicket} className="space-y-2.5">
+                      <select
+                        value={ticketRoomId}
+                        onChange={(e) => setTicketRoomId(e.target.value)}
+                        className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                        required
+                      >
+                        <option value="">{isAr ? "اختر القاعة أو المعمل..." : "Select Room / Lab..."}</option>
+                        {(facultySelfService?.rooms || []).map((rm) => (
+                          <option key={rm.id} value={rm.id}>
+                            {rm.room_code} — {isAr ? rm.name_ar : rm.name_en}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          value={ticketCategory}
+                          onChange={(e) => setTicketCategory(e.target.value)}
+                          className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                        >
+                          <option value="PROJECTOR">{isAr ? "بروجكتر / صوتيات" : "Projector / AV"}</option>
+                          <option value="AC_HVAC">{isAr ? "تكييف وتبريد" : "AC / HVAC"}</option>
+                          <option value="ELECTRICAL">{isAr ? "كهرباء وإضاءة" : "Electrical"}</option>
+                          <option value="LAB_INSTRUMENT">{isAr ? "أجهزة معملية" : "Lab Equipment"}</option>
+                          <option value="IT_NETWORK">{isAr ? "شبكة وحاسوب" : "IT / Network"}</option>
+                          <option value="FURNITURE">{isAr ? "أثاث ومقاعد" : "Furniture"}</option>
+                          <option value="PLUMBING">{isAr ? "سباكة ومياه" : "Plumbing"}</option>
+                        </select>
+                        <select
+                          value={ticketPriority}
+                          onChange={(e) => setTicketPriority(e.target.value as typeof ticketPriority)}
+                          className="rounded-lg border px-3 py-2 dark:bg-slate-950"
+                        >
+                          <option value="LOW">{isAr ? "أولوية منخفضة" : "Low"}</option>
+                          <option value="MEDIUM">{isAr ? "أولوية متوسطة" : "Medium"}</option>
+                          <option value="HIGH">{isAr ? "أولوية عالية" : "High"}</option>
+                          <option value="CRITICAL_SAFETY">{isAr ? "عاجل / سلامة" : "Critical / Safety"}</option>
+                        </select>
+                      </div>
+                      <textarea
+                        value={ticketDesc}
+                        onChange={(e) => setTicketDesc(e.target.value)}
+                        rows={2}
+                        required
+                        placeholder={isAr ? "صف العطل بدقة (مثلاً: البروجكتر لا يعمل في القاعة)..." : "Describe the maintenance issue..."}
+                        className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                      />
+                      <button
+                        type="submit"
+                        disabled={submittingTicket || !ticketRoomId}
+                        className="w-full rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        {submittingTicket
+                          ? isAr ? "جاري الإرسال..." : "Submitting..."
+                          : isAr ? "إرسال بلاغ الصيانة" : "Submit Maintenance Ticket"}
+                      </button>
+                    </form>
+                    {(facultySelfService?.reported_tickets?.length || 0) > 0 && (
+                      <div className="mt-3 space-y-1.5 border-t pt-2.5 dark:border-white/10">
+                        <div className="font-bold text-slate-600 dark:text-slate-300">
+                          {isAr ? "بلاغاتي الأخيرة" : "My Recent Tickets"}
                         </div>
-                      ))}
-                    </div>
-                  )}
+                        {facultySelfService!.reported_tickets.slice(0, 4).map((tk) => (
+                          <div key={tk.id} className="flex items-center justify-between rounded border px-2.5 py-1.5 dark:border-white/10">
+                            <span className="truncate font-mono">{tk.ticket_number} ({tk.room_code || "—"})</span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold dark:bg-slate-800">{tk.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                <div className="space-y-3 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
-                  <h2 className="text-sm font-bold">{isAr ? "طريقة استلام الراتب" : "Salary Payout Method"}</h2>
-                  <select
-                    value={payoutMethod}
-                    onChange={(e) => setPayoutMethod(e.target.value as typeof payoutMethod)}
-                    className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
-                  >
-                    <option value="BANK_TRANSFER_WPS">Bank Transfer (WPS)</option>
-                    <option value="MOBILE_WALLET">Mobile Wallet</option>
-                    <option value="CASH">Cash</option>
-                  </select>
-                  <input value={holderName} onChange={(e) => setHolderName(e.target.value)} placeholder="Account Holder Name" className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950" />
-                  <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="Bank / Wallet Provider" className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950" />
-                  <input dir="ltr" value={iban} onChange={(e) => setIban(e.target.value)} placeholder="IBAN / Account / Wallet Number" className="w-full rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
-                  <NextActionButton variant="primary" pill onAction={handleSavePayout} className="w-full">
-                    {isAr ? "حفظ تفضيل الراتب" : "Save Payout Preference"}
-                  </NextActionButton>
-                </div>
+                {data?.teacher_profile && (
+                  <div className="space-y-3 rounded-xl border bg-white p-5 text-xs dark:border-white/10 dark:bg-slate-900">
+                    <h2 className="text-sm font-bold">{isAr ? "طريقة استلام الراتب" : "Salary Payout Method"}</h2>
+                    <div className="grid gap-2 md:grid-cols-2">
+                      <select
+                        value={payoutMethod}
+                        onChange={(e) => setPayoutMethod(e.target.value as typeof payoutMethod)}
+                        className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950"
+                      >
+                        <option value="BANK_TRANSFER_WPS">Bank Transfer (WPS)</option>
+                        <option value="MOBILE_WALLET">Mobile Wallet</option>
+                        <option value="CASH">Cash</option>
+                      </select>
+                      <input value={holderName} onChange={(e) => setHolderName(e.target.value)} placeholder="Account Holder Name" className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                      <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="Bank / Wallet Provider" className="w-full rounded-lg border px-3 py-2 dark:bg-slate-950" />
+                      <input dir="ltr" value={iban} onChange={(e) => setIban(e.target.value)} placeholder="IBAN / Account / Wallet Number" className="w-full rounded-lg border px-3 py-2 font-mono dark:bg-slate-950" />
+                    </div>
+                    <NextActionButton variant="primary" pill onAction={handleSavePayout}>
+                      {isAr ? "حفظ تفضيل الراتب" : "Save Payout Preference"}
+                    </NextActionButton>
+                  </div>
+                )}
               </div>
             )}
 

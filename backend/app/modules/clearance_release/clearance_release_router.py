@@ -1858,6 +1858,217 @@ async def get_clearance_request(
     return enriched
 
 
+async def sync_open_clearance_holds_for_student(
+    db: AsyncSession,
+    student_id: str | UUID | None,
+    *,
+    actor_user_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Re-evaluates live department holds on all open clearance requests for a student.
+
+    Invoked automatically whenever tuition receipts, P13 library loans/fines,
+    P13 transport/dorm settlements, or P15 lab equipment custody items are settled/returned.
+    Does not call `db.commit()` so callers retain transaction atomicity.
+    """
+    if not student_id:
+        return []
+    has_tbl = (
+        await db.execute(text("SELECT to_regclass('public.student_clearance_requests') IS NOT NULL"))
+    ).scalar_one()
+    if not has_tbl:
+        return []
+
+    sid_str = str(student_id)
+    open_reqs = (
+        await db.execute(
+            text(
+                """
+                SELECT r.id::text AS id, r.request_number, r.student_id::text AS student_id,
+                       r.clearance_type, r.status, s.user_id::text AS student_user_id
+                FROM student_clearance_requests r
+                JOIN students s ON s.id = r.student_id
+                WHERE r.student_id = CAST(:sid AS uuid)
+                  AND r.status IN ('IN_PROGRESS', 'PENDING_STATIONS', 'ON_HOLD')
+                ORDER BY r.created_at DESC
+                """
+            ),
+            {"sid": sid_str},
+        )
+    ).mappings().all()
+    if not open_reqs:
+        return []
+
+    student_user_id = open_reqs[0]["student_user_id"]
+    fin_probe = await _probe_finance_balance(db, sid_str)
+    lib_probe = await _probe_library_loans(db, sid_str, student_user_id)
+    sec_probe = await _probe_security_passes(db, sid_str)
+    custody_probe = await _probe_transport_dorm_custody(db, sid_str)
+    lab_probe = await _probe_lab_equipment_custody(db, sid_str)
+
+    results: list[dict[str, Any]] = []
+    for req in open_reqs:
+        await db.execute(
+            text(
+                """
+                UPDATE student_clearance_requests
+                SET finance_snapshot_due = :fin_due, updated_at = NOW()
+                WHERE id = CAST(:rid AS uuid)
+                """
+            ),
+            {"fin_due": fin_probe["hold_amount"], "rid": req["id"]},
+        )
+        signoffs = (
+            await db.execute(
+                text(
+                    """
+                    SELECT sg.id::text AS id, sg.station_code, sg.decision, st.auto_probe_type
+                    FROM student_clearance_signoffs sg
+                    JOIN clearance_workflow_stations st ON st.id = sg.station_id
+                    WHERE sg.clearance_request_id = CAST(:rid AS uuid)
+                    """
+                ),
+                {"rid": req["id"]},
+            )
+        ).mappings().all()
+
+        for sg in signoffs:
+            if sg["decision"] == "WAIVED_OVERRIDE":
+                continue
+            ptype = sg["auto_probe_type"]
+            if ptype == "FINANCE_BALANCE":
+                new_dec = "HOLD_ACTIVE" if fin_probe["blocked"] else "CLEARED"
+                await db.execute(
+                    text(
+                        """
+                        UPDATE student_clearance_signoffs
+                        SET decision = :dec,
+                            auto_detected_hold_detail = :det,
+                            hold_amount = :hamt,
+                            decided_at = CASE WHEN :is_cleared THEN COALESCE(decided_at, NOW()) ELSE NULL END,
+                            updated_at = NOW()
+                        WHERE id = CAST(:sgid AS uuid)
+                        """
+                    ),
+                    {
+                        "dec": new_dec,
+                        "is_cleared": new_dec == "CLEARED",
+                        "det": fin_probe["detail_combined"],
+                        "hamt": fin_probe["hold_amount"],
+                        "sgid": sg["id"],
+                    },
+                )
+            elif ptype == "LIBRARY_LOANS":
+                new_dec = "HOLD_ACTIVE" if lib_probe["blocked"] else "CLEARED"
+                await db.execute(
+                    text(
+                        """
+                        UPDATE student_clearance_signoffs
+                        SET decision = :dec,
+                            auto_detected_hold_detail = :det,
+                            hold_amount = :hamt,
+                            decided_at = CASE WHEN :is_cleared THEN COALESCE(decided_at, NOW()) ELSE NULL END,
+                            updated_at = NOW()
+                        WHERE id = CAST(:sgid AS uuid)
+                        """
+                    ),
+                    {
+                        "dec": new_dec,
+                        "is_cleared": new_dec == "CLEARED",
+                        "det": lib_probe["detail_combined"],
+                        "hamt": lib_probe["hold_amount"],
+                        "sgid": sg["id"],
+                    },
+                )
+            elif ptype == "SECURITY_PASSES":
+                new_dec = sg["decision"]
+                if not sec_probe["has_active_credentials"] and sg["decision"] in ("PENDING", "HOLD_ACTIVE"):
+                    new_dec = "CLEARED"
+                await db.execute(
+                    text(
+                        """
+                        UPDATE student_clearance_signoffs
+                        SET decision = :dec,
+                            auto_detected_hold_detail = :det,
+                            decided_at = CASE WHEN :is_cleared AND decided_at IS NULL THEN NOW() ELSE decided_at END,
+                            updated_at = NOW()
+                        WHERE id = CAST(:sgid AS uuid)
+                        """
+                    ),
+                    {
+                        "dec": new_dec,
+                        "is_cleared": new_dec == "CLEARED",
+                        "det": sec_probe["detail_combined"],
+                        "sgid": sg["id"],
+                    },
+                )
+            elif sg["station_code"] == "TRANSPORT_DORMS":
+                if custody_probe["blocked"]:
+                    new_dec = "HOLD_ACTIVE"
+                elif sg["decision"] == "HOLD_ACTIVE":
+                    new_dec = "CLEARED"
+                else:
+                    new_dec = sg["decision"]
+                await db.execute(
+                    text(
+                        """
+                        UPDATE student_clearance_signoffs
+                        SET decision = :dec,
+                            auto_detected_hold_detail = :det,
+                            hold_amount = :hamt,
+                            decided_at = CASE WHEN :is_cleared THEN COALESCE(decided_at, NOW()) ELSE NULL END,
+                            updated_at = NOW()
+                        WHERE id = CAST(:sgid AS uuid)
+                        """
+                    ),
+                    {
+                        "dec": new_dec,
+                        "is_cleared": new_dec == "CLEARED",
+                        "det": custody_probe["detail_combined"],
+                        "hamt": custody_probe["hold_amount"],
+                        "sgid": sg["id"],
+                    },
+                )
+            elif sg["station_code"] in ("LABS", "LABS_CUSTODY"):
+                if lab_probe["blocked"]:
+                    new_dec = "HOLD_ACTIVE"
+                elif sg["decision"] == "HOLD_ACTIVE":
+                    new_dec = "CLEARED"
+                else:
+                    new_dec = sg["decision"]
+                await db.execute(
+                    text(
+                        """
+                        UPDATE student_clearance_signoffs
+                        SET decision = :dec,
+                            auto_detected_hold_detail = :det,
+                            hold_amount = :hamt,
+                            decided_at = CASE WHEN :is_cleared THEN COALESCE(decided_at, NOW()) ELSE NULL END,
+                            updated_at = NOW()
+                        WHERE id = CAST(:sgid AS uuid)
+                        """
+                    ),
+                    {
+                        "dec": new_dec,
+                        "is_cleared": new_dec == "CLEARED",
+                        "det": lab_probe["detail_combined"],
+                        "hamt": lab_probe["hold_amount"],
+                        "sgid": sg["id"],
+                    },
+                )
+
+        eval_res = await _evaluate_and_finalize_request(
+            db,
+            request_id=req["id"],
+            student_id=req["student_id"],
+            clearance_type=req["clearance_type"],
+            request_number=req["request_number"],
+            actor_user_id=actor_user_id,
+        )
+        results.append({"request_id": req["id"], "request_number": req["request_number"], **eval_res})
+
+    return results
+
+
 @clearance_release_router.post("/requests/{request_id}/reprobe")
 async def reprobe_clearance_request(
     request_id: UUID,
@@ -2883,17 +3094,17 @@ async def download_official_released_document_pdf(
 
     body_html = (
         f"{revoked_banner}"
-        '<div style="border:2px double #312e81;border-radius:12px;padding:18px 20px;background:#fafaff;margin-bottom:14px;">'
-        f'<p style="font-size:13px;line-height:1.9;color:#0f172a;margin:0 0 12px 0;">{cert_statement}</p>'
+        '<div style="border:2px double #312e81;border-radius:12px;padding:16px 18px;background:#fafaff;margin-bottom:12px;">'
+        f'<p style="font-size:12.5px;line-height:1.85;color:#0f172a;margin:0 0 10px 0;">{cert_statement}</p>'
         f"{summary_rows_html}"
-        '<div style="display:flex;align-items:center;gap:14px;border-top:1px solid #cbd5e1;padding-top:12px;margin-top:12px;">'
-        f'<img src="{qr_uri}" alt="HMAC Verification QR" style="width:92px;height:92px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;padding:3px;" />'
-        '<div style="font-size:10.5px;color:#334155;line-height:1.6;">'
-        f'<div style="font-weight:800;color:#1e1b4b;font-size:11.5px;">{"التحقق الفوري من أصالة الوثيقة (HMAC-SHA256)" if is_ar else "Tamper-Evident Cryptographic QR Verification"}</div>'
-        f'<div dir="ltr"><strong>Serial:</strong> {esc(doc["certificate_serial"])}</div>'
-        f'<div dir="ltr"><strong>HMAC-SHA256 Hint:</strong> {esc(sig[:16].upper())}</div>'
-        f'<div dir="ltr" style="word-break:break-all;color:#4338ca;">{esc(verify_url)}</div>'
-        "</div></div></div>"
+        '<table role="presentation" style="width:100%;border-collapse:collapse;border-top:1px solid #cbd5e1;margin-top:10px;"><tr>'
+        f'<td style="width:96px;padding-top:10px;vertical-align:middle;"><img src="{qr_uri}" alt="HMAC Verification QR" style="width:86px;height:86px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;padding:3px;display:block;" /></td>'
+        '<td style="padding-top:10px;padding-inline:12px;vertical-align:middle;font-size:10px;color:#334155;line-height:1.55;">'
+        f'<div style="font-weight:800;color:#1e1b4b;font-size:11px;">{"التحقق الفوري من أصالة الوثيقة (HMAC-SHA256)" if is_ar else "Tamper-Evident Cryptographic QR Verification"}</div>'
+        f'<div><bdi dir="ltr" style="unicode-bidi:isolate;"><strong>Serial:</strong> {esc(doc["certificate_serial"])}</bdi></div>'
+        f'<div><bdi dir="ltr" style="unicode-bidi:isolate;"><strong>HMAC-SHA256 Hint:</strong> {esc(sig[:16].upper())}</bdi></div>'
+        f'<div style="word-break:break-all;color:#4338ca;"><bdi dir="ltr" style="unicode-bidi:isolate;">{esc(verify_url)}</bdi></div>'
+        "</td></tr></table></div>"
     )
 
     key_values = [

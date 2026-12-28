@@ -50,7 +50,12 @@ from app.core.security import (
 )
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 from app.modules.academics.attendance_matrix_router import build_deprivation_report
-from app.modules.documents.pdf_engine import generate_qr_data_uri, render_branded_pdf
+from app.modules.documents.pdf_engine import (
+    format_room_display,
+    generate_qr_data_uri,
+    humanize_enum_value,
+    render_branded_pdf,
+)
 
 facilities_security_router = APIRouter(
     prefix="/api/v1/facilities-security",
@@ -1357,6 +1362,155 @@ async def list_access_passes(
     return [_format_pass_row(dict(r), tenant.slug) for r in rows]
 
 
+async def _resolve_latest_student_exam_seat(
+    db: AsyncSession,
+    student_id: str | None,
+) -> dict[str, Any] | None:
+    """Dynamically resolves a student's latest active P11 exam seat & room assignment."""
+    if not student_id:
+        return None
+    has_tbl = (
+        await db.execute(text("SELECT to_regclass('public.exam_seat_assignments') IS NOT NULL"))
+    ).scalar_one()
+    if not has_tbl:
+        return None
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT sa.room_id::text AS room_id, sa.seat_number, sa.eligibility_flag,
+                       r.room_code, r.name_ar AS room_name_ar, r.name_en AS room_name_en,
+                       b.name_ar AS building_name_ar, b.name_en AS building_name_en,
+                       e.id::text AS exam_session_id, e.course_code, e.exam_title_ar,
+                       e.exam_title_en, e.exam_date::text AS exam_date
+                FROM exam_seat_assignments sa
+                JOIN exam_timetable_sessions e ON e.id = sa.exam_session_id
+                JOIN facility_rooms r ON r.id = sa.room_id
+                LEFT JOIN facility_buildings b ON b.id = r.building_id
+                WHERE sa.student_id = CAST(:sid AS uuid)
+                  AND e.status NOT IN ('CANCELLED', 'ARCHIVED')
+                ORDER BY (e.exam_date >= CURRENT_DATE) DESC, e.exam_date ASC, sa.created_at DESC
+                LIMIT 1
+                """
+            ),
+            {"sid": str(student_id)},
+        )
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+async def _evaluate_student_eligibility_flags(
+    db: AsyncSession,
+    student_id: str | None,
+) -> dict[str, Any]:
+    """Computes live financial hold & attendance deprivation (DN) flags for gate/proctor verification."""
+    if not student_id:
+        return {
+            "financial_hold": False,
+            "overdue_balance": 0.0,
+            "overdue_count": 0,
+            "attendance_deprivation_dn": False,
+            "deprived_courses": [],
+            "overall_status": "ELIGIBLE",
+        }
+    overdue_bal = 0.0
+    overdue_cnt = 0
+    has_inv = (
+        await db.execute(text("SELECT to_regclass('public.student_invoices') IS NOT NULL"))
+    ).scalar_one()
+    if has_inv:
+        fin = (
+            await db.execute(
+                text(
+                    """
+                    SELECT
+                        COALESCE(SUM(GREATEST(net_amount - paid_amount - credited_amount, 0)), 0) AS overdue_balance,
+                        COUNT(*)::int AS overdue_count
+                    FROM student_invoices
+                    WHERE student_id = CAST(:sid AS uuid)
+                      AND status NOT IN ('PAID', 'VOIDED', 'CANCELLED', 'DRAFT')
+                      AND (net_amount - paid_amount - credited_amount) > 0
+                      AND (status = 'OVERDUE' OR due_date < CURRENT_DATE)
+                    """
+                ),
+                {"sid": str(student_id)},
+            )
+        ).mappings().one()
+        overdue_bal = float(fin["overdue_balance"] or 0)
+        overdue_cnt = int(fin["overdue_count"] or 0)
+
+    deprived_courses: list[str] = []
+    try:
+        dn_report = await build_deprivation_report(
+            db,
+            student_id=UUID(str(student_id)),
+            status_filter="DEPRIVED_DN",
+        )
+        dn_rows = dn_report.get("rows") or []
+        deprived_courses = [f"{r['course_code']} ({r['absence_percent']}%)" for r in dn_rows[:5]]
+    except Exception:
+        deprived_courses = []
+
+    fin_hold = overdue_bal > 0
+    dn_flag = len(deprived_courses) > 0
+    overall = "FINANCIAL_HOLD" if fin_hold else ("ATTENDANCE_DN" if dn_flag else "ELIGIBLE")
+    return {
+        "financial_hold": fin_hold,
+        "overdue_balance": round(overdue_bal, 2),
+        "overdue_count": overdue_cnt,
+        "attendance_deprivation_dn": dn_flag,
+        "deprived_courses": deprived_courses,
+        "overall_status": overall,
+    }
+
+
+async def revoke_active_passes_for_subject(
+    db: AsyncSession,
+    *,
+    student_id: str | UUID | None = None,
+    user_id: str | UUID | None = None,
+    reason: str | None = None,
+) -> int:
+    """Automatically invalidates active campus passes when a student/staff record is withdrawn, graduated, or deactivated."""
+    if not student_id and not user_id:
+        return 0
+    has_tbl = (
+        await db.execute(text("SELECT to_regclass('public.security_access_passes') IS NOT NULL"))
+    ).scalar_one()
+    if not has_tbl:
+        return 0
+    note_suffix = f" [Auto-revoked: {reason}]" if reason else " [Auto-revoked]"
+    if student_id:
+        res = await db.execute(
+            text(
+                """
+                UPDATE security_access_passes
+                SET status = 'SUSPENDED',
+                    reason_notes = COALESCE(reason_notes, '') || :note,
+                    updated_at = NOW()
+                WHERE student_id = CAST(:sid AS uuid)
+                  AND status = 'ACTIVE'
+                """
+            ),
+            {"sid": str(student_id), "note": note_suffix},
+        )
+        return int(res.rowcount or 0)
+    res = await db.execute(
+        text(
+            """
+            UPDATE security_access_passes
+            SET status = 'SUSPENDED',
+                reason_notes = COALESCE(reason_notes, '') || :note,
+                updated_at = NOW()
+            WHERE user_id = CAST(:uid AS uuid)
+              AND status = 'ACTIVE'
+            """
+        ),
+        {"uid": str(user_id), "note": note_suffix},
+    )
+    return int(res.rowcount or 0)
+
+
 @facilities_security_router.post("/passes", status_code=status.HTTP_201_CREATED)
 async def create_access_pass(
     payload: AccessPassCreateRequest,
@@ -1371,6 +1525,16 @@ async def create_access_pass(
         )
     if payload.subject_type == "STAFF" and not payload.user_id:
         raise HTTPException(status_code=400, detail="user_id is required for STAFF passes.")
+
+    # Dynamically resolve P11 exam seat & hall when creating a Student pass without explicit override
+    eff_room_id = str(payload.assigned_room_id) if payload.assigned_room_id else None
+    eff_seat_no = payload.seat_number.strip() if payload.seat_number else None
+    if payload.subject_type == "STUDENT" and payload.student_id and not eff_room_id:
+        latest_seat = await _resolve_latest_student_exam_seat(db, str(payload.student_id))
+        if latest_seat:
+            eff_room_id = latest_seat["room_id"]
+            if not eff_seat_no:
+                eff_seat_no = latest_seat["seat_number"]
 
     valid_from = payload.valid_from or datetime.now(timezone.utc)
     if payload.valid_until is not None:
@@ -1423,8 +1587,8 @@ async def create_access_pass(
                 "stype": payload.subject_type,
                 "sid": str(payload.student_id) if payload.student_id else None,
                 "uid": str(payload.user_id) if payload.user_id else None,
-                "rid": str(payload.assigned_room_id) if payload.assigned_room_id else None,
-                "seat": payload.seat_number.strip() if payload.seat_number else None,
+                "rid": eff_room_id,
+                "seat": eff_seat_no,
                 "code": pass_code,
                 "hint": sig_hint,
                 "plate": payload.vehicle_plate.strip().upper() if payload.vehicle_plate else None,
@@ -1559,13 +1723,33 @@ async def download_access_pass_badge_pdf(
     qr_uri = generate_qr_data_uri(signed_qr, box_size=6, border=2)
 
     is_ar = locale == "ar"
+    # Dynamically resolve P11 exam seat/hall if not explicitly set on the pass
+    eff_room_code = row["assigned_room_code"]
+    eff_room_name = row["assigned_room_name_ar"] if is_ar else row["assigned_room_name_en"]
+    eff_seat_no = row["seat_number"]
+    eff_room_id = row["assigned_room_id"]
+    if row["subject_type"] == "STUDENT" and row["student_id"] and not eff_room_id:
+        live_seat = await _resolve_latest_student_exam_seat(db, row["student_id"])
+        if live_seat:
+            eff_room_id = live_seat["room_id"]
+            eff_room_code = live_seat["room_code"]
+            eff_room_name = live_seat["room_name_ar"] if is_ar else live_seat["room_name_en"]
+            if not eff_seat_no:
+                eff_seat_no = live_seat["seat_number"]
+
+    elig_flags = (
+        await _evaluate_student_eligibility_flags(db, row["student_id"])
+        if row["student_id"]
+        else None
+    )
+
     holder_name = (
         (row["student_name_ar"] if is_ar else row["student_name_en"])
         or (row["staff_name_ar"] if is_ar else row["staff_name_en"])
         or row["vehicle_plate"]
         or row["pass_code"]
     )
-    is_exam_permit = bool(row["assigned_room_id"] and row["subject_type"] == "STUDENT")
+    is_exam_permit = bool(eff_room_id and row["subject_type"] == "STUDENT")
     is_early_exit = row["subject_type"] == "EARLY_EXIT"
 
     if is_early_exit:
@@ -1586,42 +1770,54 @@ async def download_access_pass_badge_pdf(
 
     kv: list[tuple[str, str]] = [
         ("رقم التصريح / Pass Code", str(row["pass_code"])),
-        ("النوع / Category", str(row["subject_type"])),
-        ("الحالة / Status", str(row["status"])),
+        ("النوع / Category", humanize_enum_value(row["subject_type"], locale=locale)),
+        ("الحالة / Status", humanize_enum_value(row["status"], locale=locale)),
         ("الاسم / Holder", str(holder_name)),
     ]
     if row["admission_no"]:
         kv.append(("الرقم الأكاديمي / ID No.", str(row["admission_no"])))
-    if row["assigned_room_code"]:
-        room_lbl = f"{row['assigned_room_code']} — {row['assigned_room_name_ar'] if is_ar else row['assigned_room_name_en']}"
+    if eff_room_code or eff_room_name:
+        room_lbl = format_room_display(eff_room_code, eff_room_name)
         kv.append(("القاعة المخصصة / Assigned Hall", room_lbl))
-    if row["seat_number"]:
-        kv.append(("رقم المقعد / Seat No.", str(row["seat_number"])))
+    if eff_seat_no:
+        kv.append(("رقم المقعد / Seat No.", str(eff_seat_no)))
+    if elig_flags is not None:
+        kv.append(
+            (
+                "حالة الأهلية / Eligibility",
+                humanize_enum_value(elig_flags["overall_status"], locale=locale),
+            )
+        )
     if row["vehicle_plate"]:
         kv.append(("لوحة المركبة / Vehicle Plate", str(row["vehicle_plate"])))
     if row["valid_until"]:
-        kv.append(("صالح حتى / Valid Until", _iso(row["valid_until"])[:16].replace("T", " ")))
+        kv.append(("صالح حتى / Valid Until", _iso(row["valid_until"])[:16].replace("T", " ") + " UTC"))
     if row["reason_notes"]:
         kv.append(("ملاحظات / Notes", str(row["reason_notes"])))
 
+    qr_pad_side = "padding-left" if is_ar else "padding-right"
     body_html = f"""
-    <div style="margin-top:16px;padding:18px;border:2px solid #3730A3;border-radius:14px;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:18px;">
-      <div style="flex:1;">
-        <div style="font-size:13px;font-weight:700;color:#3730A3;margin-bottom:6px;">
-          {html.escape("التحقق التشفيري للبوابات (HMAC-SHA256 Anti-Forgery Gate QR)" if is_ar else "Cryptographic Gatekeeper QR (HMAC-SHA256 Signed)")}
-        </div>
-        <div style="font-size:11px;color:#334155;line-height:1.6;">
-          {html.escape("امسح الرمز عبر جهاز حارس البوابة أو نقطة قاعة الاختبار للتحقق الفوري من الصلاحية والذمة المالية والأهلية الأكاديمية." if is_ar else "Scan at any campus gate or exam-hall checkpoint for instant cryptographic, financial, and academic clearance verification.")}
-        </div>
-        <div style="margin-top:10px;font-family:monospace;font-size:10px;color:#475569;background:#e2e8f0;padding:6px 8px;border-radius:6px;">
-          SIG-HINT: {html.escape(sig_hint.upper())} &nbsp;|&nbsp; TENANT: {html.escape(tenant.slug.upper())}
-        </div>
-      </div>
-      <div style="text-align:center;background:#ffffff;padding:10px;border:1px solid #cbd5e1;border-radius:12px;">
-        <img src="{qr_uri}" alt="Gate QR" style="width:140px;height:140px;display:block;" />
-        <div style="font-size:9px;font-family:monospace;color:#0f172a;margin-top:4px;">{html.escape(row['pass_code'])}</div>
-      </div>
-    </div>
+    <table role="presentation" style="width:100%;border-collapse:collapse;margin-top:8pt;border:1.5pt solid #3730A3;border-radius:10pt;background:#f8fafc;page-break-inside:avoid;">
+      <tr>
+        <td style="padding:11pt 13pt;vertical-align:middle;{qr_pad_side}:12pt;">
+          <div style="font-size:10.5pt;font-weight:700;color:#3730A3;margin-bottom:4pt;">
+            {html.escape("التحقق التشفيري للبوابات (HMAC-SHA256 Anti-Forgery Gate QR)" if is_ar else "Cryptographic Gatekeeper QR (HMAC-SHA256 Signed)")}
+          </div>
+          <div style="font-size:8.6pt;color:#334155;line-height:1.55;">
+            {html.escape("امسح الرمز عبر جهاز حارس البوابة أو نقطة قاعة الاختبار للتحقق الفوري من الصلاحية والذمة المالية والأهلية الأكاديمية." if is_ar else "Scan at any campus gate or exam-hall checkpoint for instant cryptographic, financial, and academic clearance verification.")}
+          </div>
+          <div style="margin-top:8pt;font-family:'DejaVu Sans Mono',monospace;font-size:7.6pt;color:#475569;background:#e2e8f0;padding:4pt 8pt;border-radius:5pt;">
+            <bdi dir="ltr" style="unicode-bidi:isolate;">SIG-HINT: {html.escape(sig_hint.upper())} | TENANT: {html.escape(tenant.slug.upper())}</bdi>
+          </div>
+        </td>
+        <td style="width:120pt;padding:9pt;text-align:center;vertical-align:middle;">
+          <div style="display:inline-block;background:#ffffff;padding:6pt;border:1pt solid #cbd5e1;border-radius:8pt;">
+            <img src="{qr_uri}" alt="Gate QR" style="width:98pt;height:98pt;display:block;" />
+            <div style="font-size:7.6pt;font-family:'DejaVu Sans Mono',monospace;color:#0f172a;margin-top:3pt;"><bdi dir="ltr">{html.escape(row['pass_code'])}</bdi></div>
+          </div>
+        </td>
+      </tr>
+    </table>
     """
 
     rendered = await render_branded_pdf(
@@ -2104,10 +2300,23 @@ async def verify_gate_scan(
                 reason_ar = "رمز البطاقة غير معروف أو غير موقّع رقمياً."
                 reason_en = "Unrecognized or unsigned QR/pass token."
 
+    live_exam_seat: dict[str, Any] | None = None
+    eligibility_flags: dict[str, Any] | None = None
     if pass_row:
         subject_type = pass_row["subject_type"]
         student_id = pass_row["student_id"]
         staff_user_id = pass_row["user_id"]
+        if subject_type == "STUDENT" and student_id:
+            if not pass_row.get("assigned_room_id"):
+                live_exam_seat = await _resolve_latest_student_exam_seat(db, student_id)
+                if live_exam_seat:
+                    pass_row["assigned_room_id"] = live_exam_seat["room_id"]
+                    pass_row["assigned_room_code"] = live_exam_seat["room_code"]
+                    pass_row["assigned_room_name_ar"] = live_exam_seat["room_name_ar"]
+                    pass_row["assigned_room_name_en"] = live_exam_seat["room_name_en"]
+                    if not pass_row.get("seat_number"):
+                        pass_row["seat_number"] = live_exam_seat["seat_number"]
+            eligibility_flags = await _evaluate_student_eligibility_flags(db, student_id)
         subject_info = {
             "type": subject_type,
             "pass_code": pass_row["pass_code"],
@@ -2115,8 +2324,14 @@ async def verify_gate_scan(
             "name_ar": pass_row["student_name_ar"] or pass_row["staff_name_ar"] or pass_row["vehicle_plate"] or pass_row["pass_code"],
             "name_en": pass_row["student_name_en"] or pass_row["staff_name_en"] or pass_row["vehicle_plate"] or pass_row["pass_code"],
             "assigned_room_code": pass_row["assigned_room_code"],
+            "assigned_room_display": format_room_display(
+                pass_row.get("assigned_room_code"), pass_row.get("assigned_room_name_ar")
+            )
+            if pass_row.get("assigned_room_code")
+            else None,
             "seat_number": pass_row["seat_number"],
             "vehicle_plate": pass_row["vehicle_plate"],
+            "eligibility_flags": eligibility_flags,
         }
 
     # 4. Pass & Subject Active Status Verification
@@ -2385,6 +2600,8 @@ async def verify_gate_scan(
         "reason_ar": reason_ar,
         "reason_en": reason_en,
         "idempotent_replay": False,
+        "eligibility_flags": eligibility_flags,
+        "resolved_exam_seat": live_exam_seat,
         "gate": {
             "id": gate["id"],
             "gate_code": gate["gate_code"],
@@ -2796,23 +3013,28 @@ async def download_visitor_badge_pdf(
         kv.append(("لوحة المركبة / Vehicle Plate", str(row["vehicle_plate"])))
     kv.append(("وقت الدخول / Checked In", (_iso(row["checked_in_at"]) or "")[:16].replace("T", " ")))
 
+    qr_pad_side = "padding-left" if is_ar else "padding-right"
     body_html = f"""
-    <div style="margin-top:16px;padding:18px;border:2px solid #0D9488;border-radius:14px;background:#f0fdfa;display:flex;align-items:center;justify-content:space-between;gap:18px;">
-      <div style="flex:1;">
-        <div style="font-size:13px;font-weight:700;color:#0f766e;margin-bottom:6px;">
-          {html.escape("تصريح زيارة مؤقت — موقّع رقمياً" if is_ar else "Temporary Visitor Pass — Cryptographically Signed")}
-        </div>
-        <div style="font-size:11px;color:#334155;line-height:1.6;">
-          {html.escape("يرجى إبراز هذا التصريح طوال فترة التواجد داخل الحرم وتسجيل الخروج عند البوابة قبل المغادرة." if is_ar else "Display this pass visibly while on campus and scan out at the security gate upon departure.")}
-        </div>
-        <div style="margin-top:10px;font-family:monospace;font-size:10px;color:#475569;">
-          SIG: {html.escape(sig_hint.upper())} &nbsp;|&nbsp; BADGE: {html.escape(row['qr_badge_code'])}
-        </div>
-      </div>
-      <div style="text-align:center;background:#ffffff;padding:10px;border:1px solid #99f6e4;border-radius:12px;">
-        <img src="{qr_uri}" alt="Visitor QR" style="width:136px;height:136px;display:block;" />
-      </div>
-    </div>
+    <table role="presentation" style="width:100%;border-collapse:collapse;margin-top:8pt;border:1.5pt solid #0D9488;border-radius:10pt;background:#f0fdfa;page-break-inside:avoid;">
+      <tr>
+        <td style="padding:11pt 13pt;vertical-align:middle;{qr_pad_side}:12pt;">
+          <div style="font-size:10.5pt;font-weight:700;color:#0f766e;margin-bottom:4pt;">
+            {html.escape("تصريح زيارة مؤقت — موقّع رقمياً" if is_ar else "Temporary Visitor Pass — Cryptographically Signed")}
+          </div>
+          <div style="font-size:8.6pt;color:#334155;line-height:1.55;">
+            {html.escape("يرجى إبراز هذا التصريح طوال فترة التواجد داخل الحرم وتسجيل الخروج عند البوابة قبل المغادرة." if is_ar else "Display this pass visibly while on campus and scan out at the security gate upon departure.")}
+          </div>
+          <div style="margin-top:8pt;font-family:'DejaVu Sans Mono',monospace;font-size:7.6pt;color:#475569;">
+            <bdi dir="ltr" style="unicode-bidi:isolate;">SIG: {html.escape(sig_hint.upper())} | BADGE: {html.escape(row['qr_badge_code'])}</bdi>
+          </div>
+        </td>
+        <td style="width:118pt;padding:9pt;text-align:center;vertical-align:middle;">
+          <div style="display:inline-block;background:#ffffff;padding:6pt;border:1pt solid #99f6e4;border-radius:8pt;">
+            <img src="{qr_uri}" alt="Visitor QR" style="width:96pt;height:96pt;display:block;" />
+          </div>
+        </td>
+      </tr>
+    </table>
     """
 
     rendered = await render_branded_pdf(

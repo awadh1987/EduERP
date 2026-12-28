@@ -504,7 +504,7 @@ export default function SchoolAdminDashboard({
 }: SchoolAdminDashboardProps) {
   const effectiveLanding = initialLandingPage || initialLanding || undefined;
   const effectiveSlug = tenantSlug || initialTenantSlug;
-  const { locale, dir, isAr, brand, updateBrandMeta } = useLocale();
+  const { locale, dir, isAr, brand, updateBrandMeta, updateBrandTheme } = useLocale();
   const [activeModule, setActiveModule] = useState<ModuleId>("admissions");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("RAIL_AUTOHIDE");
@@ -662,8 +662,40 @@ export default function SchoolAdminDashboard({
     is_active: true,
   });
 
-  // 9. Backups state
+  // 9. Backups state & Live Tenant KPI Overview (P16)
   const [backups, setBackups] = useState<Array<{ bundle_name: string; size_mb: number; created_at_utc?: string; tier?: string }>>([]);
+  const [kpiOverview, setKpiOverview] = useState<{
+    active_students: number;
+    pending_admissions: number;
+    active_staff_contracts: number;
+    pending_clearances: number;
+    open_maintenance_tickets: number;
+    low_stock_store_items: number;
+    active_campus_passes: number;
+    collection_rate_pct: number;
+  } | null>(null);
+  const [loadingKpis, setLoadingKpis] = useState(false);
+
+  const loadKpiOverview = useCallback(async () => {
+    setLoadingKpis(true);
+    try {
+      const res = await clientApiFetch<{
+        active_students: number;
+        pending_admissions: number;
+        active_staff_contracts: number;
+        pending_clearances: number;
+        open_maintenance_tickets: number;
+        low_stock_store_items: number;
+        active_campus_passes: number;
+        collection_rate_pct: number;
+      }>("/api/v1/sis/dashboard/kpi-overview", { locale });
+      setKpiOverview(res);
+    } catch {
+      // keep previous KPIs if endpoint unavailable for limited role
+    } finally {
+      setLoadingKpis(false);
+    }
+  }, [locale]);
 
   const refreshApprovalsCount = useCallback(async () => {
     try {
@@ -757,6 +789,7 @@ export default function SchoolAdminDashboard({
 
   useEffect(() => {
     refreshApprovalsCount();
+    void loadKpiOverview();
     clientApiFetch<{ entitlements?: { status?: NextSubscriptionStatus } }>("/api/v1/billing/subscription", { locale })
       .then((res) => {
         if (res?.entitlements?.status) setBillingStatus(res.entitlements.status);
@@ -1137,7 +1170,17 @@ export default function SchoolAdminDashboard({
     setErrorMsg(null);
     try {
       await clientApiFetch("/api/v1/branding", { method: "PUT", locale, body: JSON.stringify(brandForm) });
-      setNotice(isAr ? "تم حفظ الهوية البصرية والألوان في قاعدة البيانات." : "Branding & colors saved to PostgreSQL.");
+      updateBrandTheme({
+        primaryColor: brandForm.primary_color,
+        secondaryColor: brandForm.secondary_color,
+        accentColor: brandForm.accent_color,
+      });
+      updateBrandMeta({
+        brand_name_en: brandForm.brand_name_en,
+        brand_name_ar: brandForm.brand_name_ar,
+        hide_platform_branding: brandForm.hide_platform_branding,
+      });
+      setNotice(isAr ? "تم حفظ الهوية البصرية والألوان وتحديث الواجهة فورياً." : "Branding & colors saved and applied live.");
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save branding.");
     }
@@ -1155,10 +1198,14 @@ export default function SchoolAdminDashboard({
     try {
       const res = await clientApiFetch<{ url?: string; public_url?: string }>(`/api/v1/branding/assets/${assetType}`, { method: "POST", locale, body: fd });
       const uploadedUrl = res.url || res.public_url || "";
-      if (assetType === "stamp" && uploadedUrl) {
+      if (assetType === "logo-light" && uploadedUrl) {
+        updateBrandMeta({ logo_light_url: uploadedUrl });
+      } else if (assetType === "stamp" && uploadedUrl) {
         setDocBrandForm((prev) => ({ ...prev, official_stamp_url: uploadedUrl }));
+        updateBrandMeta({ official_stamp_url: uploadedUrl });
       } else if (assetType === "signature" && uploadedUrl) {
         setDocBrandForm((prev) => ({ ...prev, principal_signature_url: uploadedUrl }));
+        updateBrandMeta({ principal_signature_url: uploadedUrl });
       } else if (assetType === "accountant-signature" && uploadedUrl) {
         setDocBrandForm((prev) => ({ ...prev, accountant_signature_url: uploadedUrl }));
       }
@@ -1567,16 +1614,25 @@ export default function SchoolAdminDashboard({
   const currentNav = visibleModuleNav.find((m) => m.id === activeModule) || visibleModuleNav[0] || MODULE_NAV[0];
 
   const sidebarItems = useMemo<Array<SidebarNavItem<ModuleId>>>(
-    () =>
-      visibleModuleNav.map((m) => ({
+    () => {
+      const extraKw: Partial<Record<ModuleId, string>> = {
+        facilities_security: "P10 QR gate pass badge security rooms buildings بوابات أمن بطاقات قاعات مباني",
+        timetable: "P11 schedule exam seating hall permit proctor جدول اختبارات تسكين مقاعد قاعات تصريح",
+        clearance_release: "P12 clearance transcript degree certificate hold إخلاء طرف شهادات تخرج سجل أكاديمي",
+        campus_services: "P13 transport bus library barcode dorms hostel clinic نقل حافلات مكتبة سكن عيادة",
+        academic_hr_payroll: "P14 payroll payslip faculty contract quorum workload رواتب قسائم عقود أنصبة هيئة تدريس",
+        assets_maintenance: "P15 fixed assets custody lab store spare parts QR plaque maintenance أصول عهد معامل مخزن صيانة",
+      };
+      return visibleModuleNav.map((m) => ({
         id: m.id,
         sectionId: m.sectionId,
         labelAr: navLabelFor(m, "ar"),
         labelEn: navLabelFor(m, "en"),
         badgeCount: m.id === "approvals" && pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
         badgeTone: "rose",
-        keywords: `${m.label_ar} ${m.label_en} ${m.id}`,
-      })),
+        keywords: `${m.label_ar} ${m.label_en} ${m.id} ${extraKw[m.id] || ""}`,
+      }));
+    },
     [visibleModuleNav, navLabelFor, pendingApprovalsCount],
   );
 
@@ -1781,6 +1837,82 @@ export default function SchoolAdminDashboard({
             }
             refreshTrigger={readinessRefresh}
           />
+
+          {kpiOverview && (
+            <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              <button
+                type="button"
+                onClick={() => setActiveModule("students")}
+                className="rounded-xl border border-slate-200/80 bg-white p-3 text-start transition hover:border-indigo-300 dark:border-white/10 dark:bg-slate-900"
+              >
+                <div className="text-[11px] font-semibold text-slate-500">{isAr ? "الطلاب النشطون" : "Active Students"}</div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-indigo-700 dark:text-indigo-300">
+                  {kpiOverview.active_students.toLocaleString()}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModule("academic_hr_payroll")}
+                className="rounded-xl border border-slate-200/80 bg-white p-3 text-start transition hover:border-indigo-300 dark:border-white/10 dark:bg-slate-900"
+              >
+                <div className="text-[11px] font-semibold text-slate-500">{isAr ? "الكادر والعقود" : "Staff Contracts"}</div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-slate-900 dark:text-white">
+                  {kpiOverview.active_staff_contracts.toLocaleString()}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModule("clearance_release")}
+                className="rounded-xl border border-slate-200/80 bg-white p-3 text-start transition hover:border-amber-300 dark:border-white/10 dark:bg-slate-900"
+              >
+                <div className="text-[11px] font-semibold text-slate-500">{isAr ? "إخلاءات طرف معلّقة" : "Pending Clearances"}</div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-amber-600 dark:text-amber-400">
+                  {kpiOverview.pending_clearances.toLocaleString()}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModule("assets_maintenance")}
+                className="rounded-xl border border-slate-200/80 bg-white p-3 text-start transition hover:border-rose-300 dark:border-white/10 dark:bg-slate-900"
+              >
+                <div className="text-[11px] font-semibold text-slate-500">{isAr ? "بلاغات صيانة مفتوحة" : "Open QR Tickets"}</div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-rose-600 dark:text-rose-400">
+                  {kpiOverview.open_maintenance_tickets.toLocaleString()}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModule("assets_maintenance")}
+                className="rounded-xl border border-slate-200/80 bg-white p-3 text-start transition hover:border-amber-300 dark:border-white/10 dark:bg-slate-900"
+              >
+                <div className="text-[11px] font-semibold text-slate-500">{isAr ? "أصناف مخزن منخفضة" : "Low-Stock Items"}</div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-orange-600 dark:text-orange-400">
+                  {kpiOverview.low_stock_store_items.toLocaleString()}
+                </div>
+              </button>
+              <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white p-3 dark:border-white/10 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setActiveModule("finance")}
+                  className="text-start"
+                >
+                  <div className="text-[11px] font-semibold text-slate-500">{isAr ? "نسبة التحصيل" : "Collection Rate"}</div>
+                  <div className="mt-1 font-mono text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
+                    {kpiOverview.collection_rate_pct}%
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loadKpiOverview()}
+                  disabled={loadingKpis}
+                  title={isAr ? "تحديث المؤشرات الحية" : "Refresh Live KPIs"}
+                  className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-white/10 dark:text-slate-300"
+                >
+                  {loadingKpis ? "…" : "↻"}
+                </button>
+              </div>
+            </div>
+          )}
 
           {notice && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">

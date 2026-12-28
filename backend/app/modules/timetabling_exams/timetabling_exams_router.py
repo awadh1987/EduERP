@@ -34,7 +34,12 @@ from app.core.sector_rules import normalize_institution_type
 from app.core.security import AuthenticatedUser, get_current_user, has_permission
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 from app.modules.academics.attendance_matrix_router import build_deprivation_report
-from app.modules.documents.pdf_engine import generate_qr_data_uri, render_branded_pdf
+from app.modules.documents.pdf_engine import (
+    format_room_display,
+    generate_qr_data_uri,
+    humanize_enum_value,
+    render_branded_pdf,
+)
 from app.modules.facilities_security.facilities_security_router import sign_campus_qr_token
 
 timetabling_exams_router = APIRouter(
@@ -2754,10 +2759,10 @@ async def download_exam_door_roster_pdf(
 
         seat_trs = "".join(
             f"<tr>"
-            f"<td style='font-weight:700;font-family:monospace;'>{esc(str(s['seat_number']))}</td>"
-            f"<td style='font-family:monospace;'>{esc(str(s['admission_no']))}</td>"
+            f"<td style='font-weight:700;font-family:monospace;'><bdi dir='ltr'>{esc(str(s['seat_number']))}</bdi></td>"
+            f"<td style='font-family:monospace;'><bdi dir='ltr'>{esc(str(s['admission_no']))}</bdi></td>"
             f"<td>{esc(str(s['student_name_ar'] if is_ar else s['student_name_en']))}</td>"
-            f"<td>{esc(str(s['eligibility_flag']))}</td>"
+            f"<td>{esc(humanize_enum_value(s['eligibility_flag'], locale=locale))}</td>"
             f"<td style='width:120px;'></td>"
             f"</tr>"
             for s in h_seats
@@ -2768,7 +2773,7 @@ async def download_exam_door_roster_pdf(
         proctor_trs = "".join(
             f"<tr>"
             f"<td>{esc(str(p['proctor_name_ar'] if is_ar else p['proctor_name_en']))}</td>"
-            f"<td>{esc('رئيس اللجنة' if (p['role'] == 'CHIEF_INVIGILATOR' and is_ar) else ('مراقب' if is_ar else p['role']))}</td>"
+            f"<td>{esc(humanize_enum_value(p['role'], locale=locale))}</td>"
             f"<td style='width:150px;'></td>"
             f"</tr>"
             for p in h_proctors
@@ -2776,7 +2781,9 @@ async def download_exam_door_roster_pdf(
         if not proctor_trs:
             proctor_trs = f"<tr><td colspan='3' style='text-align:center;color:#64748b;'>{'لم يتم تعيين مراقبين بعد' if is_ar else 'No proctors assigned yet'}</td></tr>"
 
-        hall_title = f"{h['room_code']} — {h['room_name_ar'] if is_ar else h['room_name_en']}"
+        hall_title = format_room_display(
+            h["room_code"], h["room_name_ar"] if is_ar else h["room_name_en"]
+        )
         bld_title = h["building_name_ar"] if is_ar else h["building_name_en"]
         sections_html.append(
             f"""
@@ -2940,44 +2947,51 @@ async def download_student_exam_permit_pdf(
     esc = html.escape
     stu_name = row["student_name_ar"] if is_ar else row["student_name_en"]
     bld_name = row["building_name_ar"] if is_ar else row["building_name_en"]
-    hall_name = f"{row['room_code']} — {row['room_name_ar'] if is_ar else row['room_name_en']}"
+    hall_name = format_room_display(
+        row["room_code"], row["room_name_ar"] if is_ar else row["room_name_en"]
+    )
     exam_name = row["exam_title_ar"] if is_ar else row["exam_title_en"]
 
     kv: list[tuple[str, str]] = [
         ("اسم الطالب / Student", str(stu_name)),
         ("الرقم الأكاديمي / Admission No.", str(row["admission_no"])),
         ("الاختبار / Exam", f"{row['course_code']} — {exam_name}"),
-        ("التاريخ والوقت / Date & Time", f"{row['exam_date']}  ({_fmt_time(row['start_time'])} – {_fmt_time(row['end_time'])})"),
+        ("التاريخ والوقت / Date & Time", f"{row['exam_date']} ({_fmt_time(row['start_time'])} – {_fmt_time(row['end_time'])})"),
         ("المبنى / Building", str(bld_name)),
         ("قاعة الاختبار / Exam Hall", hall_name),
         ("رقم الجلوس / Seat Number", str(row["seat_number"])),
-        ("حالة الأهلية / Eligibility", str(row["eligibility_flag"])),
+        ("حالة الأهلية / Eligibility", humanize_enum_value(row["eligibility_flag"], locale=locale)),
     ]
 
+    qr_pad_side = "padding-left" if is_ar else "padding-right"
     body_html = f"""
-    <div style="margin-top:16px;padding:18px;border:2px solid #3730A3;border-radius:14px;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:18px;">
-      <div style="flex:1;">
-        <div style="font-size:14px;font-weight:800;color:#3730A3;margin-bottom:6px;">
-          {esc("تصريح دخول قاعة الاختبار الذكي (مرتبط ببوابة التحقق P10)" if is_ar else "Smart Exam Hall Entry Permit (Phase-P10 Gatekeeper Linked)")}
-        </div>
-        <div style="font-size:12px;color:#1e293b;margin-bottom:8px;">
-          <strong>{esc("القاعة المخصصة:" if is_ar else "Assigned Hall:")}</strong> {esc(hall_name)}
-          &nbsp;|&nbsp;
-          <strong>{esc("رقم الجلوس:" if is_ar else "Seat:")}</strong>
-          <span style="font-family:monospace;font-size:14px;color:#3730A3;font-weight:800;">{esc(str(row['seat_number']))}</span>
-        </div>
-        <div style="font-size:11px;color:#475569;line-height:1.6;">
-          {esc("يُبرز هذا التصريح عند بوابة قاعة الاختبار لمسح رمز QR والتحقق الآلي من القاعة المخصصة، رقم الجلوس، الإبراء المالي، وعدم الحرمان الأكاديمي (DN)." if is_ar else "Present this permit at the Exam Hall Checkpoint for instant HMAC QR verification of your assigned hall, seat number, financial clearance, and academic standing.")}
-        </div>
-        <div style="margin-top:10px;font-family:monospace;font-size:10px;color:#475569;background:#e2e8f0;padding:6px 8px;border-radius:6px;">
-          PASS: {esc(str(pass_code or ''))} &nbsp;|&nbsp; SIG: {esc(sig_hint.upper())} &nbsp;|&nbsp; TENANT: {esc(tenant.slug.upper())}
-        </div>
-      </div>
-      <div style="text-align:center;background:#ffffff;padding:10px;border:1px solid #cbd5e1;border-radius:12px;">
-        <img src="{qr_uri}" alt="Exam Gatekeeper QR" style="width:145px;height:145px;display:block;" />
-        <div style="font-size:10px;font-family:monospace;color:#0f172a;margin-top:4px;font-weight:700;">{esc(str(row['seat_number']))}</div>
-      </div>
-    </div>
+    <table role="presentation" style="width:100%;border-collapse:collapse;margin-top:8pt;border:1.5pt solid #3730A3;border-radius:10pt;background:#f8fafc;page-break-inside:avoid;">
+      <tr>
+        <td style="padding:12pt 14pt;vertical-align:middle;{qr_pad_side}:12pt;">
+          <div style="font-size:10.5pt;font-weight:800;color:#3730A3;margin-bottom:5pt;">
+            {esc("تصريح دخول قاعة الاختبار الذكي (مرتبط ببوابة التحقق P10)" if is_ar else "Smart Exam Hall Entry Permit (Phase-P10 Gatekeeper Linked)")}
+          </div>
+          <div style="font-size:9.2pt;color:#1e293b;margin-bottom:6pt;line-height:1.5;">
+            <strong>{esc("القاعة المخصصة:" if is_ar else "Assigned Hall:")}</strong> {esc(hall_name)}
+            &nbsp;|&nbsp;
+            <strong>{esc("رقم الجلوس:" if is_ar else "Seat:")}</strong>
+            <bdi dir="ltr" style="font-family:monospace;font-size:10.5pt;color:#3730A3;font-weight:800;unicode-bidi:isolate;">{esc(str(row['seat_number']))}</bdi>
+          </div>
+          <div style="font-size:8.2pt;color:#475569;line-height:1.55;">
+            {esc("يُبرز هذا التصريح عند بوابة قاعة الاختبار لمسح رمز QR والتحقق الآلي من القاعة المخصصة، رقم الجلوس، الإبراء المالي، وعدم الحرمان الأكاديمي (DN)." if is_ar else "Present this permit at the Exam Hall Checkpoint for instant HMAC QR verification of your assigned hall, seat number, financial clearance, and academic standing.")}
+          </div>
+          <div style="margin-top:8pt;font-family:'DejaVu Sans Mono',monospace;font-size:7.6pt;color:#334155;background:#e2e8f0;padding:4pt 8pt;border-radius:5pt;">
+            <bdi dir="ltr" style="unicode-bidi:isolate;">PASS: {esc(str(pass_code or ''))} | SIG: {esc(sig_hint.upper())} | TENANT: {esc(tenant.slug.upper())}</bdi>
+          </div>
+        </td>
+        <td style="width:128pt;padding:10pt;text-align:center;vertical-align:middle;">
+          <div style="display:inline-block;background:#ffffff;padding:6pt;border:1pt solid #cbd5e1;border-radius:8pt;">
+            <img src="{qr_uri}" alt="Exam Gatekeeper QR" style="width:104pt;height:104pt;display:block;" />
+            <div style="font-size:8pt;font-family:'DejaVu Sans Mono',monospace;color:#0f172a;margin-top:3pt;font-weight:700;"><bdi dir="ltr">{esc(str(row['seat_number']))}</bdi></div>
+          </div>
+        </td>
+      </tr>
+    </table>
     """
 
     rendered = await render_branded_pdf(

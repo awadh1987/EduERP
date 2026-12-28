@@ -837,6 +837,10 @@ async def patch_transport_assignment(
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Transport assignment not found.")
+    from app.modules.clearance_release.clearance_release_router import (
+        sync_open_clearance_holds_for_student,
+    )
+    await sync_open_clearance_holds_for_student(db, row["student_id"], actor_user_id=_user.user_id)
     await db.commit()
     return dict(row)
 
@@ -1549,6 +1553,10 @@ async def return_library_barcode(
         text("UPDATE library_barcodes SET status = :bst, updated_at = NOW() WHERE id = CAST(:bid AS uuid)"),
         {"bst": new_barcode_status, "bid": loan["barcode_id"]},
     )
+    from app.modules.clearance_release.clearance_release_router import (
+        sync_open_clearance_holds_for_student,
+    )
+    await sync_open_clearance_holds_for_student(db, updated["student_id"], actor_user_id=user.user_id)
     await db.commit()
     return {
         **dict(updated),
@@ -1584,6 +1592,10 @@ async def settle_library_loan_fine(
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Library circulation loan not found.")
+    from app.modules.clearance_release.clearance_release_router import (
+        sync_open_clearance_holds_for_student,
+    )
+    await sync_open_clearance_holds_for_student(db, row["student_id"], actor_user_id=_user.user_id)
     await db.commit()
     return dict(row)
 
@@ -1990,6 +2002,10 @@ async def checkout_dorm_allocation(
             {"rid": alloc["dorm_room_id"]},
         )
     ).mappings().one()
+    from app.modules.clearance_release.clearance_release_router import (
+        sync_open_clearance_holds_for_student,
+    )
+    await sync_open_clearance_holds_for_student(db, updated["student_id"])
     await db.commit()
     return {
         **dict(updated),

@@ -142,6 +142,15 @@ export function LocaleProvider({
     brand.sidebar_bg_hex,
   ]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (window.location.pathname.startsWith("/super-admin")) return;
+    const titleName = locale === "ar" ? brand.brand_name_ar : brand.brand_name_en;
+    if (titleName && titleName.trim()) {
+      document.title = titleName.trim();
+    }
+  }, [locale, brand.brand_name_ar, brand.brand_name_en]);
+
   const setLocale = useCallback((next: Locale) => setLocaleState(next), []);
   const toggleLocale = useCallback(
     () => setLocaleState((prev) => (prev === "ar" ? "en" : "ar")),

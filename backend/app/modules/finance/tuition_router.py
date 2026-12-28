@@ -2048,6 +2048,12 @@ async def collect_installment_payment(
             "journal_entry_id": adv_je["journal_entry_id"],
         }
 
+    from app.modules.clearance_release.clearance_release_router import (
+        sync_open_clearance_holds_for_student,
+    )
+    await sync_open_clearance_holds_for_student(
+        db, payload.student_id, actor_user_id=current_user.user_id
+    )
     await db.commit()
     return {
         "idempotent_replay": False,

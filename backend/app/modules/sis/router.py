@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -1225,6 +1225,10 @@ async def create_student_transfer(
             text("UPDATE students SET status = 'TRANSFERRED', updated_at = NOW() WHERE id = CAST(:sid AS uuid)"),
             {"sid": student_row["id"]},
         )
+        from app.modules.facilities_security.facilities_security_router import (
+            revoke_active_passes_for_subject,
+        )
+        await revoke_active_passes_for_subject(db, student_id=student_row["id"], reason="EXTERNAL_TC")
         await db.execute(
             text(
                 """
@@ -2385,6 +2389,10 @@ async def archive_or_delete_student(
         text("UPDATE students SET status = 'WITHDRAWN', updated_at = NOW() WHERE id = CAST(:sid AS uuid)"),
         {"sid": str(student_id)},
     )
+    from app.modules.facilities_security.facilities_security_router import (
+        revoke_active_passes_for_subject,
+    )
+    await revoke_active_passes_for_subject(db, student_id=student_id, reason="WITHDRAWN")
     await db.commit()
     return {"status": "withdrawn", "student_id": str(student_id)}
 
@@ -2431,6 +2439,11 @@ async def update_student_direct(
             {**data, "sid": str(student_id)},
         )
     ).mappings().one()
+    if data.get("status") in {"WITHDRAWN", "GRADUATED", "TRANSFERRED", "SUSPENDED"}:
+        from app.modules.facilities_security.facilities_security_router import (
+            revoke_active_passes_for_subject,
+        )
+        await revoke_active_passes_for_subject(db, student_id=student_id, reason=str(data["status"]))
     await db.commit()
     return dict(row)
 
@@ -2847,6 +2860,22 @@ async def get_portal_overview(
                     }
                 )
 
+        # Phase P10-P15 Self-Service Student Data (Exam Seating, Campus Passes, Clearances, Library & Custody)
+        p10_passes: list[dict[str, Any]] = []
+        p11_exam_seating: list[dict[str, Any]] = []
+        p12_clearances: list[dict[str, Any]] = []
+        p13_library_loans: list[dict[str, Any]] = []
+        p15_custody_items: list[dict[str, Any]] = []
+        try:
+            ss_bundle = await _load_student_p10_p15_bundle(db, sid)
+            p10_passes = ss_bundle["campus_passes"]
+            p11_exam_seating = ss_bundle["exam_seating"]
+            p12_clearances = ss_bundle["clearance_requests"]
+            p13_library_loans = ss_bundle["library_loans"]
+            p15_custody_items = ss_bundle["lab_custody_items"]
+        except Exception:
+            pass
+
         children.append(
             {
                 "id": sid,
@@ -2883,6 +2912,11 @@ async def get_portal_overview(
                 "timetable": timetable_rows,
                 "study_resources": study_resources,
                 "nursery_care_logs": nursery_care_logs,
+                "campus_passes": p10_passes,
+                "exam_seating": p11_exam_seating,
+                "clearance_requests": p12_clearances,
+                "library_loans": p13_library_loans,
+                "lab_custody_items": p15_custody_items,
             }
         )
 
@@ -3628,5 +3662,756 @@ async def bulk_decide_admissions(
         "failed_count": failed,
         "results": results,
     }
+
+
+# ------------------------------------------------------------------
+# P16: Live Tenant KPI Overview & Multi-Role Portal Self-Service RBAC
+# ------------------------------------------------------------------
+async def _enforce_portal_student_scope(
+    db: AsyncSession,
+    *,
+    student_id: UUID,
+    current_user: AuthenticatedUser,
+) -> dict[str, Any]:
+    """Enforces strict RBAC ownership: students see ONLY themselves, parents ONLY linked children."""
+    sid_str = str(student_id)
+    stu = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, user_id::text AS user_id, admission_no,
+                       full_name_ar, full_name_en, status
+                FROM students
+                WHERE id = CAST(:sid AS uuid)
+                LIMIT 1
+                """
+            ),
+            {"sid": sid_str},
+        )
+    ).mappings().first()
+    if not stu:
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    roles = set(current_user.roles or [])
+    admin_staff_roles = {
+        "SUPER_ADMIN",
+        "SCHOOL_ADMIN",
+        "PRINCIPAL",
+        "ADMIN",
+        "OWNER",
+        "PLATFORM_SUPER_ADMIN",
+        "REGISTRAR",
+        "ACADEMIC_COORDINATOR",
+        "ACCOUNTANT",
+        "SECURITY_OFFICER",
+    }
+    if roles & admin_staff_roles:
+        return dict(stu)
+
+    if stu["user_id"] and str(stu["user_id"]) == str(current_user.user_id):
+        return dict(stu)
+
+    if "PARENT" in roles:
+        linked = (
+            await db.execute(
+                text(
+                    """
+                    SELECT 1
+                    FROM student_guardians sg
+                    JOIN guardians g ON g.id = sg.guardian_id
+                    WHERE sg.student_id = CAST(:sid AS uuid)
+                      AND g.user_id = CAST(:uid AS uuid)
+                    LIMIT 1
+                    """
+                ),
+                {"sid": sid_str, "uid": current_user.user_id},
+            )
+        ).first()
+        if linked:
+            return dict(stu)
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "code": "FORBIDDEN_STUDENT_SCOPE",
+            "message_ar": "غير مصرح بالوصول إلى سجلات طالب آخر.",
+            "message_en": "Forbidden: You may only access your own student records.",
+        },
+    )
+
+
+async def _load_student_p10_p15_bundle(db: AsyncSession, student_id: str) -> dict[str, Any]:
+    """Loads live P10 passes, P11 master timetable & exam seating, P12 clearances, P13 library, and P15 custody."""
+    from app.modules.documents.pdf_engine import format_room_display
+
+    campus_passes: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.security_access_passes') IS NOT NULL"))).scalar_one():
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT p.id::text AS id, p.pass_code, p.subject_type, p.status,
+                           p.seat_number, p.valid_from, p.valid_until,
+                           r.room_code, r.name_ar AS room_name_ar, r.name_en AS room_name_en
+                    FROM security_access_passes p
+                    LEFT JOIN facility_rooms r ON r.id = p.assigned_room_id
+                    WHERE p.student_id = CAST(:sid AS uuid)
+                    ORDER BY (p.status = 'ACTIVE') DESC, p.created_at DESC
+                    LIMIT 10
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().all()
+        for r in rows:
+            campus_passes.append(
+                {
+                    "id": r["id"],
+                    "pass_code": r["pass_code"],
+                    "subject_type": r["subject_type"],
+                    "status": r["status"],
+                    "seat_number": r["seat_number"],
+                    "room_display_ar": format_room_display(r["room_code"], r["room_name_ar"]) if r["room_code"] else None,
+                    "room_display_en": format_room_display(r["room_code"], r["room_name_en"]) if r["room_code"] else None,
+                    "valid_until": r["valid_until"].isoformat() if r["valid_until"] else None,
+                    "badge_pdf_url": f"/api/v1/portal/me/students/{student_id}/pass/{r['id']}.pdf",
+                }
+            )
+
+    exam_seating: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.exam_seat_assignments') IS NOT NULL"))).scalar_one():
+        rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT sa.id::text AS seat_id, sa.seat_number, sa.eligibility_flag,
+                           e.id::text AS exam_session_id, e.course_code, e.section_code,
+                           e.exam_title_ar, e.exam_title_en, e.exam_date::text AS exam_date,
+                           e.start_time::text AS start_time, e.end_time::text AS end_time,
+                           e.status AS session_status,
+                           r.room_code, r.name_ar AS room_name_ar, r.name_en AS room_name_en,
+                           b.name_ar AS building_name_ar, b.name_en AS building_name_en
+                    FROM exam_seat_assignments sa
+                    JOIN exam_timetable_sessions e ON e.id = sa.exam_session_id
+                    JOIN facility_rooms r ON r.id = sa.room_id
+                    LEFT JOIN facility_buildings b ON b.id = r.building_id
+                    WHERE sa.student_id = CAST(:sid AS uuid)
+                      AND e.status <> 'CANCELLED'
+                    ORDER BY e.exam_date ASC, e.start_time ASC
+                    LIMIT 25
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().all()
+        for r in rows:
+            exam_seating.append(
+                {
+                    "seat_id": r["seat_id"],
+                    "exam_session_id": r["exam_session_id"],
+                    "course_code": r["course_code"],
+                    "section_code": r["section_code"],
+                    "exam_title_ar": r["exam_title_ar"],
+                    "exam_title_en": r["exam_title_en"],
+                    "exam_date": r["exam_date"],
+                    "start_time": (r["start_time"] or "")[:5],
+                    "end_time": (r["end_time"] or "")[:5],
+                    "seat_number": r["seat_number"],
+                    "eligibility_flag": r["eligibility_flag"],
+                    "room_display_ar": format_room_display(r["room_code"], r["room_name_ar"], r["building_name_ar"]),
+                    "room_display_en": format_room_display(r["room_code"], r["room_name_en"], r["building_name_en"]),
+                    "permit_pdf_url": f"/api/v1/portal/me/students/{student_id}/exam-permit/{r['exam_session_id']}.pdf",
+                }
+            )
+
+    clearance_requests: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.student_clearance_requests') IS NOT NULL"))).scalar_one():
+        reqs = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, request_number, clearance_type, status,
+                           finance_snapshot_due::float AS finance_snapshot_due,
+                           created_at, completed_at
+                    FROM student_clearance_requests
+                    WHERE student_id = CAST(:sid AS uuid)
+                    ORDER BY created_at DESC
+                    LIMIT 10
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().all()
+        for rq in reqs:
+            sgs = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT sg.station_code, sg.decision, sg.hold_amount::float AS hold_amount,
+                               sg.auto_detected_hold_detail,
+                               st.name_ar AS station_name_ar, st.name_en AS station_name_en
+                        FROM student_clearance_signoffs sg
+                        JOIN clearance_workflow_stations st ON st.id = sg.station_id
+                        WHERE sg.clearance_request_id = CAST(:rid AS uuid)
+                        ORDER BY st.sort_order ASC, sg.station_code ASC
+                        """
+                    ),
+                    {"rid": rq["id"]},
+                )
+            ).mappings().all()
+            clearance_requests.append(
+                {
+                    "id": rq["id"],
+                    "request_number": rq["request_number"],
+                    "clearance_type": rq["clearance_type"],
+                    "status": rq["status"],
+                    "finance_snapshot_due": rq["finance_snapshot_due"],
+                    "created_at": rq["created_at"].isoformat() if rq["created_at"] else None,
+                    "completed_at": rq["completed_at"].isoformat() if rq["completed_at"] else None,
+                    "signoffs": [dict(s) for s in sgs],
+                }
+            )
+
+    library_loans: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.library_circulation_loans') IS NOT NULL"))).scalar_one():
+        lrows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT l.id::text AS id, b.barcode, b.title_ar, b.title_en,
+                           l.status, l.checked_out_at, l.due_at, l.returned_at,
+                           l.fine_amount::float AS fine_amount, l.fine_paid
+                    FROM library_circulation_loans l
+                    JOIN library_barcodes b ON b.id = l.barcode_id
+                    WHERE l.student_id = CAST(:sid AS uuid)
+                    ORDER BY (l.status IN ('CHECKED_OUT', 'OVERDUE', 'LOST')) DESC, l.checked_out_at DESC
+                    LIMIT 20
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().all()
+        for lr in lrows:
+            library_loans.append(
+                {
+                    "id": lr["id"],
+                    "barcode": lr["barcode"],
+                    "title_ar": lr["title_ar"],
+                    "title_en": lr["title_en"],
+                    "status": lr["status"],
+                    "due_at": lr["due_at"].isoformat() if lr["due_at"] else None,
+                    "returned_at": lr["returned_at"].isoformat() if lr["returned_at"] else None,
+                    "fine_amount": lr["fine_amount"],
+                    "fine_paid": bool(lr["fine_paid"]),
+                }
+            )
+
+    lab_custody_items: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.asset_custody_assignments') IS NOT NULL"))).scalar_one():
+        crows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT ac.id::text AS id, a.asset_tag, a.name_ar, a.name_en, a.category,
+                           ac.status, ac.assigned_at, ac.due_back_at::date::text AS expected_return_date,
+                           ac.damage_fee_due::float AS damage_fee_due, ac.damage_fee_paid
+                    FROM asset_custody_assignments ac
+                    JOIN facility_fixed_assets a ON a.id = ac.asset_id
+                    WHERE ac.student_id = CAST(:sid AS uuid)
+                    ORDER BY (ac.status IN ('ACTIVE', 'DAMAGED_UNSETTLED')) DESC, ac.assigned_at DESC
+                    LIMIT 20
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().all()
+        for cr in crows:
+            lab_custody_items.append(
+                {
+                    "id": cr["id"],
+                    "asset_tag": cr["asset_tag"],
+                    "name_ar": cr["name_ar"],
+                    "name_en": cr["name_en"],
+                    "category": cr["category"],
+                    "status": cr["status"],
+                    "expected_return_date": cr["expected_return_date"],
+                    "damage_fee_due": cr["damage_fee_due"],
+                    "damage_fee_paid": bool(cr["damage_fee_paid"]),
+                }
+            )
+
+    return {
+        "campus_passes": campus_passes,
+        "exam_seating": exam_seating,
+        "clearance_requests": clearance_requests,
+        "library_loans": library_loans,
+        "lab_custody_items": lab_custody_items,
+    }
+
+
+@sis_router.get("/api/v1/sis/dashboard/kpi-overview")
+async def get_tenant_dashboard_kpi_overview(
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Live real-DB KPI counters for SchoolAdminDashboard (zero hardcoded placeholder numbers)."""
+    async def _has(tbl: str) -> bool:
+        return bool((await db.execute(text(f"SELECT to_regclass('public.{tbl}') IS NOT NULL"))).scalar_one())
+
+    active_students = 0
+    if await _has("students"):
+        active_students = int(
+            (await db.execute(text("SELECT COUNT(*)::int FROM students WHERE status = 'ACTIVE'"))).scalar_one() or 0
+        )
+
+    pending_admissions = 0
+    if await _has("admission_applications"):
+        pending_admissions = int(
+            (
+                await db.execute(
+                    text("SELECT COUNT(*)::int FROM admission_applications WHERE status IN ('APPLIED', 'UNDER_REVIEW')")
+                )
+            ).scalar_one()
+            or 0
+        )
+
+    active_staff_contracts = 0
+    if await _has("hr_staff_contracts"):
+        active_staff_contracts = int(
+            (await db.execute(text("SELECT COUNT(*)::int FROM hr_staff_contracts WHERE status = 'ACTIVE'"))).scalar_one()
+            or 0
+        )
+    if active_staff_contracts == 0 and await _has("staff_profiles"):
+        active_staff_contracts = int(
+            (await db.execute(text("SELECT COUNT(*)::int FROM staff_profiles WHERE COALESCE(is_active, TRUE) = TRUE"))).scalar_one()
+            or 0
+        )
+
+    pending_clearances = 0
+    if await _has("student_clearance_requests"):
+        pending_clearances = int(
+            (
+                await db.execute(
+                    text(
+                        "SELECT COUNT(*)::int FROM student_clearance_requests WHERE status IN ('IN_PROGRESS', 'PENDING_STATIONS', 'ON_HOLD')"
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+
+    open_maintenance_tickets = 0
+    if await _has("room_maintenance_tickets"):
+        open_maintenance_tickets = int(
+            (
+                await db.execute(
+                    text("SELECT COUNT(*)::int FROM room_maintenance_tickets WHERE status IN ('OPEN', 'IN_PROGRESS')")
+                )
+            ).scalar_one()
+            or 0
+        )
+
+    low_stock_store_items = 0
+    if await _has("campus_store_items"):
+        low_stock_store_items = int(
+            (
+                await db.execute(
+                    text(
+                        "SELECT COUNT(*)::int FROM campus_store_items WHERE is_active = TRUE AND stock_on_hand <= reorder_threshold"
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+
+    active_campus_passes = 0
+    if await _has("security_access_passes"):
+        active_campus_passes = int(
+            (
+                await db.execute(
+                    text("SELECT COUNT(*)::int FROM security_access_passes WHERE status = 'ACTIVE'")
+                )
+            ).scalar_one()
+            or 0
+        )
+
+    total_invoiced = 0.0
+    total_collected = 0.0
+    collection_rate_pct = 0.0
+    if await _has("student_invoices"):
+        fin_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT
+                        COALESCE(SUM(net_amount), 0)::float AS invoiced,
+                        COALESCE(SUM(paid_amount), 0)::float AS collected
+                    FROM student_invoices
+                    WHERE status NOT IN ('VOIDED', 'CANCELLED', 'DRAFT')
+                    """
+                )
+            )
+        ).mappings().one()
+        total_invoiced = round(float(fin_row["invoiced"] or 0.0), 2)
+        total_collected = round(float(fin_row["collected"] or 0.0), 2)
+        collection_rate_pct = (
+            round((total_collected / total_invoiced) * 100.0, 1) if total_invoiced > 0 else 0.0
+        )
+
+    return {
+        "tenant_slug": tenant.slug,
+        "institution_type": tenant.institution_type,
+        "currency_code": tenant.currency_code,
+        "active_students": active_students,
+        "pending_admissions": pending_admissions,
+        "active_staff_contracts": active_staff_contracts,
+        "pending_clearances": pending_clearances,
+        "open_maintenance_tickets": open_maintenance_tickets,
+        "low_stock_store_items": low_stock_store_items,
+        "active_campus_passes": active_campus_passes,
+        "total_invoiced": total_invoiced,
+        "total_collected": total_collected,
+        "collection_rate_pct": collection_rate_pct,
+    }
+
+
+@sis_router.get("/api/v1/portal/me/students/{student_id}/self-service")
+async def get_student_self_service_summary(
+    student_id: UUID,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Student/Parent RBAC-scoped live timetable, exam seating, passes, clearance & custody obligations."""
+    stu = await _enforce_portal_student_scope(db, student_id=student_id, current_user=current_user)
+    bundle = await _load_student_p10_p15_bundle(db, stu["id"])
+    return {
+        "student": stu,
+        "tenant_slug": tenant.slug,
+        **bundle,
+    }
+
+
+@sis_router.get("/api/v1/portal/me/students/{student_id}/exam-permit/{session_id}.pdf")
+async def download_self_service_exam_permit_pdf(
+    student_id: UUID,
+    session_id: UUID,
+    locale: str = Query(default="ar", pattern="^(ar|en)$"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    """Student/Parent RBAC-scoped QR Exam Entry Permit PDF download."""
+    await _enforce_portal_student_scope(db, student_id=student_id, current_user=current_user)
+    from app.modules.timetabling_exams.timetabling_exams_router import (
+        download_student_exam_permit_pdf,
+    )
+    return await download_student_exam_permit_pdf(
+        session_id=session_id,
+        student_id=student_id,
+        locale=locale,
+        tenant=tenant,
+        db=db,
+        user=current_user,
+    )
+
+
+@sis_router.get("/api/v1/portal/me/students/{student_id}/pass/{pass_id}.pdf")
+async def download_self_service_campus_pass_pdf(
+    student_id: UUID,
+    pass_id: UUID,
+    request: Request,
+    locale: str = Query(default="ar", pattern="^(ar|en)$"),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    """Student/Parent RBAC-scoped Smart Campus Pass PDF download."""
+    await _enforce_portal_student_scope(db, student_id=student_id, current_user=current_user)
+    owner = (
+        await db.execute(
+            text(
+                "SELECT student_id::text FROM security_access_passes WHERE id = CAST(:pid AS uuid) LIMIT 1"
+            ),
+            {"pid": str(pass_id)},
+        )
+    ).scalar_one_or_none()
+    if not owner or str(owner) != str(student_id):
+        raise HTTPException(status_code=403, detail="Pass does not belong to this student.")
+    from app.modules.facilities_security.facilities_security_router import (
+        download_access_pass_badge_pdf,
+    )
+    return await download_access_pass_badge_pdf(
+        pass_id=pass_id,
+        request=request,
+        locale=locale,
+        tenant=tenant,
+        db=db,
+        user=current_user,
+    )
+
+
+@sis_router.get("/api/v1/portal/me/faculty/self-service")
+async def get_faculty_self_service_overview(
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Teacher/Lecturer self-service: live P11 schedule, P14 workload/quorum & payslips, P15 rooms & tickets."""
+    roles = set(current_user.roles or [])
+    if roles <= {"STUDENT", "PARENT"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Faculty/Staff role required for teaching self-service.",
+        )
+
+    from app.modules.documents.pdf_engine import format_room_display
+
+    p11_schedule: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.timetable_schedule_slots') IS NOT NULL"))).scalar_one():
+        srows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT s.id::text AS id, s.term_label, s.course_code, s.course_name_ar, s.course_name_en,
+                           s.section_code, s.day_of_week, s.start_time::text AS start_time,
+                           s.end_time::text AS end_time, s.slot_type AS delivery_mode,
+                           r.id::text AS room_id, r.room_code, r.name_ar AS room_name_ar, r.name_en AS room_name_en,
+                           b.name_ar AS building_name_ar, b.name_en AS building_name_en
+                    FROM timetable_schedule_slots s
+                    LEFT JOIN facility_rooms r ON r.id = s.room_id
+                    LEFT JOIN facility_buildings b ON b.id = r.building_id
+                    WHERE s.instructor_user_id = CAST(:uid AS uuid)
+                      AND COALESCE(s.status, 'ACTIVE') <> 'CANCELLED'
+                    ORDER BY s.day_of_week ASC, s.start_time ASC
+                    LIMIT 60
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().all()
+        for r in srows:
+            p11_schedule.append(
+                {
+                    "id": r["id"],
+                    "term_label": r["term_label"],
+                    "course_code": r["course_code"],
+                    "course_name_ar": r["course_name_ar"],
+                    "course_name_en": r["course_name_en"],
+                    "section_code": r["section_code"],
+                    "day_of_week": r["day_of_week"],
+                    "start_time": (r["start_time"] or "")[:5],
+                    "end_time": (r["end_time"] or "")[:5],
+                    "delivery_mode": r["delivery_mode"],
+                    "room_id": r["room_id"],
+                    "room_display_ar": format_room_display(r["room_code"], r["room_name_ar"], r["building_name_ar"]),
+                    "room_display_en": format_room_display(r["room_code"], r["room_name_en"], r["building_name_en"]),
+                }
+            )
+
+    workload_summary: dict[str, Any] | None = None
+    p14_payslips: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.hr_staff_contracts') IS NOT NULL"))).scalar_one():
+        c = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, contract_number, contract_type, employment_category,
+                           academic_rank, weekly_quorum_hours::float AS weekly_quorum_hours,
+                           base_monthly_salary::float AS base_monthly_salary,
+                           overload_hourly_rate::float AS overload_hourly_rate, status
+                    FROM hr_staff_contracts
+                    WHERE user_id = CAST(:uid AS uuid) AND status = 'ACTIVE'
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().first()
+        if c:
+            scheduled_hrs = 0.0
+            for sl in p11_schedule:
+                try:
+                    sh, sm = map(int, sl["start_time"].split(":"))
+                    eh, em = map(int, sl["end_time"].split(":"))
+                    scheduled_hrs += max(((eh * 60 + em) - (sh * 60 + sm)) / 60.0, 0.0)
+                except Exception:
+                    pass
+            quorum = float(c["weekly_quorum_hours"] or 0.0)
+            overload_hrs = round(max(scheduled_hrs - quorum, 0.0), 2)
+            workload_summary = {
+                **dict(c),
+                "scheduled_weekly_hours": round(scheduled_hrs, 2),
+                "overload_weekly_hours": overload_hrs,
+            }
+
+    if (await db.execute(text("SELECT to_regclass('public.hr_payslip_items') IS NOT NULL"))).scalar_one():
+        ps_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT pi.id::text AS id, pi.payslip_serial, r.period_month, r.currency_code,
+                           r.status AS run_status, pi.gross_pay::float AS gross_pay,
+                           pi.total_deductions::float AS total_deductions, pi.net_pay::float AS net_pay,
+                           pi.scheduled_weekly_hours::float AS scheduled_weekly_hours,
+                           pi.payable_overload_or_hourly_hours::float AS payable_overload_or_hourly_hours
+                    FROM hr_payslip_items pi
+                    JOIN hr_payroll_runs r ON r.id = pi.payroll_run_id
+                    WHERE pi.user_id = CAST(:uid AS uuid)
+                    ORDER BY r.period_month DESC, pi.created_at DESC
+                    LIMIT 12
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().all()
+        for p in ps_rows:
+            p14_payslips.append(
+                {
+                    **dict(p),
+                    "pdf_url": f"/api/v1/portal/me/faculty/payslips/{p['id']}.pdf",
+                }
+            )
+
+    rooms: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.facility_rooms') IS NOT NULL"))).scalar_one():
+        rrows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, room_code, name_ar, name_en, room_type
+                    FROM facility_rooms
+                    ORDER BY room_code ASC
+                    LIMIT 100
+                    """
+                )
+            )
+        ).mappings().all()
+        rooms = [dict(r) for r in rrows]
+
+    my_tickets: list[dict[str, Any]] = []
+    if (await db.execute(text("SELECT to_regclass('public.room_maintenance_tickets') IS NOT NULL"))).scalar_one():
+        trows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT t.id::text AS id, t.ticket_number, t.issue_category, t.priority,
+                           t.status, t.description, t.created_at,
+                           r.room_code, r.name_ar AS room_name_ar, r.name_en AS room_name_en
+                    FROM room_maintenance_tickets t
+                    LEFT JOIN facility_rooms r ON r.id = t.room_id
+                    WHERE t.reported_by_user_id = CAST(:uid AS uuid)
+                    ORDER BY t.created_at DESC
+                    LIMIT 15
+                    """
+                ),
+                {"uid": current_user.user_id},
+            )
+        ).mappings().all()
+        for t in trows:
+            my_tickets.append(
+                {
+                    "id": t["id"],
+                    "ticket_number": t["ticket_number"],
+                    "issue_category": t["issue_category"],
+                    "priority": t["priority"],
+                    "status": t["status"],
+                    "description": t["description"],
+                    "room_code": t["room_code"],
+                    "room_name_ar": t["room_name_ar"],
+                    "room_name_en": t["room_name_en"],
+                    "created_at": t["created_at"].isoformat() if t["created_at"] else None,
+                }
+            )
+
+    return {
+        "tenant_slug": tenant.slug,
+        "currency_code": tenant.currency_code,
+        "teaching_schedule": p11_schedule,
+        "workload_summary": workload_summary,
+        "payslips": p14_payslips,
+        "rooms": rooms,
+        "reported_tickets": my_tickets,
+    }
+
+
+@sis_router.get("/api/v1/portal/me/faculty/payslips/{payslip_id}.pdf")
+async def download_self_service_faculty_payslip_pdf(
+    payslip_id: UUID,
+    request: Request,
+    locale: Literal["ar", "en"] | None = Query(default=None),
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    """Strictly user-scoped P14 payslip PDF download (faculty/staff can only download their own)."""
+    owner_uid = (
+        await db.execute(
+            text("SELECT user_id::text FROM hr_payslip_items WHERE id = CAST(:pid AS uuid) LIMIT 1"),
+            {"pid": str(payslip_id)},
+        )
+    ).scalar_one_or_none()
+    if not owner_uid:
+        raise HTTPException(status_code=404, detail="Payslip not found.")
+    roles = set(current_user.roles or [])
+    is_hr_admin = bool(roles & {"SUPER_ADMIN", "SCHOOL_ADMIN", "PRINCIPAL", "ADMIN", "OWNER", "HR_MANAGER", "ACCOUNTANT"})
+    if str(owner_uid) != str(current_user.user_id) and not is_hr_admin:
+        raise HTTPException(status_code=403, detail="Forbidden: You can only download your own payslip.")
+    from app.modules.academic_hr_payroll.academic_hr_payroll_router import (
+        download_individual_payslip_pdf,
+    )
+    return await download_individual_payslip_pdf(
+        payslip_id=payslip_id,
+        request=request,
+        locale=locale,
+        tenant=tenant,
+        current_user=current_user,
+        db=db,
+    )
+
+
+class FacultyMaintenanceTicketPayload(BaseModel):
+    room_id: UUID
+    issue_category: Literal[
+        "PROJECTOR", "AC_HVAC", "LAB_INSTRUMENT", "ELECTRICAL", "FURNITURE", "PLUMBING", "IT_NETWORK"
+    ] = "PROJECTOR"
+    priority: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL_SAFETY"] = "MEDIUM"
+    title: str | None = Field(default=None, max_length=200)
+    description: str = Field(min_length=4, max_length=1000)
+
+
+@sis_router.post("/api/v1/portal/me/faculty/maintenance-tickets", status_code=status.HTTP_201_CREATED)
+async def report_faculty_room_maintenance_ticket(
+    payload: FacultyMaintenanceTicketPayload,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Allows teachers/lecturers to submit a P15 classroom/lab maintenance ticket directly from the portal."""
+    roles = set(current_user.roles or [])
+    if roles <= {"STUDENT", "PARENT"}:
+        raise HTTPException(status_code=403, detail="Staff or faculty role required.")
+    from app.modules.assets_maintenance.assets_maintenance_router import (
+        TicketManualCreateIn,
+        create_manual_maintenance_ticket,
+    )
+    eff_title = (payload.title or payload.description[:120]).strip()
+    if len(eff_title) < 3:
+        eff_title = f"Room Maintenance ({payload.issue_category})"
+    return await create_manual_maintenance_ticket(
+        payload=TicketManualCreateIn(
+            room_id=payload.room_id,
+            issue_category=payload.issue_category,
+            priority=payload.priority,
+            title=eff_title,
+            description=payload.description,
+        ),
+        db=db,
+        _tenant=tenant,
+        user=current_user,
+    )
+
 
 

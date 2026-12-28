@@ -1950,7 +1950,7 @@ async def deactivate_staff_profile(
 ) -> dict[str, Any]:
     existing = (
         await db.execute(
-            text("SELECT campus_id FROM staff_profiles WHERE id = CAST(:sid AS uuid)"),
+            text("SELECT campus_id, user_id::text AS user_id FROM staff_profiles WHERE id = CAST(:sid AS uuid)"),
             {"sid": str(staff_id)},
         )
     ).mappings().first()
@@ -1961,6 +1961,13 @@ async def deactivate_staff_profile(
         text("UPDATE staff_profiles SET is_active = FALSE WHERE id = CAST(:sid AS uuid)"),
         {"sid": str(staff_id)},
     )
+    if existing.get("user_id"):
+        from app.modules.facilities_security.facilities_security_router import (
+            revoke_active_passes_for_subject,
+        )
+        await revoke_active_passes_for_subject(
+            db, user_id=existing["user_id"], reason="STAFF_DEACTIVATED"
+        )
     await db.commit()
     return {"status": "deactivated", "staff_id": str(staff_id)}
 

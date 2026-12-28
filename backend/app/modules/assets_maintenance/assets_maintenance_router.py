@@ -45,7 +45,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.sector_rules import normalize_institution_type
 from app.core.security import AuthenticatedUser, get_current_user, has_permission
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant, settings
-from app.modules.documents.pdf_engine import generate_qr_data_uri, render_branded_pdf
+from app.modules.documents.pdf_engine import (
+    format_room_display,
+    generate_qr_data_uri,
+    humanize_enum_value,
+    render_branded_pdf,
+)
 
 assets_maintenance_router = APIRouter(
     prefix="/api/v1/assets-maintenance",
@@ -1055,7 +1060,7 @@ async def download_fixed_assets_register_pdf(
                 a["asset_tag"],
                 a["name_ar"],
                 a["category"],
-                f"{a['room_code']} — {a['room_name_ar']}" if a.get("room_code") else "—",
+                format_room_display(a.get("room_code"), a.get("room_name_ar")) if a.get("room_code") else "—",
                 f"{a['purchase_cost']:,.2f} {curr}",
                 f"{a['accumulated_depreciation']:,.2f} {curr}",
                 f"{a['net_book_value']:,.2f} {curr}",
@@ -1076,7 +1081,7 @@ async def download_fixed_assets_register_pdf(
                 a["asset_tag"],
                 a["name_en"],
                 a["category"],
-                f"{a['room_code']} — {a['room_name_en']}" if a.get("room_code") else "—",
+                format_room_display(a.get("room_code"), a.get("room_name_en")) if a.get("room_code") else "—",
                 f"{a['purchase_cost']:,.2f} {curr}",
                 f"{a['accumulated_depreciation']:,.2f} {curr}",
                 f"{a['net_book_value']:,.2f} {curr}",
@@ -1325,7 +1330,7 @@ async def return_asset_custody(
         await db.execute(
             text(
                 """
-                SELECT id::text AS id, asset_id::text AS asset_id, status, notes
+                SELECT id::text AS id, asset_id::text AS asset_id, student_id::text AS student_id, status, notes
                 FROM asset_custody_assignments
                 WHERE id = CAST(:cid AS uuid)
                 FOR UPDATE
@@ -1395,6 +1400,13 @@ async def return_asset_custody(
             {"aid": row["asset_id"]},
         )
 
+    if row.get("student_id"):
+        from app.modules.clearance_release.clearance_release_router import (
+            sync_open_clearance_holds_for_student,
+        )
+        await sync_open_clearance_holds_for_student(
+            db, row["student_id"], actor_user_id=_user.user_id
+        )
     await db.commit()
     enriched = await _fetch_custody_by_id(db, row["id"])
     assert enriched is not None
@@ -1413,7 +1425,7 @@ async def settle_custody_damage(
         await db.execute(
             text(
                 """
-                SELECT id::text AS id, status, damage_fee_due, damage_fee_paid, notes
+                SELECT id::text AS id, student_id::text AS student_id, status, damage_fee_due, damage_fee_paid, notes
                 FROM asset_custody_assignments
                 WHERE id = CAST(:cid AS uuid)
                 FOR UPDATE
@@ -1451,6 +1463,13 @@ async def settle_custody_damage(
         ),
         {"notes": combined_notes, "cid": row["id"]},
     )
+    if row.get("student_id"):
+        from app.modules.clearance_release.clearance_release_router import (
+            sync_open_clearance_holds_for_student,
+        )
+        await sync_open_clearance_holds_for_student(
+            db, row["student_id"], actor_user_id=_user.user_id
+        )
     await db.commit()
 
     enriched = await _fetch_custody_by_id(db, row["id"])
@@ -1852,24 +1871,29 @@ async def download_room_qr_plaque_pdf(
         f"{room['building_name_ar'] or ''}" if is_ar else f"{room['building_name_en'] or ''}"
     )
 
+    room_display = format_room_display(
+        room["room_code"], room["name_ar"] if is_ar else room["name_en"]
+    )
+    room_type_human = humanize_enum_value(room["room_type"], locale="ar" if is_ar else "en")
+
     body_html = f"""
-    <div style="border:2pt solid #1E3A8A; border-radius:12pt; padding:18pt; text-align:center; background:#F8FAFC; margin:10pt 0;">
-      <div style="font-size:11pt; font-weight:700; color:#0D9488; margin-bottom:6pt;">
+    <div style="border:1.8pt solid #1E3A8A; border-radius:10pt; padding:12pt 14pt; text-align:center; background:#F8FAFC; margin:6pt 0; page-break-inside:avoid;">
+      <div style="font-size:10pt; font-weight:700; color:#0D9488; margin-bottom:5pt;">
         {'امسح الرمز للإبلاغ الفوري عن أي عطل أو صيانة في هذه القاعة' if is_ar else 'SCAN TO REPORT ANY ROOM OR EQUIPMENT MAINTENANCE ISSUE'}
       </div>
-      <div style="font-size:20pt; font-weight:800; color:#0F172A; margin-bottom:4pt;">
-        {esc(room['room_code'])} — {esc(room['name_ar'] if is_ar else room['name_en'])}
+      <div style="font-size:17pt; font-weight:800; color:#0F172A; margin-bottom:4pt;">
+        {esc(room_display)}
       </div>
-      <div style="font-size:10pt; color:#475569; margin-bottom:14pt;">
-        {esc(bldg_label)} · {esc(room['room_type'])} · {'السعة' if is_ar else 'Capacity'}: {int(room['seating_capacity'] or 0)}
+      <div style="font-size:9pt; color:#475569; margin-bottom:10pt;">
+        {esc(bldg_label)} · {esc(room_type_human)} · {'السعة' if is_ar else 'Capacity'}: <bdi dir="ltr">{int(room['seating_capacity'] or 0)}</bdi>
       </div>
-      <div style="display:inline-block; background:#FFFFFF; padding:12pt; border:1pt solid #CBD5E1; border-radius:10pt;">
-        <img src="{qr_uri}" style="width:180pt; height:180pt; display:block;" alt="Room Maintenance QR" />
+      <div style="display:inline-block; background:#FFFFFF; padding:8pt; border:1pt solid #CBD5E1; border-radius:8pt;">
+        <img src="{qr_uri}" style="width:142pt; height:142pt; display:block;" alt="Room Maintenance QR" />
       </div>
-      <div style="margin-top:12pt; font-family:'DejaVu Sans Mono', monospace; font-size:8pt; color:#334155;" dir="ltr">
-        HMAC-SHA256 Tenant-Bound Token · Sig: {esc(sig_hint)} · Tenant: {esc(tenant.slug)}
+      <div style="margin-top:8pt; font-family:'DejaVu Sans Mono', monospace; font-size:7.6pt; color:#334155;">
+        <bdi dir="ltr" style="unicode-bidi:isolate;">HMAC-SHA256 Tenant-Bound Token · Sig: {esc(sig_hint)} · Tenant: {esc(tenant.slug)}</bdi>
       </div>
-      <div style="margin-top:6pt; font-size:8.5pt; color:#64748B;">
+      <div style="margin-top:4pt; font-size:8pt; color:#64748B;">
         {'البروجكتر · التكييف · الأجهزة المعملية · الكهرباء · الأثاث · الشبكة' if is_ar else 'Projector · AC/HVAC · Lab Instruments · Electrical · Furniture · IT Network'}
       </div>
     </div>
