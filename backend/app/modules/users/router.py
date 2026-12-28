@@ -585,12 +585,42 @@ async def _patch_tenant_self_profile(
 
 @users_router.post("/me/avatar")
 async def upload_self_avatar(
+    request: Request,
     file: UploadFile = File(...),
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    tenant: TenantContext = Depends(resolve_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     raw_bytes = await file.read()
+    plat = await _resolve_platform_admin_row(request)
+    if plat:
+        row, ControlSessionLocal = plat
+        try:
+            public_url, filename, _path, cleaned_old = store_user_avatar_bytes(
+                tenant_slug="platform",
+                raw_bytes=raw_bytes,
+                content_type=file.content_type,
+                old_avatar_url=row.get("avatar_url"),
+            )
+        except ValueError as exc:
+            code = (
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+                if "exceeds maximum" in str(exc).lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=code, detail=str(exc)) from exc
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(
+                text("UPDATE platform_users SET avatar_url = :url, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
+                {"url": public_url, "uid": row["user_id"]},
+            )
+            await ctrl_db.commit()
+        return {
+            "status": "avatar_updated",
+            "avatar_url": public_url,
+            "filename": filename,
+            "previous_avatar_cleaned": cleaned_old,
+        }
+
+    current_user = await get_current_user(request)
+    tenant = await resolve_tenant(request)
     try:
         public_url, filename, _path, cleaned_old = store_user_avatar_bytes(
             tenant_slug=tenant.slug,
@@ -606,17 +636,52 @@ async def upload_self_avatar(
         )
         raise HTTPException(status_code=code, detail=str(exc)) from exc
 
-    await db.execute(
-        text("UPDATE users SET avatar_url = :url, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
-        {"url": public_url, "uid": current_user.user_id},
-    )
-    await db.commit()
+    async for db in get_tenant_db(tenant):
+        await db.execute(
+            text("UPDATE users SET avatar_url = :url, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
+            {"url": public_url, "uid": current_user.user_id},
+        )
+        await db.commit()
+        break
     return {
         "status": "avatar_updated",
         "avatar_url": public_url,
         "filename": filename,
         "previous_avatar_cleaned": cleaned_old,
     }
+
+
+@users_router.delete("/me/avatar")
+async def delete_self_avatar(request: Request) -> dict[str, Any]:
+    plat = await _resolve_platform_admin_row(request)
+    if plat:
+        row, ControlSessionLocal = plat
+        deleted_file = delete_stored_avatar_file(
+            tenant_slug="platform",
+            avatar_url=row.get("avatar_url"),
+        )
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(
+                text("UPDATE platform_users SET avatar_url = NULL, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
+                {"uid": row["user_id"]},
+            )
+            await ctrl_db.commit()
+        return {"status": "avatar_deleted", "file_removed": deleted_file}
+
+    current_user = await get_current_user(request)
+    tenant = await resolve_tenant(request)
+    deleted_file = delete_stored_avatar_file(
+        tenant_slug=tenant.slug,
+        avatar_url=current_user.avatar_url,
+    )
+    async for db in get_tenant_db(tenant):
+        await db.execute(
+            text("UPDATE users SET avatar_url = NULL, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
+            {"uid": current_user.user_id},
+        )
+        await db.commit()
+        break
+    return {"status": "avatar_deleted", "file_removed": deleted_file}
 
 
 @users_router.delete("/me/avatar")

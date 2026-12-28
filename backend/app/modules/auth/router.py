@@ -1340,19 +1340,61 @@ async def update_my_profile(
 
 @auth_router.post("/me/avatar")
 async def upload_my_avatar(
+    request: Request,
     file: UploadFile = File(...),
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    tenant: TenantContext = Depends(resolve_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
-    """Uploads user avatar (PNG/JPG/WebP max 2 MB) confined to `/media/{tenant_slug}/avatars/`."""
+    """Uploads user avatar (PNG/JPG/WebP max 2 MB) confined to `/media/{scope}/avatars/`."""
     raw_bytes = await file.read()
-    scope_prefix = "platform" if tenant.slug == "platform" else tenant.slug
+    plat_claims = await _extract_platform_admin_claims(request)
+    if plat_claims:
+        uid = str(plat_claims["sub"])
+        async with ControlSessionLocal() as ctrl_db:
+            old_avatar = (
+                await ctrl_db.execute(
+                    text("SELECT avatar_url FROM platform_users WHERE id = CAST(:uid AS uuid) AND is_active = TRUE LIMIT 1"),
+                    {"uid": uid},
+                )
+            ).scalar_one_or_none()
+        try:
+            public_url, path_obj, cleaned_old = store_confined_media_asset(
+                media_root=MEDIA_ROOT,
+                scope_prefix="platform",
+                category="avatars",
+                asset_prefix=f"avatar-{uid[:8]}",
+                raw_bytes=raw_bytes,
+                content_type=file.content_type or "",
+                old_url=old_avatar,
+                allow_svg=False,
+                allow_ico=False,
+                max_bytes=MAX_AVATAR_BYTES,
+                media_base_url=MEDIA_BASE_URL,
+            )
+        except ValueError as exc:
+            code = (
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+                if "exceeds maximum" in str(exc).lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=code, detail=str(exc)) from exc
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(
+                text("UPDATE platform_users SET avatar_url = :url, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
+                {"url": public_url, "uid": uid},
+            )
+            await ctrl_db.commit()
+        return {
+            "status": "avatar_updated",
+            "avatar_url": public_url,
+            "filename": path_obj.name if hasattr(path_obj, "name") else str(path_obj),
+            "previous_avatar_cleaned": cleaned_old,
+        }
 
+    current_user = await get_current_user(request)
+    tenant = await resolve_tenant(request)
     try:
-        public_url, _path, cleaned_old = store_confined_media_asset(
+        public_url, path_obj, cleaned_old = store_confined_media_asset(
             media_root=MEDIA_ROOT,
-            scope_prefix=scope_prefix,
+            scope_prefix=tenant.slug,
             category="avatars",
             asset_prefix=f"avatar-{current_user.user_id[:8]}",
             raw_bytes=raw_bytes,
@@ -1371,22 +1413,19 @@ async def upload_my_avatar(
         )
         raise HTTPException(status_code=code, detail=str(exc)) from exc
 
-    await db.execute(
-        text(
-            """
-            UPDATE users
-            SET avatar_url = :avatar_url, updated_at = NOW()
-            WHERE id = CAST(:uid AS uuid)
-            """
-        ),
-        {"avatar_url": public_url, "uid": current_user.user_id},
-    )
+    async for db in get_tenant_db(tenant):
+        await db.execute(
+            text("UPDATE users SET avatar_url = :url, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
+            {"url": public_url, "uid": current_user.user_id},
+        )
+        await db.commit()
+        break
     return {
         "status": "avatar_updated",
         "avatar_url": public_url,
+        "filename": path_obj.name if hasattr(path_obj, "name") else str(path_obj),
         "previous_avatar_cleaned": cleaned_old,
     }
-
 
 @auth_router.post("/change-password")
 @auth_router.post("/me/change-password")
