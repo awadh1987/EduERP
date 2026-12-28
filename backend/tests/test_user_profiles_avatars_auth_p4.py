@@ -360,6 +360,7 @@ class UserProfilesAvatarsAuthP4IntegrationTest(unittest.IsolatedAsyncioTestCase)
                         "0040_timetabling_and_exam_seating",
                         "0041_digital_clearance_and_document_release",
                         "0042_transport_library_dorms_and_clinic",
+                        "0043_academic_hr_workload_and_payroll_gl",
                     },
                 )
                 for tbl in ("user_password_reset_tokens", "tenant_smtp_settings"):

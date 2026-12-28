@@ -293,6 +293,7 @@ BILINGUAL_CHART_OF_ACCOUNTS = [
     ("5110", "Bus Drivers Wages", "أجور سائقي الباصات", "EXPENSE", "5000"),
     ("5120", "Daily Laborers & Incentives", "أجور العمال اليوميين والحوافز", "EXPENSE", "5000"),
     ("5200", "Academic & Admin Salaries", "رواتب الكادر التعليمي والإداري", "EXPENSE", "5000"),
+    ("5205", "Allowances & Overload Teaching Expense", "مصروف البدلات والساعات الإضافية", "EXPENSE", "5000"),
     ("5210", "Taxes, Zakat & Licensing", "الضرائب والزكاة والتراخيص", "EXPENSE", "5000"),
     ("5300", "Consumables & Stationery", "القرطاسية والمستلزمات الاستهلاكية", "EXPENSE", "5000"),
     ("5310", "Fleet Fuel & Maintenance", "وقود وصيانة الحافلات", "EXPENSE", "5000"),
@@ -386,6 +387,10 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.payroll_biometrics.read",
             "hr.payroll_biometrics.write",
             "hr.payroll_biometrics.post",
+            "hr.contracts.manage",
+            "hr.workload.view",
+            "hr.payroll.manage",
+            "hr.payroll.post_gl",
             "users.read",
             "users.create",
             "users.update",
@@ -402,6 +407,10 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "clearance.signoff",
             "clearance.override",
             "registrar.documents.release",
+            "hr.contracts.manage",
+            "hr.workload.view",
+            "hr.payroll.manage",
+            "hr.payroll.post_gl",
         ],
     ),
     "REGISTRAR": (
@@ -471,6 +480,10 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.payroll_biometrics.read",
             "hr.payroll_biometrics.write",
             "hr.payroll_biometrics.post",
+            "hr.contracts.manage",
+            "hr.workload.view",
+            "hr.payroll.manage",
+            "hr.payroll.post_gl",
             "reports.finance.*",
             "higher_ed.admissions.read",
             "higher_ed.student_affairs.read",
@@ -480,6 +493,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "users.read",
             "clearance.signoff",
             "clearance.override",
+            "hr.workload.view",
+            "hr.payroll.manage",
+            "hr.payroll.post_gl",
         ],
     ),
     "ACCOUNTANT": (
@@ -509,6 +525,9 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "teams.licenses.write",
             "teams.seats.read",
             "clearance.signoff",
+            "hr.workload.view",
+            "hr.payroll.manage",
+            "hr.payroll.post_gl",
         ],
     ),
     "HR_MANAGER": (
@@ -523,6 +542,10 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "hr.payroll_biometrics.read",
             "hr.payroll_biometrics.write",
             "hr.payroll_biometrics.post",
+            "hr.contracts.manage",
+            "hr.workload.view",
+            "hr.payroll.manage",
+            "hr.payroll.post_gl",
             "biometrics.*",
             "biometrics.devices.read",
             "biometrics.devices.write",
@@ -577,6 +600,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "security.gates.scan",
             "security.passes.manage",
             "timetable.view",
+            "hr.workload.view",
             "cefr.attempts.write",
             "teams.licenses.read",
         ],
@@ -1935,6 +1959,149 @@ async def seed_tenant_database(
                             "tfee": tfee,
                         },
                     )
+
+        # Seed sector-adaptive Phase-P14 Academic HR & Staff Contracts
+        has_p14_contracts = (
+            await conn.execute(
+                text("SELECT to_regclass('public.hr_staff_contracts') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_p14_contracts:
+            norm_inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+            existing_contracts_cnt = int(
+                (await conn.execute(text("SELECT COUNT(*)::int FROM hr_staff_contracts"))).scalar_one() or 0
+            )
+            if existing_contracts_cnt == 0:
+                first_org_id = (
+                    await conn.execute(
+                        text("SELECT id::text FROM org_units ORDER BY created_at ASC LIMIT 1")
+                    )
+                ).scalar_one_or_none()
+                # Prefer an instructor actively assigned to Phase-P11 timetable slots
+                primary_uid = (
+                    await conn.execute(
+                        text(
+                            """
+                            SELECT instructor_user_id::text
+                            FROM timetable_schedule_slots
+                            WHERE instructor_user_id IS NOT NULL AND status = 'ACTIVE'
+                            LIMIT 1
+                            """
+                        )
+                    )
+                ).scalar_one_or_none()
+                if not primary_uid:
+                    primary_uid = (
+                        await conn.execute(
+                            text("SELECT id::text FROM users WHERE is_active = TRUE ORDER BY created_at ASC LIMIT 1")
+                        )
+                    ).scalar_one_or_none()
+
+                if primary_uid:
+                    if norm_inst == "COLLEGE_UNIVERSITY":
+                        ft_spec = ("CNT-FAC-001", "FACULTY", "ASST_PROFESSOR", 350000, 45000, 25000, 12, 0, 8500, 5.0, 6.0)
+                        vis_spec = ("CNT-VIS-002", "FACULTY", "LECTURER", 0, 0, 15000, 0, 9500, 0, 5.0, 0.0)
+                    elif norm_inst == "KINDERGARTEN_NURSERY":
+                        ft_spec = ("CNT-KG-001", "CAREGIVER", "LEAD_EDUCATOR", 160000, 15000, 15000, 18, 0, 3500, 2.5, 6.0)
+                        vis_spec = ("CNT-KG-VIS-002", "CAREGIVER", "ACTIVITY_SPECIALIST", 0, 0, 10000, 0, 4000, 0, 0.0, 0.0)
+                    elif norm_inst == "TRAINING_INSTITUTE":
+                        ft_spec = ("CNT-TRN-001", "TRAINER", "SENIOR_TRAINER", 240000, 25000, 20000, 15, 0, 6500, 5.0, 6.0)
+                        vis_spec = ("CNT-TRN-VIS-002", "TRAINER", "VISITING_TRAINER", 0, 0, 10000, 0, 7500, 0, 5.0, 0.0)
+                    else:
+                        ft_spec = ("CNT-TCH-001", "TEACHER", "SENIOR_TEACHER", 210000, 20000, 15000, 18, 0, 4500, 3.0, 6.0)
+                        vis_spec = ("CNT-TCH-VIS-002", "TEACHER", "VISITING_TEACHER", 0, 0, 10000, 0, 5000, 0, 0.0, 0.0)
+
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO hr_staff_contracts (
+                                contract_number, user_id, org_unit_id,
+                                employment_category, academic_rank, contract_type,
+                                currency_code, base_monthly_salary, housing_allowance,
+                                transport_allowance, weekly_quorum_hours,
+                                hourly_rate, overload_hourly_rate,
+                                tax_deduction_pct, social_insurance_pct,
+                                start_date, status
+                            )
+                            VALUES (
+                                :cnum, CAST(:uid AS uuid), CAST(:oid AS uuid),
+                                :cat, :rank, 'FULL_TIME_SALARIED',
+                                'YER', :base, :house, :trans, :quorum,
+                                :hrate, :orate, :tax, :soc,
+                                CURRENT_DATE, 'ACTIVE'
+                            )
+                            ON CONFLICT (contract_number) DO NOTHING
+                            """
+                        ),
+                        {
+                            "cnum": ft_spec[0],
+                            "uid": primary_uid,
+                            "oid": first_org_id,
+                            "cat": ft_spec[1],
+                            "rank": ft_spec[2],
+                            "base": ft_spec[3],
+                            "house": ft_spec[4],
+                            "trans": ft_spec[5],
+                            "quorum": ft_spec[6],
+                            "hrate": ft_spec[7],
+                            "orate": ft_spec[8],
+                            "tax": ft_spec[9],
+                            "soc": ft_spec[10],
+                        },
+                    )
+
+                    second_uid = (
+                        await conn.execute(
+                            text(
+                                """
+                                SELECT id::text FROM users
+                                WHERE is_active = TRUE AND id <> CAST(:pid AS uuid)
+                                ORDER BY created_at ASC
+                                LIMIT 1
+                                """
+                            ),
+                            {"pid": primary_uid},
+                        )
+                    ).scalar_one_or_none()
+                    if second_uid:
+                        await conn.execute(
+                            text(
+                                """
+                                INSERT INTO hr_staff_contracts (
+                                    contract_number, user_id, org_unit_id,
+                                    employment_category, academic_rank, contract_type,
+                                    currency_code, base_monthly_salary, housing_allowance,
+                                    transport_allowance, weekly_quorum_hours,
+                                    hourly_rate, overload_hourly_rate,
+                                    tax_deduction_pct, social_insurance_pct,
+                                    start_date, status
+                                )
+                                VALUES (
+                                    :cnum, CAST(:uid AS uuid), CAST(:oid AS uuid),
+                                    :cat, :rank, 'VISITING_HOURLY',
+                                    'YER', :base, :house, :trans, :quorum,
+                                    :hrate, :orate, :tax, :soc,
+                                    CURRENT_DATE, 'ACTIVE'
+                                )
+                                ON CONFLICT (contract_number) DO NOTHING
+                                """
+                            ),
+                            {
+                                "cnum": vis_spec[0],
+                                "uid": second_uid,
+                                "oid": first_org_id,
+                                "cat": vis_spec[1],
+                                "rank": vis_spec[2],
+                                "base": vis_spec[3],
+                                "house": vis_spec[4],
+                                "trans": vis_spec[5],
+                                "quorum": vis_spec[6],
+                                "hrate": vis_spec[7],
+                                "orate": vis_spec[8],
+                                "tax": vis_spec[9],
+                                "soc": vis_spec[10],
+                            },
+                        )
 
     await engine.dispose()
 

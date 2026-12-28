@@ -24,6 +24,9 @@ from app.core.tenancy import (
     settings,
     validate_production_secrets,
 )
+from app.modules.academic_hr_payroll.academic_hr_payroll_router import (
+    academic_hr_payroll_router,
+)
 from app.modules.academics.attendance_matrix_router import attendance_matrix_router
 from app.modules.academics.router import academics_router
 from app.modules.admin_cms.external_db_and_domains_router import external_db_router
@@ -338,3 +341,4 @@ app.include_router(timetabling_exams_router)
 app.include_router(clearance_release_router)
 app.include_router(public_verify_document_router)
 app.include_router(campus_services_router)
+app.include_router(academic_hr_payroll_router)

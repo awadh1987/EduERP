@@ -67,6 +67,7 @@ import {
 } from "@/components/shared/CrudPrimitives";
 import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
+import { AcademicHrAndPayrollHub } from "@/components/dashboard/AcademicHrAndPayrollHub";
 import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
 import { CampusFacilitiesAndSecurityHub } from "@/components/dashboard/CampusFacilitiesAndSecurityHub";
 import { CampusServicesHub } from "@/components/dashboard/CampusServicesHub";
@@ -114,6 +115,7 @@ type ModuleId =
   | "budget_vs_actual"
   | "shareholders_equity"
   | "hr_payroll"
+  | "academic_hr_payroll"
   | "transport"
   | "library_inventory"
   | "inventory_textbooks"
@@ -188,6 +190,7 @@ const MODULE_NAV: Array<{
   { id: "shareholders_equity", group: "finance_ops", sectionId: "finance_budget", label_en: "Partners & Equity", label_ar: "الشركاء وحقوق الملكية" },
 
   // 5. HR & Biometric Payroll
+  { id: "academic_hr_payroll", group: "finance_ops", sectionId: "hr_payroll", label_en: "Academic HR, Workload & Payroll", label_ar: "الموارد البشرية الأكاديمية والأنصبة والرواتب" },
   { id: "hr_payroll", group: "finance_ops", sectionId: "hr_payroll", label_en: "Staff Profiles, Biometrics & Payroll", label_ar: "الموارد البشرية والبصمة والرواتب" },
 
   // 6. Campus Operations & Platform
@@ -222,6 +225,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "finance_assets_cc",
     "shareholders_equity",
     "corporate_teams",
+    "academic_hr_payroll",
     "hr_payroll",
     "approvals",
     "approval_workflows",
@@ -240,11 +244,13 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "finance_assets_cc",
     "shareholders_equity",
     "corporate_teams",
+    "academic_hr_payroll",
     "students",
     "clearance_release",
     "media",
   ]),
   HR_MANAGER: new Set<ModuleId>([
+    "academic_hr_payroll",
     "hr_payroll",
     "attendance",
     "users_roles",
@@ -404,6 +410,7 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
     case "shareholders_equity":
       return hasPrefix("finance") || hasPrefix("billing");
     case "hr_payroll":
+    case "academic_hr_payroll":
       return hasPrefix("hr") || hasPrefix("payroll");
     case "admissions":
     case "university_admissions":
@@ -1454,6 +1461,26 @@ export default function SchoolAdminDashboard({
       if (m.id === "backups") {
         return lang === "ar" ? "النسخ الاحتياطي المشفّر" : "Encrypted Backups";
       }
+      if (m.id === "academic_hr_payroll") {
+        if (institutionType === "COLLEGE_UNIVERSITY") {
+          return lang === "ar"
+            ? "👔 الموارد البشرية الأكاديمية والأنصبة والرواتب"
+            : "👔 Academic HR, Workload & Payroll";
+        }
+        if (institutionType === "KINDERGARTEN_NURSERY") {
+          return lang === "ar"
+            ? "👔 عقود المربيات ومشرفات الطفولة والرواتب"
+            : "👔 Educators, Shifts & Payroll";
+        }
+        if (institutionType === "TRAINING_INSTITUTE") {
+          return lang === "ar"
+            ? "👔 عقود المدربين وساعات الدورات والرواتب"
+            : "👔 Trainers, Cohort Hours & Payouts";
+        }
+        return lang === "ar"
+          ? "👔 عقود المعلمين والنصاب والرواتب الشهرية"
+          : "👔 Teachers HR, Quorum & Payroll";
+      }
       if (m.id === "hr_payroll") {
         if (institutionType === "COLLEGE_UNIVERSITY") {
           return lang === "ar" ? "هيئة التدريس والبصمة والرواتب" : "Faculty, Biometric Shifts & Payroll";
@@ -2091,6 +2118,7 @@ export default function SchoolAdminDashboard({
             </div>
             ))}
 
+          {activeModule === "academic_hr_payroll" && <AcademicHrAndPayrollHub />}
           {activeModule === "hr_payroll" && <LiveHrPayrollPanel campusId={activeCampusId} />}
           {activeModule === "transport" && <LiveTransportPanel campusId={activeCampusId} />}
           {activeModule === "library_inventory" && <LibraryStudioPanel campusId={activeCampusId} />}
