@@ -1,15 +1,38 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { clientApiFetch } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
+import {
+  SECTOR_CATALOG,
+  SUPER_ADMIN_SECTOR_FILTER_OPTIONS,
+  getSectorPortalMeta,
+  normalizeInstitutionType,
+  normalizeSectorType,
+  type CanonicalInstitutionType,
+} from "@/lib/institutionTerms";
 import { NextThemeSwitcher } from "@/components/shared/PhaseE73ThemeAndPrimitives";
 import PanoramicDeckLanding from "@/components/shared/PanoramicDeckLanding";
 import { usePwaInstallPrompt } from "@/lib/usePwaInstall";
 import { PwaInstallDialog } from "@/components/shared/PwaInstallDialog";
 import type { NextLandingMotionConfig } from "@/lib/phaseE91LandingMotionApi";
 import type { NextSaasPlan } from "@/lib/phaseE10CommercialApi";
+
+interface PublicInstitutionCard {
+  id: string;
+  slug: string;
+  custom_domain: string | null;
+  portal_url: string;
+  name_ar: string;
+  name_en: string;
+  brand_name_ar: string;
+  brand_name_en: string;
+  institution_type: string;
+  institution_sector: string;
+  logo_light_url?: string | null;
+  primary_color?: string | null;
+}
 
 interface PlatformLandingPageProps {
   platformNameEn?: string;
@@ -68,6 +91,10 @@ export default function PlatformLandingPage({
   const title = isAr ? platformNameAr : platformNameEn;
   const [plans, setPlans] = useState<NextSaasPlan[]>([]);
   const [plansLoading, setPlansLoading] = useState(true);
+  const [institutions, setInstitutions] = useState<PublicInstitutionCard[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(true);
+  const [directorySectorFilter, setDirectorySectorFilter] = useState<"" | CanonicalInstitutionType>("");
+  const [directorySearch, setDirectorySearch] = useState("");
   const pwa = usePwaInstallPrompt();
 
   useEffect(() => {
@@ -84,10 +111,44 @@ export default function PlatformLandingPage({
       .finally(() => {
         if (active) setPlansLoading(false);
       });
+
+    clientApiFetch<{ institutions?: PublicInstitutionCard[] }>("/api/v1/platform/directory", { locale })
+      .then((res) => {
+        if (!active) return;
+        setInstitutions(Array.isArray(res?.institutions) ? res.institutions : []);
+      })
+      .catch(() => {
+        if (active) setInstitutions([]);
+      })
+      .finally(() => {
+        if (active) setDirectoryLoading(false);
+      });
+
     return () => {
       active = false;
     };
   }, [locale]);
+
+  const filteredInstitutions = useMemo(() => {
+    const q = directorySearch.trim().toLowerCase();
+    return institutions.filter((inst) => {
+      if (
+        directorySectorFilter &&
+        normalizeInstitutionType(inst.institution_type) !== directorySectorFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        inst.slug.toLowerCase().includes(q) ||
+        inst.brand_name_ar.toLowerCase().includes(q) ||
+        inst.brand_name_en.toLowerCase().includes(q) ||
+        inst.name_ar.toLowerCase().includes(q) ||
+        inst.name_en.toLowerCase().includes(q) ||
+        (inst.custom_domain || "").toLowerCase().includes(q)
+      );
+    });
+  }, [institutions, directorySectorFilter, directorySearch]);
 
   return (
     <div dir={dir} data-landing-scope="platform" className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -114,6 +175,9 @@ export default function PlatformLandingPage({
           </Link>
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 lg:flex">
+            <a href="#institutions" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
+              {isAr ? "دليل المؤسسات" : "Institutions"}
+            </a>
             <a href="#capabilities" className="whitespace-nowrap hover:text-slate-900 dark:hover:text-white">
               {isAr ? "القدرات" : "Capabilities"}
             </a>
@@ -201,6 +265,124 @@ export default function PlatformLandingPage({
               {isAr ? "عربي وإنجليزي متكامل" : "Full Arabic & English Parity"}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Live Public Educational Institutions Directory Showcase */}
+      <section id="institutions" className="border-b border-slate-200 bg-slate-50 py-14 dark:border-white/10 dark:bg-slate-950">
+        <div className="mx-auto max-w-7xl px-6">
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-extrabold">
+                {isAr ? "دليل المؤسسات التعليمية النشطة" : "Live Educational Institutions Directory"}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                {isAr
+                  ? "جامعات وكليات ومدارس ومعاهد وروضات تعمل على بنية معزولة مستقلة عبر السحابة التعليمية."
+                  : "Universities, K-12 schools, training institutes, and nurseries running on isolated institutional portals."}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={directorySearch}
+                onChange={(e) => setDirectorySearch(e.target.value)}
+                placeholder={
+                  isAr
+                    ? "بحث باسم المؤسسة (جامعة، مدرسة، معهد، روضة) أو النطاق الفرعي..."
+                    : "Search institution name (university, school, institute, nursery) or subdomain..."
+                }
+                className="w-72 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 dark:border-white/15 dark:bg-slate-900 dark:text-slate-100"
+              />
+              <select
+                aria-label={isAr ? "تصفية الدليل حسب القطاع التعليمي" : "Filter directory by educational sector"}
+                value={directorySectorFilter}
+                onChange={(e) =>
+                  setDirectorySectorFilter(e.target.value as "" | CanonicalInstitutionType)
+                }
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200"
+              >
+                {SUPER_ADMIN_SECTOR_FILTER_OPTIONS.map((opt) => (
+                  <option key={opt.value || "ALL"} value={opt.value}>
+                    {isAr ? opt.labelAr : opt.labelEn}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {directoryLoading ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-white/10 dark:bg-slate-900">
+              {isAr ? "جاري تحميل دليل المؤسسات التعليمية..." : "Loading educational institutions directory..."}
+            </div>
+          ) : filteredInstitutions.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 dark:border-white/15 dark:bg-slate-900">
+              {isAr
+                ? "لا توجد مؤسسات مطابقة لخيارات البحث الحالية."
+                : "No institutions match the current filter."}
+            </div>
+          ) : (
+            <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+              {filteredInstitutions.map((inst) => {
+                const portalMeta = getSectorPortalMeta(inst.institution_type);
+                const sectorMeta = SECTOR_CATALOG.find(
+                  (s) => s.code === normalizeSectorType(inst.institution_sector),
+                );
+                return (
+                  <article
+                    key={inst.id}
+                    className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-indigo-300 dark:border-white/10 dark:bg-slate-900 dark:hover:border-indigo-500/40"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={inst.logo_light_url || "/brand/eduerp-logo.png"}
+                            alt={isAr ? inst.brand_name_ar : inst.brand_name_en}
+                            referrerPolicy="no-referrer"
+                            className="h-11 w-11 shrink-0 rounded-xl border border-slate-200 bg-slate-50 object-contain p-1 dark:border-white/10 dark:bg-slate-800"
+                          />
+                          <div>
+                            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                              {isAr ? inst.brand_name_ar : inst.brand_name_en}
+                            </h3>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {isAr ? inst.brand_name_en : inst.brand_name_ar}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${portalMeta.badgeClass}`}>
+                          {portalMeta.icon} {isAr ? portalMeta.badgeAr : portalMeta.badgeEn}
+                        </span>
+                        {sectorMeta && (
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            {isAr ? sectorMeta.short_ar : sectorMeta.short_en}
+                          </span>
+                        )}
+                      </div>
+
+                      <div dir="ltr" className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        {inst.custom_domain || `${inst.slug}.edu-ye.online`}
+                      </div>
+                    </div>
+
+                    <a
+                      href={inst.portal_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ backgroundColor: inst.primary_color || "#1E3A8A" }}
+                      className="mt-5 inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold text-white transition hover:opacity-90"
+                    >
+                      <span>{isAr ? `${portalMeta.portalButtonAr} ↗` : `${portalMeta.icon} ${portalMeta.portalButtonEn} ↗`}</span>
+                    </a>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 

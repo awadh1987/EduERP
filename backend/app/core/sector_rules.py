@@ -34,6 +34,15 @@ from fastapi import HTTPException, status
 # ------------------------------------------------------------------
 VALID_SECTORS: Final[frozenset[str]] = frozenset({"PRIVATE", "PUBLIC", "NON_PROFIT"})
 
+SECTOR_TYPE_ALIASES: Final[dict[str, str]] = {
+    "PUBLIC_GOVERNMENT": "PUBLIC",
+    "GOVERNMENT": "PUBLIC",
+    "CHARITY_WAQF": "NON_PROFIT",
+    "CHARITY": "NON_PROFIT",
+    "WAQF": "NON_PROFIT",
+    "INTERNATIONAL": "PRIVATE",
+}
+
 CANONICAL_INSTITUTION_TYPES: Final[tuple[str, ...]] = (
     "K12_SCHOOL",
     "COLLEGE_UNIVERSITY",
@@ -172,8 +181,10 @@ def normalize_institution_type(institution_type: str | None) -> str:
 
 
 def normalize_sector_type(sector_type: str | None) -> str:
-    """Normalizes and validates sector_type (`PRIVATE`, `PUBLIC`, `NON_PROFIT`)."""
+    """Normalizes and validates sector_type (`PRIVATE`, `PUBLIC`, `NON_PROFIT`) including friendly aliases."""
     raw = (sector_type or "").strip().upper()
+    if raw in SECTOR_TYPE_ALIASES:
+        return SECTOR_TYPE_ALIASES[raw]
     if raw in VALID_SECTORS:
         return raw
     raise HTTPException(

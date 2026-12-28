@@ -33,6 +33,7 @@ from app.modules.admin_cms.external_db_and_domains_router import external_db_rou
 from app.modules.admin_cms.landing_motion_router import landing_motion_router
 from app.modules.admin_cms.super_admin_and_cms_router import (
     cms_router,
+    public_directory_router,
     super_admin_ops_router,
     super_admin_router,
 )
@@ -233,11 +234,25 @@ async def tenant_bootstrap(
         effective_policy["allow_commercial_late_fees"] = bool(overrides["allow_late_fees"])
     effective_policy["enabled_modules"] = effective_modules
 
+    branding_cfg = dict(tenant.branding_config or {})
+    brand_name_ar = branding_cfg.get("brand_name_ar") or tenant.name_ar or tenant.slug
+    brand_name_en = (
+        branding_cfg.get("brand_name_en")
+        or tenant.name_en
+        or tenant.slug.replace("-", " ").title()
+    )
+    branding_cfg.setdefault("brand_name_ar", brand_name_ar)
+    branding_cfg.setdefault("brand_name_en", brand_name_en)
+
     return JSONResponse(
         content={
             "tenant_id": tenant.tenant_id,
             "slug": tenant.slug,
             "custom_domain": tenant.custom_domain,
+            "name_ar": tenant.name_ar or brand_name_ar,
+            "name_en": tenant.name_en or brand_name_en,
+            "brand_name_ar": brand_name_ar,
+            "brand_name_en": brand_name_en,
             "institution_type": canonical_policy.institution_type,
             "institution_sector": canonical_policy.sector_type,
             "sector_type": canonical_policy.sector_type,
@@ -245,7 +260,7 @@ async def tenant_bootstrap(
             "currency_code": tenant.currency_code,
             "enabled_modules": effective_modules,
             "policy": effective_policy,
-            "branding_config": tenant.branding_config,
+            "branding_config": branding_cfg,
             "hide_platform_branding": tenant.hide_platform_branding,
         }
     )
@@ -281,6 +296,7 @@ app.include_router(super_admin_notifications_router)
 app.include_router(super_admin_notifications_v1_router)
 app.include_router(super_admin_router)
 app.include_router(super_admin_ops_router)
+app.include_router(public_directory_router)
 app.include_router(super_admin_billing_router)
 app.include_router(super_admin_payment_gateways_router)
 app.include_router(tenant_billing_router)

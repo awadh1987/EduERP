@@ -1316,3 +1316,88 @@ export function getInstitutionTerms(
     defaultStageCode: entry.defaultStageCode,
   };
 }
+
+export interface SectorPortalMeta {
+  type: CanonicalInstitutionType;
+  icon: string;
+  portalButtonAr: string;
+  portalButtonEn: string;
+  badgeAr: string;
+  badgeEn: string;
+  badgeClass: string;
+}
+
+export function getSectorPortalMeta(institutionType?: string | null): SectorPortalMeta {
+  const canonical = normalizeInstitutionType(institutionType);
+  switch (canonical) {
+    case "COLLEGE_UNIVERSITY":
+      return {
+        type: canonical,
+        icon: "🏛️",
+        portalButtonAr: "🏛️ فتح لوحة الجامعة",
+        portalButtonEn: "Open University Portal",
+        badgeAr: "جامعة / كلية أكاديمية",
+        badgeEn: "University / College",
+        badgeClass:
+          "bg-purple-100 text-purple-800 dark:bg-purple-500/20 dark:text-purple-200",
+      };
+    case "TRAINING_INSTITUTE":
+      return {
+        type: canonical,
+        icon: "🏢",
+        portalButtonAr: "🏢 فتح لوحة المعهد",
+        portalButtonEn: "Open Institute Portal",
+        badgeAr: "معهد تدريب وتأهيل",
+        badgeEn: "Training Institute",
+        badgeClass:
+          "bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-200",
+      };
+    case "KINDERGARTEN_NURSERY":
+      return {
+        type: canonical,
+        icon: "🧸",
+        portalButtonAr: "🧸 فتح لوحة الروضة",
+        portalButtonEn: "Open Nursery Portal",
+        badgeAr: "روضة وحضانة أطفال",
+        badgeEn: "Kindergarten & Nursery",
+        badgeClass:
+          "bg-pink-100 text-pink-800 dark:bg-pink-500/20 dark:text-pink-200",
+      };
+    case "MULTI_CAMPUS_GROUP":
+      return {
+        type: canonical,
+        icon: "🏫",
+        portalButtonAr: "🏫 فتح لوحة المجموعة",
+        portalButtonEn: "Open Group Portal",
+        badgeAr: "مجموعة تعليمية متعددة الفروع",
+        badgeEn: "Multi-Campus Group",
+        badgeClass:
+          "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200",
+      };
+    case "K12_SCHOOL":
+    default:
+      return {
+        type: "K12_SCHOOL",
+        icon: "🏫",
+        portalButtonAr: "🏫 فتح لوحة المدرسة",
+        portalButtonEn: "Open School Portal",
+        badgeAr: "مدرسة تعليم عام (K-12)",
+        badgeEn: "K-12 School",
+        badgeClass:
+          "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200",
+      };
+  }
+}
+
+export const SUPER_ADMIN_SECTOR_FILTER_OPTIONS: Array<{
+  value: "" | CanonicalInstitutionType;
+  labelAr: string;
+  labelEn: string;
+}> = [
+  { value: "", labelAr: "جميع القطاعات التعليمية", labelEn: "All Educational Sectors" },
+  { value: "COLLEGE_UNIVERSITY", labelAr: "🏛️ الجامعات والكليات", labelEn: "🏛️ Universities & Colleges" },
+  { value: "K12_SCHOOL", labelAr: "🏫 مدارس التعليم العام (K-12)", labelEn: "🏫 K-12 Schools" },
+  { value: "TRAINING_INSTITUTE", labelAr: "🏢 معاهد التدريب والتأهيل", labelEn: "🏢 Training Institutes" },
+  { value: "KINDERGARTEN_NURSERY", labelAr: "🧸 الروضات والحضانات", labelEn: "🧸 Kindergartens & Nurseries" },
+  { value: "MULTI_CAMPUS_GROUP", labelAr: "🌐 المجموعات التعليمية متعددة الفروع", labelEn: "🌐 Multi-Campus Groups" },
+];

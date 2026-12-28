@@ -422,13 +422,17 @@ async def update_school_branding(
             text(
                 """
                 UPDATE tenants
-                SET branding_config = CAST(:cfg AS jsonb),
+                SET name_en = COALESCE(:brand_name_en, name_en),
+                    name_ar = COALESCE(:brand_name_ar, name_ar),
+                    branding_config = CAST(:cfg AS jsonb),
                     hide_platform_branding = COALESCE(:hide_platform_branding, hide_platform_branding),
                     updated_at = NOW()
                 WHERE id = CAST(:tid AS uuid)
                 """
             ),
             {
+                "brand_name_en": updated.get("brand_name_en"),
+                "brand_name_ar": updated.get("brand_name_ar"),
                 "cfg": json.dumps(control_payload),
                 "hide_platform_branding": payload.hide_platform_branding,
                 "tid": tenant.tenant_id,
@@ -436,7 +440,11 @@ async def update_school_branding(
         )
         await ctrl_db.commit()
 
-    await invalidate_tenant_cache(tenant.slug, tenant.custom_domain)
+    await invalidate_tenant_cache(
+        slug=tenant.slug,
+        custom_domain=tenant.custom_domain,
+        tenant_id=tenant.tenant_id,
+    )
     return {"status": "updated", "branding": control_payload}
 
 

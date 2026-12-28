@@ -8,8 +8,9 @@ import {
   INSTITUTION_TYPE_CATALOG,
   POLICY_LABELS,
   SECTOR_CATALOG,
+  SUPER_ADMIN_SECTOR_FILTER_OPTIONS,
   WORKSPACE_MODULE_CATALOG,
-  getInstitutionTerms,
+  getSectorPortalMeta,
   normalizeInstitutionType,
   normalizeSectorType,
   type AccountingMode,
@@ -619,8 +620,8 @@ export default function SuperAdminDashboard({
       setEditingTenant(null);
       setOpsBanner(
         isAr
-          ? `تم تحديث بيانات المدرسة (${editingTenant.slug}) وحفظها في قاعدة البيانات.`
-          : `Updated tenant "${editingTenant.slug}" successfully.`,
+          ? `تم تحديث بيانات المؤسسة (${editingTenant.slug}) ومزامنة هويتها في قاعدة البيانات والكاش بنجاح.`
+          : `Updated institution "${editingTenant.slug}" and synchronized tenant identity & cache.`,
       );
     } catch (err: unknown) {
       setEditTenantError(err instanceof Error ? err.message : "Failed to update tenant.");
@@ -932,7 +933,7 @@ export default function SuperAdminDashboard({
       provisionDraft.clearDraft(initialProvisionForm);
       setUseExternalDb(false);
       setShowProvisionModal(false);
-      setOpsBanner(isAr ? "تم إنشاء المدرسة بنجاح." : "School tenant registered.");
+      setOpsBanner(isAr ? "تم إنشاء المؤسسة التعليمية بنجاح." : "Educational institution registered.");
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to provision tenant.");
     } finally {
@@ -1319,10 +1320,71 @@ export default function SuperAdminDashboard({
               </div>
             </div>
 
-            {/* Institution Type & Sector Type Filter Chips */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-xs dark:border-white/10 dark:bg-slate-900">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-bold text-slate-500">{isAr ? "القطاع:" : "Sector:"}</span>
+            {/* Sector Summary KPI Pills (Universities vs. K-12 Schools vs. Institutes vs. Nurseries) */}
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3.5 text-xs dark:border-white/10 dark:bg-slate-900">
+              <span className="font-bold text-slate-500">
+                {isAr ? "توزيع القطاعات التعليمية:" : "Educational Sectors:"}
+              </span>
+              {(
+                [
+                  {
+                    code: "COLLEGE_UNIVERSITY" as CanonicalInstitutionType,
+                    icon: "🏛️",
+                    ar: "الجامعات والكليات",
+                    en: "Universities & Colleges",
+                    activeCls: "border-purple-500 bg-purple-600 text-white",
+                    idleCls: "border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100 dark:border-purple-500/30 dark:bg-purple-500/15 dark:text-purple-200",
+                  },
+                  {
+                    code: "K12_SCHOOL" as CanonicalInstitutionType,
+                    icon: "🏫",
+                    ar: "مدارس التعليم العام (K-12)",
+                    en: "K-12 Schools",
+                    activeCls: "border-emerald-500 bg-emerald-600 text-white",
+                    idleCls: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200",
+                  },
+                  {
+                    code: "TRAINING_INSTITUTE" as CanonicalInstitutionType,
+                    icon: "🏢",
+                    ar: "معاهد التدريب والتأهيل",
+                    en: "Training Institutes",
+                    activeCls: "border-sky-500 bg-sky-600 text-white",
+                    idleCls: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-200",
+                  },
+                  {
+                    code: "KINDERGARTEN_NURSERY" as CanonicalInstitutionType,
+                    icon: "🧸",
+                    ar: "الروضات والحضانات",
+                    en: "Kindergartens & Nurseries",
+                    activeCls: "border-pink-500 bg-pink-600 text-white",
+                    idleCls: "border-pink-200 bg-pink-50 text-pink-800 hover:bg-pink-100 dark:border-pink-500/30 dark:bg-pink-500/15 dark:text-pink-200",
+                  },
+                ] as const
+              ).map((pill) => {
+                const count = schools.filter(
+                  (s) => normalizeInstitutionType(s.institution_type) === pill.code,
+                ).length;
+                const active = tenantTypeFilter === pill.code;
+                return (
+                  <button
+                    key={pill.code}
+                    type="button"
+                    onClick={() => setTenantTypeFilter(active ? "" : pill.code)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-bold transition ${
+                      active ? pill.activeCls : pill.idleCls
+                    }`}
+                  >
+                    <span>{pill.icon}</span>
+                    <span>{isAr ? pill.ar : pill.en}</span>
+                    <span className="rounded-full bg-black/10 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums">
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+
+              <div className="ms-auto flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-500">{isAr ? "القطاع المالي:" : "Sector:"}</span>
                 <button
                   type="button"
                   onClick={() => setTenantSectorFilter("")}
@@ -1353,44 +1415,16 @@ export default function SuperAdminDashboard({
                   </button>
                 ))}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-bold text-slate-500">{isAr ? "نوع المنشأة:" : "Institution:"}</span>
-                <button
-                  type="button"
-                  onClick={() => setTenantTypeFilter("")}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
-                    tenantTypeFilter === ""
-                      ? "bg-slate-900 text-white dark:bg-indigo-600"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                  }`}
-                >
-                  {isAr ? "الكل" : "All"}
-                </button>
-                {INSTITUTION_TYPE_CATALOG.map((it) => (
-                  <button
-                    key={it.code}
-                    type="button"
-                    onClick={() => setTenantTypeFilter(tenantTypeFilter === it.code ? "" : it.code)}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
-                      tenantTypeFilter === it.code
-                        ? "bg-indigo-600 text-white"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                    }`}
-                  >
-                    {isAr ? it.label_ar : it.label_en}
-                  </button>
-                ))}
-              </div>
             </div>
 
             <CrudToolbar
               isAr={isAr}
-              title={isAr ? "سجل المؤسسات التعليمية" : "Registered School Tenants"}
+              title={isAr ? "سجل المؤسسات التعليمية" : "Educational Institutions Registry"}
               totalCount={filteredSchools.length}
               search={tenantSearch}
               onSearchChange={setTenantSearch}
-              searchPlaceholderAr="بحث باسم المدرسة أو النطاق الفرعي..."
-              searchPlaceholderEn="Search school name, slug, or domain..."
+              searchPlaceholderAr="بحث باسم المؤسسة (جامعة، مدرسة، معهد، روضة) أو النطاق الفرعي..."
+              searchPlaceholderEn="Search institution name (university, school, institute, nursery) or subdomain..."
               filterValue={tenantStatusFilter}
               onFilterChange={setTenantStatusFilter}
               filterOptions={[
@@ -1406,13 +1440,29 @@ export default function SuperAdminDashboard({
               onRefresh={refreshTenants}
               extraActions={
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    id="sa-filter-institution-type"
+                    name="sa_filter_institution_type"
+                    aria-label={isAr ? "تصفية حسب القطاع التعليمي" : "Filter by educational sector"}
+                    value={tenantTypeFilter}
+                    onChange={(e) =>
+                      setTenantTypeFilter(e.target.value as "" | CanonicalInstitutionType)
+                    }
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    {SUPER_ADMIN_SECTOR_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.value || "ALL"} value={opt.value}>
+                        {isAr ? opt.labelAr : opt.labelEn}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     disabled={tenantBulkBusy}
                     onClick={() => void handleBulkTenantExport("XLSX", false)}
                     className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                   >
-                    {isAr ? "📊 تصدير المؤسسات XLSX" : "📊 Export Tenants XLSX"}
+                    {isAr ? "📊 تصدير المؤسسات XLSX" : "📊 Export Institutions XLSX"}
                   </button>
                   <button
                     type="button"
@@ -1460,10 +1510,10 @@ export default function SuperAdminDashboard({
                 <div className="p-6">
                   <CrudEmptyState
                     isAr={isAr}
-                    titleAr="لا توجد مؤسسات مطابقة"
-                    titleEn="No matching school tenants"
+                    titleAr="لا توجد مؤسسات تعليمية مطابقة"
+                    titleEn="No matching educational institutions"
                     ctaLabelAr="إنشاء مؤسسة جديدة"
-                    ctaLabelEn="Provision First School"
+                    ctaLabelEn="Provision First Institution"
                     onAdd={() => setShowProvisionModal(true)}
                   />
                 </div>
@@ -1490,7 +1540,12 @@ export default function SuperAdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {filteredSchools.map((school) => (
+                    {filteredSchools.map((school) => {
+                      const portalMeta = getSectorPortalMeta(school.institution_type);
+                      const sectorMeta = SECTOR_CATALOG.find(
+                        (s) => s.code === normalizeSectorType(school.institution_sector),
+                      );
+                      return (
                       <tr key={school.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${tenantSel.isSelected(school.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
                         <td className="px-3 py-3.5">
                           <input
@@ -1514,8 +1569,8 @@ export default function SuperAdminDashboard({
                             <div className="font-semibold text-blue-800">{school.custom_domain}</div>
                           )}
                           <div className="mt-1 flex flex-wrap gap-2 font-sans">
-                            <button type="button" onClick={() => handleImpersonate(school)} className="text-[11px] font-semibold text-emerald-700 hover:underline">
-                              {isAr ? "فتح لوحة المدرسة ↗" : "Impersonate / Open ↗"}
+                            <button type="button" onClick={() => handleImpersonate(school)} className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400">
+                              {isAr ? `${portalMeta.portalButtonAr} ↗` : `${portalMeta.icon} ${portalMeta.portalButtonEn} ↗`}
                             </button>
                             {school.custom_domain && (
                               <button type="button" onClick={() => handleVerifyDomain(school)} className="text-[11px] font-semibold text-indigo-700 hover:underline">
@@ -1535,10 +1590,10 @@ export default function SuperAdminDashboard({
                                     : "bg-indigo-100 text-indigo-800"
                               }`}
                             >
-                              {school.institution_sector}
+                              {sectorMeta ? (isAr ? sectorMeta.short_ar : sectorMeta.short_en) : school.institution_sector}
                             </span>
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                              {getInstitutionTerms(school.institution_type, locale).entityTypeLabel}
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${portalMeta.badgeClass}`}>
+                              {portalMeta.icon} {isAr ? portalMeta.badgeAr : portalMeta.badgeEn}
                             </span>
                           </div>
                           <div className="mt-1 text-[11px] text-slate-400">
@@ -1608,8 +1663,8 @@ export default function SuperAdminDashboard({
                               disabled={school.status === "ARCHIVED"}
                               onAction={() =>
                                 runWithOverlay(() => toggleStatus(school.slug, school.status), {
-                                  messageEn: "Updating tenant status...",
-                                  messageAr: "جاري تحديث حالة المدرسة...",
+                                  messageEn: "Updating institution status...",
+                                  messageAr: "جاري تحديث حالة المؤسسة...",
                                 })
                               }
                             >
@@ -1636,7 +1691,8 @@ export default function SuperAdminDashboard({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -1674,16 +1730,21 @@ export default function SuperAdminDashboard({
           <input id="sa-provision-name-en" name="name_en" required value={form.name_en} onChange={(e) => setForm({ ...form, name_en: e.target.value })} placeholder="Institution Name (EN)" className="rounded-lg border px-3 py-2" />
           <input id="sa-provision-name-ar" name="name_ar" required dir="rtl" value={form.name_ar} onChange={(e) => setForm({ ...form, name_ar: e.target.value })} placeholder="اسم المنشأة التعليمية (عربي)" className="rounded-lg border px-3 py-2" />
           <select id="sa-provision-sector" name="institution_sector" value={form.institution_sector} onChange={(e) => setForm({ ...form, institution_sector: e.target.value })} className="rounded-lg border px-3 py-2">
-            <option value="PRIVATE">PRIVATE</option>
-            <option value="PUBLIC">PUBLIC</option>
-            <option value="NON_PROFIT">NON_PROFIT</option>
-          </select>
-          <select id="sa-provision-type" name="institution_type" value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2">
-            {INSTITUTION_TYPE_CATALOG.map((it) => (
-              <option key={it.code} value={it.code}>
-                {isAr ? it.label_ar : it.label_en}
+            {SECTOR_CATALOG.map((sec) => (
+              <option key={sec.code} value={sec.code}>
+                {isAr ? sec.label_ar : sec.label_en}
               </option>
             ))}
+          </select>
+          <select id="sa-provision-type" name="institution_type" value={form.institution_type} onChange={(e) => setForm({ ...form, institution_type: e.target.value })} className="rounded-lg border px-3 py-2">
+            {INSTITUTION_TYPE_CATALOG.map((it) => {
+              const pm = getSectorPortalMeta(it.code);
+              return (
+                <option key={it.code} value={it.code}>
+                  {pm.icon} {isAr ? pm.badgeAr : pm.badgeEn}
+                </option>
+              );
+            })}
           </select>
           <input id="sa-provision-currency" name="currency_code" value={form.currency_code} onChange={(e) => setForm({ ...form, currency_code: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} className="rounded-lg border px-3 py-2 font-mono" />
           <input id="sa-provision-storage-quota" name="storage_quota_mb" type="number" value={form.storage_quota_mb} onChange={(e) => setForm({ ...form, storage_quota_mb: Number(e.target.value) || 5120 })} className="rounded-lg border px-3 py-2" />
@@ -1741,19 +1802,24 @@ export default function SuperAdminDashboard({
           <label htmlFor="sa-edit-tenant-sector" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "القطاع" : "Sector"}</span>
             <select id="sa-edit-tenant-sector" name="edit_institution_sector" value={editTenantForm.institution_sector} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_sector: e.target.value })} className="w-full rounded-lg border px-3 py-2">
-              <option value="PRIVATE">PRIVATE</option>
-              <option value="PUBLIC">PUBLIC</option>
-              <option value="NON_PROFIT">NON_PROFIT</option>
+              {SECTOR_CATALOG.map((sec) => (
+                <option key={sec.code} value={sec.code}>
+                  {isAr ? sec.label_ar : sec.label_en}
+                </option>
+              ))}
             </select>
           </label>
           <label htmlFor="sa-edit-tenant-type" className="space-y-1">
             <span className="font-semibold text-slate-600">{isAr ? "نوع المنشأة التعليمية" : "Institution Type"}</span>
             <select id="sa-edit-tenant-type" name="edit_institution_type" value={editTenantForm.institution_type} onChange={(e) => setEditTenantForm({ ...editTenantForm, institution_type: e.target.value })} className="w-full rounded-lg border px-3 py-2">
-              {INSTITUTION_TYPE_CATALOG.map((it) => (
-                <option key={it.code} value={it.code}>
-                  {isAr ? it.label_ar : it.label_en}
-                </option>
-              ))}
+              {INSTITUTION_TYPE_CATALOG.map((it) => {
+                const pm = getSectorPortalMeta(it.code);
+                return (
+                  <option key={it.code} value={it.code}>
+                    {pm.icon} {isAr ? pm.badgeAr : pm.badgeEn}
+                  </option>
+                );
+              })}
             </select>
           </label>
           <label htmlFor="sa-edit-tenant-storage-quota" className="space-y-1 sm:col-span-2">

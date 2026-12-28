@@ -121,6 +121,11 @@ class TenantContext:
     branding_config: dict[str, Any]
     hide_platform_branding: bool
     workspace_policy_json: dict[str, Any] = field(default_factory=dict)
+    name_en: str | None = None
+    name_ar: str | None = None
+
+
+PUBLIC_DIRECTORY_CACHE_KEY = "platform:public:institutions:directory"
 
 
 # PgBouncer transaction pooling requires disabling asyncpg server-side prepared statements.
@@ -227,7 +232,8 @@ async def resolve_tenant(request: Request) -> TenantContext:
             if slug:
                 stmt = text(
                     """
-                    SELECT id::text, slug, custom_domain, institution_type, institution_sector,
+                    SELECT id::text, slug, custom_domain, name_en, name_ar,
+                           institution_type, institution_sector,
                            status, db_host, db_port, db_name, db_user, db_password_encrypted,
                            COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
                            default_locale, currency_code, enabled_modules,
@@ -245,6 +251,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
                     """
                     SELECT t.id::text, t.slug,
                            COALESCE(d.domain, t.custom_domain) AS custom_domain,
+                           t.name_en, t.name_ar,
                            t.institution_type, t.institution_sector,
                            t.status, t.db_host, t.db_port, t.db_name, t.db_user, t.db_password_encrypted,
                            COALESCE(t.db_ssl_mode, 'prefer') AS db_ssl_mode,
@@ -277,10 +284,17 @@ async def resolve_tenant(request: Request) -> TenantContext:
             f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
             f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
         )
+        branding_cfg = dict(row["branding_config"] or {})
+        if row["name_ar"] and not branding_cfg.get("brand_name_ar"):
+            branding_cfg["brand_name_ar"] = row["name_ar"]
+        if row["name_en"] and not branding_cfg.get("brand_name_en"):
+            branding_cfg["brand_name_en"] = row["name_en"]
         data = {
             "tenant_id": row["id"],
             "slug": row["slug"],
             "custom_domain": row["custom_domain"],
+            "name_en": row["name_en"],
+            "name_ar": row["name_ar"],
             "institution_type": row["institution_type"],
             "institution_sector": row["institution_sector"],
             "status": row["status"],
@@ -289,7 +303,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
             "default_locale": row["default_locale"],
             "currency_code": row["currency_code"],
             "enabled_modules": row["enabled_modules"],
-            "branding_config": row["branding_config"],
+            "branding_config": branding_cfg,
             "hide_platform_branding": row["hide_platform_branding"],
             "workspace_policy_json": row["workspace_policy_json"] or {},
         }
@@ -308,6 +322,8 @@ async def resolve_tenant(request: Request) -> TenantContext:
         )
 
     data.setdefault("workspace_policy_json", {})
+    data.setdefault("name_en", None)
+    data.setdefault("name_ar", None)
     tenant = TenantContext(**data)
     request.state.tenant = tenant
     return tenant
@@ -358,15 +374,70 @@ async def verify_external_db_connection(
         await conn.close()
 
 
-async def invalidate_tenant_cache(slug: str, custom_domain: str | None = None) -> None:
-    clean_slug = slug.strip().lower()
-    keys = [
-        f"tenant:meta:slug:{clean_slug}",
-        f"tenant:meta:{clean_slug}",
-        f"tenant:slug:{clean_slug}",
-    ]
-    if custom_domain:
-        clean_domain = custom_domain.strip().lower()
+async def invalidate_tenant_cache(
+    slug: str | None = None,
+    custom_domain: str | None = None,
+    *,
+    tenant_id: str | None = None,
+    extra_domains: list[str] | None = None,
+) -> None:
+    """Evicts TenantContext metadata & public root directory cache entries immediately."""
+    resolved_slug = slug.strip().lower() if slug else None
+    domains: set[str] = set()
+    if custom_domain and custom_domain.strip():
+        domains.add(custom_domain.strip().lower())
+    for dom in extra_domains or []:
+        if dom and dom.strip():
+            domains.add(dom.strip().lower())
+
+    if tenant_id:
+        try:
+            async with ControlSessionLocal() as ctrl_db:
+                row = (
+                    await ctrl_db.execute(
+                        text(
+                            "SELECT slug, custom_domain FROM tenants WHERE id = CAST(:tid AS uuid) LIMIT 1"
+                        ),
+                        {"tid": str(tenant_id)},
+                    )
+                ).mappings().first()
+                if row:
+                    if not resolved_slug and row.get("slug"):
+                        resolved_slug = str(row["slug"]).strip().lower()
+                    if row.get("custom_domain"):
+                        domains.add(str(row["custom_domain"]).strip().lower())
+                dom_rows = (
+                    await ctrl_db.execute(
+                        text(
+                            "SELECT domain FROM tenant_custom_domains WHERE tenant_id = CAST(:tid AS uuid)"
+                        ),
+                        {"tid": str(tenant_id)},
+                    )
+                ).scalars().all()
+                for d in dom_rows:
+                    if d and str(d).strip():
+                        domains.add(str(d).strip().lower())
+        except Exception:
+            pass
+
+    keys: list[str] = [PUBLIC_DIRECTORY_CACHE_KEY]
+    if resolved_slug:
+        keys.extend(
+            [
+                f"tenant:meta:slug:{resolved_slug}",
+                f"tenant:meta:{resolved_slug}",
+                f"tenant:slug:{resolved_slug}",
+            ]
+        )
+    if tenant_id:
+        clean_tid = str(tenant_id).strip()
+        keys.extend(
+            [
+                f"tenant:meta:id:{clean_tid}",
+                f"tenant:id:{clean_tid}",
+            ]
+        )
+    for clean_domain in domains:
         keys.extend(
             [
                 f"tenant:meta:domain:{clean_domain}",
@@ -374,7 +445,7 @@ async def invalidate_tenant_cache(slug: str, custom_domain: str | None = None) -
                 f"tenant:domain:{clean_domain}",
             ]
         )
-    for key in keys:
+    for key in dict.fromkeys(keys):
         await redis_client.delete(key)
 
 

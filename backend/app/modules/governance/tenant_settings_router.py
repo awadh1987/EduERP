@@ -437,7 +437,9 @@ async def _sync_branding_to_control_plane(tenant: TenantContext, row: dict[str, 
             text(
                 """
                 UPDATE tenants
-                SET branding_config = CAST(:cfg AS jsonb),
+                SET name_en = COALESCE(:brand_name_en, name_en),
+                    name_ar = COALESCE(:brand_name_ar, name_ar),
+                    branding_config = CAST(:cfg AS jsonb),
                     logo_scale_pct = :scale_pct,
                     favicon_url = :favicon_url,
                     sidebar_tone_preset = :tone_preset,
@@ -449,6 +451,8 @@ async def _sync_branding_to_control_plane(tenant: TenantContext, row: dict[str, 
                 """
             ),
             {
+                "brand_name_en": row.get("brand_name_en"),
+                "brand_name_ar": row.get("brand_name_ar"),
                 "cfg": json.dumps(merged_cfg, default=str),
                 "scale_pct": int(row.get("logo_scale_pct") or 100),
                 "favicon_url": row.get("favicon_url"),
@@ -460,7 +464,11 @@ async def _sync_branding_to_control_plane(tenant: TenantContext, row: dict[str, 
             },
         )
         await ctrl_db.commit()
-    await invalidate_tenant_cache(tenant.slug, tenant.custom_domain)
+    await invalidate_tenant_cache(
+        slug=tenant.slug,
+        custom_domain=tenant.custom_domain,
+        tenant_id=tenant.tenant_id,
+    )
 
 
 @tenant_settings_router.get("/branding")
@@ -1221,6 +1229,22 @@ async def update_enterprise_org_profile(
 
     await db.commit()
 
+    next_brand_cfg = dict(tenant.branding_config or {})
+    if payload.name_en:
+        clean_en = payload.name_en.strip()
+        next_brand_cfg["brand_name_en"] = clean_en
+        if "school_name_en" in next_brand_cfg:
+            next_brand_cfg["school_name_en"] = clean_en
+        if "institution_name_en" in next_brand_cfg:
+            next_brand_cfg["institution_name_en"] = clean_en
+    if payload.name_ar:
+        clean_ar = payload.name_ar.strip()
+        next_brand_cfg["brand_name_ar"] = clean_ar
+        if "school_name_ar" in next_brand_cfg:
+            next_brand_cfg["school_name_ar"] = clean_ar
+        if "institution_name_ar" in next_brand_cfg:
+            next_brand_cfg["institution_name_ar"] = clean_ar
+
     async with ControlSessionLocal() as ctrl_db:
         await ctrl_db.execute(
             text(
@@ -1228,6 +1252,7 @@ async def update_enterprise_org_profile(
                 UPDATE tenants
                 SET name_en = COALESCE(:name_en, name_en),
                     name_ar = COALESCE(:name_ar, name_ar),
+                    branding_config = CAST(:bcfg AS jsonb),
                     currency_code = COALESCE(:currency_code, currency_code),
                     default_locale = COALESCE(:default_locale, default_locale),
                     org_legal_metadata = CAST(:meta AS jsonb),
@@ -1238,6 +1263,7 @@ async def update_enterprise_org_profile(
             {
                 "name_en": payload.name_en.strip() if payload.name_en else None,
                 "name_ar": payload.name_ar.strip() if payload.name_ar else None,
+                "bcfg": json.dumps(next_brand_cfg, default=str),
                 "currency_code": payload.currency_code.strip().upper() if payload.currency_code else None,
                 "default_locale": payload.default_locale,
                 "meta": json.dumps(current_meta),
@@ -1246,7 +1272,11 @@ async def update_enterprise_org_profile(
         )
         await ctrl_db.commit()
 
-    await invalidate_tenant_cache(tenant.slug, tenant.custom_domain)
+    await invalidate_tenant_cache(
+        slug=tenant.slug,
+        custom_domain=tenant.custom_domain,
+        tenant_id=tenant.tenant_id,
+    )
     return {
         "status": "updated",
         "profile": await get_enterprise_org_profile(tenant=tenant, db=db, _user=_user),

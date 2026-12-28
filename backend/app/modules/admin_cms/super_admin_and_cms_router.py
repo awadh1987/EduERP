@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -45,6 +46,7 @@ from app.core.sector_rules import (
 )
 from app.core.state_machines import validate_tenant_transition
 from app.core.tenancy import (
+    PUBLIC_DIRECTORY_CACHE_KEY,
     ControlSessionLocal,
     TenantContext,
     decrypt_secret,
@@ -57,6 +59,8 @@ from app.core.tenancy import (
     settings,
     verify_external_db_connection,
 )
+
+logger = logging.getLogger("eduerp.super_admin")
 
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/media"))
 MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "/media")
@@ -144,6 +148,388 @@ cms_router = APIRouter(
     tags=["School Public CMS & Media"],
 )
 
+public_directory_router = APIRouter(
+    tags=["Platform Public Institutions Directory"],
+)
+
+
+def _try_parse_uuid(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        return str(uuid.UUID(str(raw).strip()))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _sync_branding_config_names(
+    branding_cfg: dict[str, Any] | None,
+    *,
+    name_ar: str | None = None,
+    name_en: str | None = None,
+) -> dict[str, Any]:
+    cfg = dict(branding_cfg or {})
+    if name_ar is not None:
+        clean_ar = name_ar.strip()
+        cfg["brand_name_ar"] = clean_ar
+        if "school_name_ar" in cfg:
+            cfg["school_name_ar"] = clean_ar
+        if "institution_name_ar" in cfg:
+            cfg["institution_name_ar"] = clean_ar
+    if name_en is not None:
+        clean_en = name_en.strip()
+        cfg["brand_name_en"] = clean_en
+        if "school_name_en" in cfg:
+            cfg["school_name_en"] = clean_en
+        if "institution_name_en" in cfg:
+            cfg["institution_name_en"] = clean_en
+    return cfg
+
+
+def _compute_next_main_campus_name(
+    current_value: str | None,
+    prev_tenant_name: str | None,
+    new_tenant_name: str | None,
+    *,
+    default_suffix: str,
+    generic_defaults: tuple[str, ...],
+) -> str | None:
+    if not new_tenant_name or not new_tenant_name.strip():
+        return current_value
+    clean_new = new_tenant_name.strip()
+    cur = (current_value or "").strip()
+    prev = (prev_tenant_name or "").strip()
+    cur_lower = cur.lower()
+    suffix_lower = default_suffix.lower()
+
+    if not cur:
+        return f"{clean_new} - {default_suffix}"
+    if cur_lower in {g.lower() for g in generic_defaults}:
+        return f"{clean_new} - {default_suffix}"
+    if cur_lower.endswith(f"- {suffix_lower}") or cur_lower.endswith(f"– {suffix_lower}"):
+        return f"{clean_new} - {default_suffix}"
+    if prev and cur == prev:
+        return f"{clean_new} - {default_suffix}"
+    if prev and cur.startswith(prev):
+        tail = cur[len(prev):]
+        return f"{clean_new}{tail}"
+    return current_value
+
+
+def _compute_next_hero_title(
+    current_title: str | None,
+    prev_names: list[str],
+    new_name: str | None,
+    welcome_prefix: str,
+) -> str | None:
+    if not new_name or not new_name.strip() or not current_title:
+        return current_title
+    cur = current_title.strip()
+    clean_new = new_name.strip()
+    candidates = [p.strip() for p in prev_names if p and p.strip()]
+    for prev in candidates:
+        if cur == prev:
+            return clean_new
+        if cur == f"{welcome_prefix}{prev}":
+            return f"{welcome_prefix}{clean_new}"
+    return current_title
+
+
+async def _propagate_tenant_identity_to_isolated_db(
+    *,
+    tenant_row: dict[str, Any],
+    prev_name_ar: str | None,
+    prev_name_en: str | None,
+    prev_brand_ar: str | None,
+    prev_brand_en: str | None,
+    new_name_ar: str | None,
+    new_name_en: str | None,
+    new_institution_type: str | None,
+    new_institution_sector: str | None,
+    branding_config: dict[str, Any],
+    workspace_policy_json: dict[str, Any] | None = None,
+    enabled_modules: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Propagates Control-Plane tenant name & sector changes into the tenant's isolated PostgreSQL DB.
+
+    Never touches append-only `audit_logs`.
+    """
+    updated_tables: list[str] = []
+    try:
+        plain_pwd = decrypt_secret(tenant_row["db_password_encrypted"])
+        tenant_db_uri = (
+            f"postgresql+asyncpg://{tenant_row['db_user']}:{plain_pwd}"
+            f"@{tenant_row['db_host']}:{tenant_row['db_port']}/{tenant_row['db_name']}"
+        )
+        tctx = TenantContext(
+            tenant_id=tenant_row["id"],
+            slug=tenant_row["slug"],
+            custom_domain=tenant_row["custom_domain"],
+            name_en=new_name_en or tenant_row.get("name_en"),
+            name_ar=new_name_ar or tenant_row.get("name_ar"),
+            institution_type=new_institution_type or tenant_row["institution_type"],
+            institution_sector=new_institution_sector or tenant_row["institution_sector"],
+            status=tenant_row["status"],
+            db_uri=tenant_db_uri,
+            db_ssl_mode=tenant_row.get("db_ssl_mode") or "prefer",
+            default_locale=tenant_row.get("default_locale") or "ar",
+            currency_code=tenant_row.get("currency_code") or "USD",
+            enabled_modules=enabled_modules if enabled_modules is not None else (tenant_row.get("enabled_modules") or {}),
+            branding_config=branding_config or {},
+            hide_platform_branding=bool(tenant_row.get("hide_platform_branding")),
+            workspace_policy_json=workspace_policy_json
+            if workspace_policy_json is not None
+            else (tenant_row.get("workspace_policy_json") or {}),
+        )
+        maker = get_tenant_sessionmaker(tctx)
+        async with maker() as tdb:
+            # 1. school_branding_settings (campus_id IS NULL)
+            if new_name_ar is not None or new_name_en is not None:
+                has_brand = (
+                    await tdb.execute(
+                        text("SELECT to_regclass('public.school_branding_settings') IS NOT NULL")
+                    )
+                ).scalar_one()
+                if has_brand:
+                    res = await tdb.execute(
+                        text(
+                            """
+                            UPDATE school_branding_settings
+                            SET brand_name_ar = COALESCE(:name_ar, brand_name_ar),
+                                brand_name_en = COALESCE(:name_en, brand_name_en),
+                                updated_at = NOW()
+                            WHERE campus_id IS NULL
+                            """
+                        ),
+                        {"name_ar": new_name_ar, "name_en": new_name_en},
+                    )
+                    if (res.rowcount or 0) > 0:
+                        updated_tables.append("school_branding_settings")
+
+            # 2. Primary MAIN campus row in campuses
+            old_main_campus_id: str | None = None
+            old_main_campus_ar: str | None = None
+            old_main_campus_en: str | None = None
+            new_main_campus_ar: str | None = None
+            new_main_campus_en: str | None = None
+            if new_name_ar is not None or new_name_en is not None:
+                has_campuses = (
+                    await tdb.execute(text("SELECT to_regclass('public.campuses') IS NOT NULL"))
+                ).scalar_one()
+                if has_campuses:
+                    main_row = (
+                        await tdb.execute(
+                            text(
+                                """
+                                SELECT id::text AS id, name_ar, name_en
+                                FROM campuses
+                                WHERE UPPER(code) = 'MAIN'
+                                LIMIT 1
+                                """
+                            )
+                        )
+                    ).mappings().first()
+                    if main_row:
+                        old_main_campus_id = main_row["id"]
+                        old_main_campus_ar = main_row["name_ar"]
+                        old_main_campus_en = main_row["name_en"]
+                        next_ar = _compute_next_main_campus_name(
+                            old_main_campus_ar,
+                            prev_name_ar or prev_brand_ar,
+                            new_name_ar,
+                            default_suffix="الفرع الرئيسي",
+                            generic_defaults=("الفرع الرئيسي", "المقر الرئيسي", tenant_row["slug"]),
+                        )
+                        next_en = _compute_next_main_campus_name(
+                            old_main_campus_en,
+                            prev_name_en or prev_brand_en,
+                            new_name_en,
+                            default_suffix="Main Campus",
+                            generic_defaults=("Main Campus", "Main Branch", tenant_row["slug"]),
+                        )
+                        if next_ar != old_main_campus_ar or next_en != old_main_campus_en:
+                            await tdb.execute(
+                                text(
+                                    """
+                                    UPDATE campuses
+                                    SET name_ar = :nar,
+                                        name_en = :nen,
+                                        updated_at = NOW()
+                                    WHERE id = CAST(:cid AS uuid)
+                                    """
+                                ),
+                                {"nar": next_ar, "nen": next_en, "cid": old_main_campus_id},
+                            )
+                            new_main_campus_ar = next_ar
+                            new_main_campus_en = next_en
+                            updated_tables.append("campuses")
+
+            # 3. Root org_units top-level institution node (+ linked MAIN campus org_unit if matching)
+            if new_name_ar is not None or new_name_en is not None:
+                has_org_units = (
+                    await tdb.execute(text("SELECT to_regclass('public.org_units') IS NOT NULL"))
+                ).scalar_one()
+                if has_org_units:
+                    prev_ar_set = {
+                        v.strip()
+                        for v in (prev_name_ar, prev_brand_ar)
+                        if v and v.strip()
+                    }
+                    prev_en_set = {
+                        v.strip()
+                        for v in (prev_name_en, prev_brand_en)
+                        if v and v.strip()
+                    }
+                    root_rows = (
+                        await tdb.execute(
+                            text(
+                                """
+                                SELECT id::text AS id, name_ar, name_en
+                                FROM org_units
+                                WHERE parent_id IS NULL
+                                """
+                            )
+                        )
+                    ).mappings().all()
+                    org_updated = False
+                    for r in root_rows:
+                        cur_ar = (r["name_ar"] or "").strip()
+                        cur_en = (r["name_en"] or "").strip()
+                        upd_ar = new_name_ar if (new_name_ar and cur_ar in prev_ar_set) else r["name_ar"]
+                        upd_en = new_name_en if (new_name_en and cur_en in prev_en_set) else r["name_en"]
+                        if upd_ar != r["name_ar"] or upd_en != r["name_en"]:
+                            await tdb.execute(
+                                text(
+                                    """
+                                    UPDATE org_units
+                                    SET name_ar = :nar, name_en = :nen, updated_at = NOW()
+                                    WHERE id = CAST(:oid AS uuid)
+                                    """
+                                ),
+                                {"nar": upd_ar, "nen": upd_en, "oid": r["id"]},
+                            )
+                            org_updated = True
+                    if old_main_campus_id and (new_main_campus_ar or new_main_campus_en):
+                        cmp_rows = (
+                            await tdb.execute(
+                                text(
+                                    """
+                                    SELECT id::text AS id, name_ar, name_en
+                                    FROM org_units
+                                    WHERE unit_type = 'CAMPUS_BRANCH'
+                                      AND (campus_id = CAST(:cid AS uuid) OR UPPER(code) = 'CMP-MAIN')
+                                    """
+                                ),
+                                {"cid": old_main_campus_id},
+                            )
+                        ).mappings().all()
+                        for r in cmp_rows:
+                            upd_ar = (
+                                new_main_campus_ar
+                                if (new_main_campus_ar and (r["name_ar"] or "").strip() == (old_main_campus_ar or "").strip())
+                                else r["name_ar"]
+                            )
+                            upd_en = (
+                                new_main_campus_en
+                                if (new_main_campus_en and (r["name_en"] or "").strip() == (old_main_campus_en or "").strip())
+                                else r["name_en"]
+                            )
+                            if upd_ar != r["name_ar"] or upd_en != r["name_en"]:
+                                await tdb.execute(
+                                    text(
+                                        """
+                                        UPDATE org_units
+                                        SET name_ar = :nar, name_en = :nen, updated_at = NOW()
+                                        WHERE id = CAST(:oid AS uuid)
+                                        """
+                                    ),
+                                    {"nar": upd_ar, "nen": upd_en, "oid": r["id"]},
+                                )
+                                org_updated = True
+                    if org_updated:
+                        updated_tables.append("org_units")
+
+            # 4. school_landing_pages hero_title if still carrying previous default institution name
+            if new_name_ar is not None or new_name_en is not None:
+                has_landing = (
+                    await tdb.execute(
+                        text("SELECT to_regclass('public.school_landing_pages') IS NOT NULL")
+                    )
+                ).scalar_one()
+                if has_landing:
+                    lp = (
+                        await tdb.execute(
+                            text(
+                                """
+                                SELECT id::text AS id, hero_title_ar, hero_title_en
+                                FROM school_landing_pages
+                                WHERE campus_id IS NULL
+                                LIMIT 1
+                                """
+                            )
+                        )
+                    ).mappings().first()
+                    if lp:
+                        slug_val = str(tenant_row["slug"])
+                        next_hero_ar = _compute_next_hero_title(
+                            lp["hero_title_ar"],
+                            [p for p in (prev_name_ar, prev_brand_ar, slug_val) if p],
+                            new_name_ar,
+                            "مرحباً بكم في ",
+                        )
+                        next_hero_en = _compute_next_hero_title(
+                            lp["hero_title_en"],
+                            [p for p in (prev_name_en, prev_brand_en, slug_val.replace("-", " ").title()) if p],
+                            new_name_en,
+                            "Welcome to ",
+                        )
+                        if next_hero_ar != lp["hero_title_ar"] or next_hero_en != lp["hero_title_en"]:
+                            await tdb.execute(
+                                text(
+                                    """
+                                    UPDATE school_landing_pages
+                                    SET hero_title_ar = :har,
+                                        hero_title_en = :hen,
+                                        updated_at = NOW()
+                                    WHERE id = CAST(:lid AS uuid)
+                                    """
+                                ),
+                                {"har": next_hero_ar, "hen": next_hero_en, "lid": lp["id"]},
+                            )
+                            updated_tables.append("school_landing_pages")
+
+            # 5. institution_workspace_settings if institution_type or institution_sector changed
+            if new_institution_type is not None or new_institution_sector is not None:
+                has_ws = (
+                    await tdb.execute(
+                        text("SELECT to_regclass('public.institution_workspace_settings') IS NOT NULL")
+                    )
+                ).scalar_one()
+                if has_ws:
+                    res = await tdb.execute(
+                        text(
+                            """
+                            UPDATE institution_workspace_settings
+                            SET institution_type = COALESCE(:inst, institution_type),
+                                sector_type = COALESCE(:sec, sector_type),
+                                updated_at = NOW()
+                            """
+                        ),
+                        {"inst": new_institution_type, "sec": new_institution_sector},
+                    )
+                    if (res.rowcount or 0) > 0:
+                        updated_tables.append("institution_workspace_settings")
+
+            await tdb.commit()
+        return {"synced": True, "updated_tables": updated_tables}
+    except Exception as exc:
+        logger.warning(
+            "Tenant DB identity sync skipped/failed for slug=%s: %s",
+            tenant_row.get("slug"),
+            exc,
+        )
+        return {"synced": False, "updated_tables": updated_tables, "reason": str(exc)}
+
 
 class ExternalDbConfig(BaseModel):
     db_host: str = Field(min_length=2, max_length=255)
@@ -166,7 +552,10 @@ class TenantProvisionRequest(BaseModel):
         default="K12_SCHOOL",
         pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
     )
-    institution_sector: str = Field(default="PRIVATE", pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$")
+    institution_sector: str = Field(
+        default="PRIVATE",
+        pattern="^(PRIVATE|PUBLIC|NON_PROFIT|PUBLIC_GOVERNMENT|CHARITY_WAQF|INTERNATIONAL)$",
+    )
     deployment_mode: str = Field(default="CLOUD", pattern="^(CLOUD|SELF_HOSTED|HYBRID_EDGE)$")
     default_locale: str = Field(default="ar", pattern="^(ar|en)$")
     currency_code: str = Field(default="USD", min_length=3, max_length=3)
@@ -332,14 +721,21 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
         db_password_encrypted = encrypt_secret(secrets.token_urlsafe(24))
         db_ssl_mode = "prefer"
 
-    policy = get_sector_institution_policy(payload.institution_type, payload.institution_sector)
+    canonical_inst_type = normalize_institution_type(payload.institution_type)
+    canonical_sector = normalize_sector_type(payload.institution_sector)
+    policy = get_sector_institution_policy(canonical_inst_type, canonical_sector)
     enabled_modules = merge_effective_enabled_modules(
-        payload.institution_type,
-        payload.institution_sector,
+        canonical_inst_type,
+        canonical_sector,
     )
     workspace_policy_json = {
         **policy.to_dict(),
         "enabled_modules": enabled_modules,
+    }
+    initial_branding_config = {
+        "brand_name_en": payload.name_en.strip(),
+        "brand_name_ar": payload.name_ar.strip(),
+        "hide_platform_branding": payload.hide_platform_branding,
     }
 
     async with ControlSessionLocal() as ctrl_db:
@@ -352,7 +748,7 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                         institution_type, institution_sector, deployment_mode,
                         db_provisioning_mode, db_host, db_port, db_name, db_user,
                         db_password_encrypted, db_ssl_mode, status, enabled_modules,
-                        workspace_policy_json, default_locale, currency_code,
+                        workspace_policy_json, branding_config, default_locale, currency_code,
                         hide_platform_branding, storage_quota_mb, schema_version
                     )
                     VALUES (
@@ -360,7 +756,8 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                         :institution_type, :institution_sector, :deployment_mode,
                         :db_provisioning_mode, :db_host, :db_port, :db_name, :db_user,
                         :db_password_encrypted, :db_ssl_mode, 'ACTIVE', CAST(:enabled_modules AS jsonb),
-                        CAST(:workspace_policy_json AS jsonb), :default_locale, :currency_code,
+                        CAST(:workspace_policy_json AS jsonb), CAST(:branding_config AS jsonb),
+                        :default_locale, :currency_code,
                         :hide_platform_branding, :storage_quota_mb, '0044_fixed_assets_custody_store_and_qr_maintenance'
                     )
                     RETURNING id::text AS tenant_id, slug, custom_domain, db_host, db_name, status
@@ -369,10 +766,10 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                 {
                     "slug": slug,
                     "custom_domain": custom_domain,
-                    "name_en": payload.name_en,
-                    "name_ar": payload.name_ar,
-                    "institution_type": payload.institution_type,
-                    "institution_sector": payload.institution_sector,
+                    "name_en": payload.name_en.strip(),
+                    "name_ar": payload.name_ar.strip(),
+                    "institution_type": canonical_inst_type,
+                    "institution_sector": canonical_sector,
                     "deployment_mode": payload.deployment_mode,
                     "db_provisioning_mode": provisioning_mode,
                     "db_host": db_host,
@@ -383,6 +780,7 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
                     "db_ssl_mode": db_ssl_mode,
                     "enabled_modules": json.dumps(enabled_modules),
                     "workspace_policy_json": json.dumps(workspace_policy_json),
+                    "branding_config": json.dumps(initial_branding_config),
                     "default_locale": payload.default_locale,
                     "currency_code": payload.currency_code.upper(),
                     "hide_platform_branding": payload.hide_platform_branding,
@@ -407,6 +805,7 @@ async def provision_tenant(payload: TenantProvisionRequest) -> dict[str, Any]:
         )
         await ctrl_db.commit()
 
+    await invalidate_tenant_cache(slug=slug, custom_domain=custom_domain, tenant_id=row["tenant_id"])
     return dict(row)
 
 
@@ -1008,7 +1407,10 @@ class TenantPatchRequest(BaseModel):
         default=None,
         pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
     )
-    institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$")
+    institution_sector: str | None = Field(
+        default=None,
+        pattern="^(PRIVATE|PUBLIC|NON_PROFIT|PUBLIC_GOVERNMENT|CHARITY_WAQF|INTERNATIONAL)$",
+    )
     currency_code: str | None = Field(default=None, min_length=3, max_length=3)
     hide_platform_branding: bool | None = None
     edge_kit_entitled: bool | None = None
@@ -1022,7 +1424,10 @@ class SuperAdminTenantPolicyPatchRequest(BaseModel):
         default=None,
         pattern="^(K12|COLLEGE|MULTI_CAMPUS|K12_SCHOOL|COLLEGE_UNIVERSITY|MULTI_CAMPUS_GROUP|TRAINING_INSTITUTE|KINDERGARTEN_NURSERY)$",
     )
-    institution_sector: str | None = Field(default=None, pattern="^(PRIVATE|PUBLIC|NON_PROFIT)$")
+    institution_sector: str | None = Field(
+        default=None,
+        pattern="^(PRIVATE|PUBLIC|NON_PROFIT|PUBLIC_GOVERNMENT|CHARITY_WAQF|INTERNATIONAL)$",
+    )
     accounting_mode: Literal[
         "IFRS_COMMERCIAL", "IPSAS_PUBLIC_BUDGET", "NON_PROFIT_FUND"
     ] | None = None
@@ -1344,6 +1749,7 @@ async def patch_super_admin_tenant_policy(
 
 
 @super_admin_ops_router.patch("/tenants/{slug}")
+@super_admin_router.patch("/super-admin/tenants/{slug}")
 async def update_tenant_metadata_v1(
     slug: str,
     payload: TenantPatchRequest,
@@ -1352,55 +1758,330 @@ async def update_tenant_metadata_v1(
     data = payload.model_dump(exclude_none=True)
     if not data:
         raise HTTPException(status_code=400, detail="No tenant fields supplied.")
-    sets = []
-    params: dict[str, Any] = {"slug": slug.strip().lower()}
-    for k, v in data.items():
-        if k == "currency_code":
-            v = str(v).upper()
-        elif k == "custom_domain":
-            v = str(v).strip().lower() or None
-        if k in ("workspace_policy_json", "enabled_modules"):
-            sets.append(f"{k} = CAST(:{k} AS jsonb)")
-            params[k] = json.dumps(v)
-        else:
-            sets.append(f"{k} = :{k}")
-            params[k] = v
-    sets.append("updated_at = NOW()")
+
+    parsed_uuid = _try_parse_uuid(slug)
+    slug_clean = slug.strip().lower()
+
     async with ControlSessionLocal() as ctrl_db:
+        if parsed_uuid:
+            current = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, slug, custom_domain, name_en, name_ar,
+                               institution_type, institution_sector, status,
+                               db_host, db_port, db_name, db_user, db_password_encrypted,
+                               COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                               default_locale, currency_code, enabled_modules,
+                               COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
+                               COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                               COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                        FROM tenants
+                        WHERE id = CAST(:ref_id AS uuid) OR LOWER(slug) = :slug
+                        FOR UPDATE
+                        """
+                    ),
+                    {"ref_id": parsed_uuid, "slug": slug_clean},
+                )
+            ).mappings().first()
+        else:
+            current = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text AS id, slug, custom_domain, name_en, name_ar,
+                               institution_type, institution_sector, status,
+                               db_host, db_port, db_name, db_user, db_password_encrypted,
+                               COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                               default_locale, currency_code, enabled_modules,
+                               COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
+                               COALESCE(branding_config, '{}'::jsonb) AS branding_config,
+                               COALESCE(hide_platform_branding, FALSE) AS hide_platform_branding
+                        FROM tenants
+                        WHERE LOWER(slug) = :slug
+                        FOR UPDATE
+                        """
+                    ),
+                    {"slug": slug_clean},
+                )
+            ).mappings().first()
+
+        if not current:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+
+        current_dict = dict(current)
+        prev_name_ar = current_dict.get("name_ar")
+        prev_name_en = current_dict.get("name_en")
+        prev_branding_cfg = dict(current_dict.get("branding_config") or {})
+        prev_brand_ar = prev_branding_cfg.get("brand_name_ar")
+        prev_brand_en = prev_branding_cfg.get("brand_name_en")
+        prev_custom_domain = current_dict.get("custom_domain")
+
+        sets: list[str] = []
+        params: dict[str, Any] = {"tid": current_dict["id"]}
+        normalized_name_ar: str | None = None
+        normalized_name_en: str | None = None
+        normalized_inst_type: str | None = None
+        normalized_sector: str | None = None
+
+        for k, v in data.items():
+            if k == "currency_code":
+                v = str(v).upper()
+            elif k == "custom_domain":
+                v = str(v).strip().lower() or None
+            elif k == "name_ar":
+                v = str(v).strip()
+                normalized_name_ar = v
+            elif k == "name_en":
+                v = str(v).strip()
+                normalized_name_en = v
+            elif k == "institution_type":
+                v = normalize_institution_type(str(v))
+                normalized_inst_type = v
+            elif k == "institution_sector":
+                v = normalize_sector_type(str(v))
+                normalized_sector = v
+
+            if k in ("workspace_policy_json", "enabled_modules"):
+                sets.append(f"{k} = CAST(:{k} AS jsonb)")
+                params[k] = json.dumps(v)
+            else:
+                sets.append(f"{k} = :{k}")
+                params[k] = v
+
+        # Keep branding_config JSONB synchronized whenever name_ar / name_en / hide_platform_branding change
+        updated_branding_cfg = _sync_branding_config_names(
+            prev_branding_cfg,
+            name_ar=normalized_name_ar,
+            name_en=normalized_name_en,
+        )
+        if "hide_platform_branding" in data:
+            updated_branding_cfg["hide_platform_branding"] = bool(data["hide_platform_branding"])
+        if updated_branding_cfg != prev_branding_cfg:
+            sets.append("branding_config = CAST(:branding_config AS jsonb)")
+            params["branding_config"] = json.dumps(updated_branding_cfg, ensure_ascii=False)
+
+        # Keep workspace_policy_json institution_type / sector_type aligned when updated directly
+        updated_workspace_policy = dict(current_dict.get("workspace_policy_json") or {})
+        if (normalized_inst_type or normalized_sector) and "workspace_policy_json" not in data:
+            eff_inst = normalized_inst_type or current_dict["institution_type"]
+            eff_sec = normalized_sector or current_dict["institution_sector"]
+            canonical_pol = get_sector_institution_policy(eff_inst, eff_sec)
+            updated_workspace_policy["institution_type"] = canonical_pol.institution_type
+            updated_workspace_policy["sector_type"] = canonical_pol.sector_type
+            sets.append("workspace_policy_json = CAST(:synced_workspace_policy AS jsonb)")
+            params["synced_workspace_policy"] = json.dumps(updated_workspace_policy)
+
+        sets.append("updated_at = NOW()")
         row = (
             await ctrl_db.execute(
                 text(
                     f"""
                     UPDATE tenants
                     SET {', '.join(sets)}
-                    WHERE LOWER(slug) = :slug
+                    WHERE id = CAST(:tid AS uuid)
                     RETURNING id::text AS id, slug, custom_domain, name_en, name_ar,
                               institution_type, institution_sector, currency_code,
                               hide_platform_branding,
                               COALESCE(edge_kit_entitled, FALSE) AS edge_kit_entitled,
-                              storage_quota_mb, status
+                              storage_quota_mb, status,
+                              COALESCE(branding_config, '{{}}'::jsonb) AS branding_config
                     """
                 ),
                 params,
             )
-        ).mappings().first()
-        if not row:
-            raise HTTPException(status_code=404, detail="Tenant not found.")
+        ).mappings().one()
+
         await ctrl_db.execute(
             text(
                 """
-                INSERT INTO platform_audit_logs (actor_label, tenant_id, action, resource_type, resource_id, new_values)
-                VALUES (:actor, CAST(:tid AS uuid), 'TENANT_UPDATED', 'tenants', :tid, CAST(:vals AS jsonb))
+                INSERT INTO platform_audit_logs (
+                    actor_label, tenant_id, action, resource_type, resource_id, old_values, new_values
+                )
+                VALUES (
+                    :actor, CAST(:tid AS uuid), 'TENANT_UPDATED', 'tenants', :tid,
+                    CAST(:old_vals AS jsonb), CAST(:vals AS jsonb)
+                )
                 """
             ),
-            {"actor": admin_label, "tid": row["id"], "vals": json.dumps(data)},
+            {
+                "actor": admin_label,
+                "tid": row["id"],
+                "old_vals": json.dumps(
+                    {
+                        "name_ar": prev_name_ar,
+                        "name_en": prev_name_en,
+                        "institution_type": current_dict.get("institution_type"),
+                        "institution_sector": current_dict.get("institution_sector"),
+                    }
+                ),
+                "vals": json.dumps(data),
+            },
         )
         await ctrl_db.commit()
-    await invalidate_tenant_cache(row["slug"], row["custom_domain"])
+
+    tenant_sync: dict[str, Any] = {"synced": False, "updated_tables": []}
+    if any(
+        val is not None
+        for val in (normalized_name_ar, normalized_name_en, normalized_inst_type, normalized_sector)
+    ):
+        tenant_sync = await _propagate_tenant_identity_to_isolated_db(
+            tenant_row=current_dict,
+            prev_name_ar=prev_name_ar,
+            prev_name_en=prev_name_en,
+            prev_brand_ar=prev_brand_ar,
+            prev_brand_en=prev_brand_en,
+            new_name_ar=normalized_name_ar,
+            new_name_en=normalized_name_en,
+            new_institution_type=normalized_inst_type,
+            new_institution_sector=normalized_sector,
+            branding_config=dict(row["branding_config"] or {}),
+            workspace_policy_json=updated_workspace_policy,
+        )
+
+    await invalidate_tenant_cache(
+        slug=row["slug"],
+        custom_domain=row["custom_domain"],
+        tenant_id=row["id"],
+        extra_domains=[prev_custom_domain] if prev_custom_domain else None,
+    )
     await invalidate_billing_entitlements_cache(
         row["id"], slug=row["slug"], custom_domain=row["custom_domain"]
     )
-    return dict(row)
+    result = dict(row)
+    result["tenant_sync"] = tenant_sync
+    return result
+
+
+async def _load_public_institutions_directory(
+    *,
+    institution_type: str | None = None,
+    institution_sector: str | None = None,
+    q: str | None = None,
+) -> dict[str, Any]:
+    is_unfiltered = not (institution_type or institution_sector or (q and q.strip()))
+    if is_unfiltered:
+        cached = await redis_client.get(PUBLIC_DIRECTORY_CACHE_KEY)
+        if cached:
+            try:
+                return json.loads(cached)
+            except Exception:
+                pass
+
+    base = (settings.BASE_DOMAIN or "edu-ye.online").strip().lower().lstrip(".")
+    if base == "erpdomain.com":
+        base = "edu-ye.online"
+
+    async with ControlSessionLocal() as ctrl_db:
+        rows = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS id, slug, custom_domain, name_en, name_ar,
+                           institution_type, institution_sector, default_locale,
+                           COALESCE(branding_config, '{}'::jsonb) AS branding_config
+                    FROM tenants
+                    WHERE status = 'ACTIVE'
+                    ORDER BY created_at ASC
+                    """
+                )
+            )
+        ).mappings().all()
+
+    all_items: list[dict[str, Any]] = []
+    counts_by_type: dict[str, int] = {
+        "COLLEGE_UNIVERSITY": 0,
+        "K12_SCHOOL": 0,
+        "TRAINING_INSTITUTE": 0,
+        "KINDERGARTEN_NURSERY": 0,
+        "MULTI_CAMPUS_GROUP": 0,
+    }
+    for r in rows:
+        bcfg = dict(r["branding_config"] or {})
+        canon_type = normalize_institution_type(r["institution_type"])
+        canon_sector = normalize_sector_type(r["institution_sector"])
+        counts_by_type[canon_type] = counts_by_type.get(canon_type, 0) + 1
+        brand_ar = bcfg.get("brand_name_ar") or r["name_ar"] or r["slug"]
+        brand_en = bcfg.get("brand_name_en") or r["name_en"] or r["slug"].replace("-", " ").title()
+        host = r["custom_domain"] or f"{r['slug']}.{base}"
+        logo = bcfg.get("logo_light_url")
+        if logo and str(logo).endswith("/default-school-logo.svg"):
+            logo = "/brand/eduerp-logo.png"
+        all_items.append(
+            {
+                "id": r["id"],
+                "slug": r["slug"],
+                "custom_domain": r["custom_domain"],
+                "portal_url": f"https://{host}",
+                "name_ar": r["name_ar"] or brand_ar,
+                "name_en": r["name_en"] or brand_en,
+                "brand_name_ar": brand_ar,
+                "brand_name_en": brand_en,
+                "institution_type": canon_type,
+                "institution_sector": canon_sector,
+                "default_locale": r["default_locale"] or "ar",
+                "logo_light_url": logo or "/brand/eduerp-logo.png",
+                "primary_color": bcfg.get("primary_color") or "#1E3A8A",
+                "secondary_color": bcfg.get("secondary_color") or "#0D9488",
+                "accent_color": bcfg.get("accent_color") or "#6366F1",
+            }
+        )
+
+    unfiltered_payload = {
+        "base_domain": base,
+        "total": len(all_items),
+        "counts_by_type": counts_by_type,
+        "institutions": all_items,
+    }
+    await redis_client.setex(
+        PUBLIC_DIRECTORY_CACHE_KEY,
+        120,
+        json.dumps(unfiltered_payload, ensure_ascii=False),
+    )
+
+    if is_unfiltered:
+        return unfiltered_payload
+
+    filtered = all_items
+    if institution_type and institution_type.strip():
+        want_type = normalize_institution_type(institution_type)
+        filtered = [i for i in filtered if i["institution_type"] == want_type]
+    if institution_sector and institution_sector.strip():
+        want_sec = normalize_sector_type(institution_sector)
+        filtered = [i for i in filtered if i["institution_sector"] == want_sec]
+    if q and q.strip():
+        needle = q.strip().lower()
+        filtered = [
+            i
+            for i in filtered
+            if needle in i["slug"].lower()
+            or needle in i["name_ar"].lower()
+            or needle in i["name_en"].lower()
+            or needle in i["brand_name_ar"].lower()
+            or needle in i["brand_name_en"].lower()
+            or needle in (i["custom_domain"] or "").lower()
+        ]
+    return {
+        "base_domain": base,
+        "total": len(filtered),
+        "counts_by_type": counts_by_type,
+        "institutions": filtered,
+    }
+
+
+@public_directory_router.get("/api/v1/platform/directory")
+@public_directory_router.get("/api/v1/public/institutions")
+async def get_public_institutions_directory(
+    institution_type: str | None = Query(default=None),
+    institution_sector: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Public root showcase directory of ACTIVE educational institutions on the platform."""
+    return await _load_public_institutions_directory(
+        institution_type=institution_type,
+        institution_sector=institution_sector,
+        q=q,
+    )
 
 
 @super_admin_ops_router.delete("/tenants/{slug}")
