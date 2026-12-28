@@ -69,6 +69,7 @@ import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
 import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
 import { CampusFacilitiesAndSecurityHub } from "@/components/dashboard/CampusFacilitiesAndSecurityHub";
+import { CampusServicesHub } from "@/components/dashboard/CampusServicesHub";
 import { DigitalClearanceAndReleaseHub } from "@/components/dashboard/DigitalClearanceAndReleaseHub";
 import { MasterTimetableAndExamSeatingHub } from "@/components/dashboard/MasterTimetableAndExamSeatingHub";
 import {
@@ -120,6 +121,7 @@ type ModuleId =
   | "canteen_wallet"
   | "campus_life_hub"
   | "facilities_security"
+  | "campus_services"
   | "clearance_release"
   | "users_roles"
   | "tenant_settings"
@@ -189,6 +191,7 @@ const MODULE_NAV: Array<{
   { id: "hr_payroll", group: "finance_ops", sectionId: "hr_payroll", label_en: "Staff Profiles, Biometrics & Payroll", label_ar: "الموارد البشرية والبصمة والرواتب" },
 
   // 6. Campus Operations & Platform
+  { id: "campus_services", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Transport, Library, Dorms & Clinic", label_ar: "الخدمات الجامعية والمدرسية (النقل والمكتبة والسكن والعيادة)" },
   { id: "facilities_security", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Facilities & Campus Security", label_ar: "القاعات والأمن والبوابات" },
   { id: "campus_life_hub", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Substitutions, Hostel & QA", label_ar: "الاحتياط والسكن والفعاليات والجودة" },
   { id: "library_inventory", group: "finance_ops", sectionId: "campus_ops_platform", label_en: "Smart Library Studio", label_ar: "استوديو المكتبة الذكية", moduleKey: "library" },
@@ -333,18 +336,21 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "cefr_studio",
   ]),
   LIBRARIAN_STORE: new Set<ModuleId>([
+    "campus_services",
     "library_inventory",
     "inventory_textbooks",
     "clearance_release",
     "media",
   ]),
   LIBRARIAN: new Set<ModuleId>([
+    "campus_services",
     "library_inventory",
     "inventory_textbooks",
     "clearance_release",
     "media",
   ]),
   TRANSPORT_MANAGER: new Set<ModuleId>([
+    "campus_services",
     "transport",
     "students",
     "attendance",
@@ -352,9 +358,14 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "clearance_release",
   ]),
   TRANSPORT_SUPERVISOR: new Set<ModuleId>([
+    "campus_services",
     "transport",
     "students",
     "attendance",
+  ]),
+  NURSE_DOCTOR: new Set<ModuleId>([
+    "campus_services",
+    "health_counseling",
   ]),
   MINISTRY_AUDITOR: new Set<ModuleId>([
     "group_executive",
@@ -421,6 +432,13 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
       return hasPrefix("operations.transport") || hasPrefix("transport");
     case "facilities_security":
       return hasPrefix("facilities") || hasPrefix("security");
+    case "campus_services":
+      return (
+        hasPrefix("transport") ||
+        hasPrefix("library") ||
+        hasPrefix("dorms") ||
+        hasPrefix("clinic")
+      );
     case "clearance_release":
       return hasPrefix("clearance") || hasPrefix("registrar.documents");
     case "approvals":
@@ -1401,6 +1419,26 @@ export default function SchoolAdminDashboard({
         }
         return lang === "ar" ? "الفصول والمعامل وأمن البوابات" : "Classrooms, Labs & Gate Security";
       }
+      if (m.id === "campus_services") {
+        if (institutionType === "COLLEGE_UNIVERSITY") {
+          return lang === "ar"
+            ? "🚌 الخدمات الجامعية (النقل والمكتبة والسكن والعيادة)"
+            : "🚌 Transport, Library, Dorms & Clinic";
+        }
+        if (institutionType === "KINDERGARTEN_NURSERY") {
+          return lang === "ar"
+            ? "🚌 خدمات الروضة (النقل الآمن والقصص والعيادة)"
+            : "🚌 Safe Bus, Storybooks & Clinic";
+        }
+        if (institutionType === "TRAINING_INSTITUTE") {
+          return lang === "ar"
+            ? "🚌 خدمات المعهد (النقل والمراجع والإسعافات)"
+            : "🚌 Shuttle, Reference Library & Clinic";
+        }
+        return lang === "ar"
+          ? "🚌 الخدمات المدرسية (النقل والمكتبة والعيادة)"
+          : "🚌 School Bus, Barcode Library & Clinic";
+      }
       if (m.id === "clearance_release") {
         if (institutionType === "COLLEGE_UNIVERSITY") {
           return lang === "ar" ? "🎓 إخلاء الطرف ووثائق التخرج" : "🎓 Graduation Clearance & Degrees";
@@ -2061,6 +2099,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "canteen_wallet" && <LiveCampusLifeModulePanel mode="canteen_wallet" campusId={activeCampusId} />}
           {activeModule === "campus_life_hub" && <LiveCampusLifeModulePanel mode="campus_life_hub" campusId={activeCampusId} />}
           {activeModule === "facilities_security" && <CampusFacilitiesAndSecurityHub campusId={activeCampusId} />}
+          {activeModule === "campus_services" && <CampusServicesHub />}
           {activeModule === "clearance_release" && <DigitalClearanceAndReleaseHub />}
 
           {/* 22. Billing & Infrastructure */}

@@ -1802,6 +1802,140 @@ async def seed_tenant_database(
                     },
                 )
 
+        # Seed sector-adaptive Phase-P13 Campus Services (Transport, Barcode Library, Dorms, Clinic)
+        has_p13_barcodes = (
+            await conn.execute(
+                text("SELECT to_regclass('public.library_barcodes') IS NOT NULL")
+            )
+        ).scalar_one()
+        if has_p13_barcodes:
+            norm_inst = normalize_institution_type(institution_type or "K12_SCHOOL")
+
+            # 1. Realistic Transport Routes
+            if norm_inst == "COLLEGE_UNIVERSITY":
+                p13_routes = [
+                    ("BUS-UNI-01", "خط الحرم الجامعي — الستين وحده", "Campus Shuttle — Al-Sitteen & Hadda", "YE-UNI-401", "أ. محمد العولقي", "+967-771-400101", 45, 12000, ["جولة حدة", "الستين الجنوبي", "بوابة الجامعة الرئيسية"]),
+                    ("BUS-UNI-02", "خط السكن الطلابي — كلية الطب والهندسة", "Dormitory Loop — Medical & Engineering", "YE-UNI-402", "أ. سالم الحضرمي", "+967-771-400102", 36, 10000, ["سكن الطلاب", "كلية الطب", "كلية الهندسة"]),
+                ]
+            elif norm_inst == "KINDERGARTEN_NURSERY":
+                p13_routes = [
+                    ("BUS-KG-01", "حافلة الأمان الصباحية — حدة", "Safe Escort Bus — Hadda Zone", "YE-KG-101", "أ. خالد المقطري", "+967-772-100201", 18, 15000, ["حي حدة", "جولة المصباحي", "بوابة الروضة"]),
+                ]
+            elif norm_inst == "TRAINING_INSTITUTE":
+                p13_routes = [
+                    ("BUS-TRN-01", "نقل المتدربين المسائي — المركز الرئيسي", "Evening Trainee Shuttle — Main Center", "YE-TRN-201", "أ. فؤاد السقاف", "+967-773-200301", 28, 8000, ["الزبيري", "التحرير", "مقر المعهد"]),
+                ]
+            else:
+                p13_routes = [
+                    ("BUS-SCH-01", "حافلة المدرسة — خط حدة والأصبحي", "School Bus — Hadda & Al-Asbahi", "YE-SCH-301", "أ. عبدالله الشرعبي", "+967-770-300401", 32, 14000, ["الأصبحي", "حي حدة", "المدرسة الرئيسية"]),
+                    ("BUS-SCH-02", "حافلة المدرسة — خط الصافية والزبيري", "School Bus — Al-Safiyah & Al-Zubairi", "YE-SCH-302", "أ. يحيى الدبعي", "+967-770-300402", 30, 14000, ["الصافية", "شارع الزبيري", "المدرسة الرئيسية"]),
+                ]
+
+            for r_code, r_ar, r_en, plate, drv_name, drv_phone, cap, fee, stops in p13_routes:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO transport_routes (
+                            campus_id, route_code, name_ar, name_en, vehicle_plate,
+                            seat_capacity, capacity, driver_name, driver_phone,
+                            monthly_fee, stops_json, is_active
+                        )
+                        VALUES (
+                            CAST(:cid AS uuid), :code, :ar, :en, :plate,
+                            :cap, :cap, :dname, :dphone,
+                            :fee, CAST(:stops AS jsonb), TRUE
+                        )
+                        ON CONFLICT (route_code) DO NOTHING
+                        """
+                    ),
+                    {
+                        "cid": str(campus_id),
+                        "code": r_code,
+                        "ar": r_ar,
+                        "en": r_en,
+                        "plate": plate,
+                        "cap": cap,
+                        "dname": drv_name,
+                        "dphone": drv_phone,
+                        "fee": fee,
+                        "stops": json.dumps(stops, ensure_ascii=False),
+                    },
+                )
+
+            # 2. Realistic Library Barcodes
+            if norm_inst == "COLLEGE_UNIVERSITY":
+                p13_barcodes = [
+                    ("BC-UNI-0001", "مقدمة في الخوارزميات وهياكل البيانات", "Introduction to Algorithms (CLRS)", "QA76.9.A43"),
+                    ("BC-UNI-0002", "علم التشريح السريري المعتمد", "Clinically Oriented Anatomy", "QM23.2.M66"),
+                    ("BC-UNI-0003", "مبادئ المحاسبة المالية المتقدمة", "Advanced Financial Accounting", "HF5636.H69"),
+                ]
+            elif norm_inst == "KINDERGARTEN_NURSERY":
+                p13_barcodes = [
+                    ("BC-KG-0001", "قصص الحروف والألوان المصورة", "Illustrated Alphabet & Colors Stories", "PZ7.A12"),
+                    ("BC-KG-0002", "رحلة الأرقام الممتعة للطفولة المبكرة", "Fun Numbers Picture Book", "QA113.F86"),
+                ]
+            elif norm_inst == "TRAINING_INSTITUTE":
+                p13_barcodes = [
+                    ("BC-TRN-0001", "الدليل العملي لشبكات سيسكو CCNA", "CCNA Practical Networking Lab Guide", "TK5105.5.C36"),
+                    ("BC-TRN-0002", "مهارات المحادثة الإنجليزية للأعمال (B2)", "Business English Fluency B2 Manual", "PE1115.B87"),
+                ]
+            else:
+                p13_barcodes = [
+                    ("BC-SCH-0001", "موسوعة العلوم الحديثة للمرحلة الثانوية", "Modern High School Science Encyclopedia", "Q121.M63"),
+                    ("BC-SCH-0002", "أطلس الجغرافيا والتاريخ العربي", "Atlas of Arab Geography & History", "G1019.A72"),
+                    ("BC-SCH-0003", "أساسيات البرمجة والروبوتات للناشئة", "Robotics & Coding Fundamentals", "TJ211.R63"),
+                ]
+
+            for bc, t_ar, t_en, call_no in p13_barcodes:
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO library_barcodes (barcode, title_ar, title_en, call_number, status)
+                        VALUES (:bc, :ar, :en, :call_no, 'AVAILABLE')
+                        ON CONFLICT (barcode) DO NOTHING
+                        """
+                    ),
+                    {"bc": bc, "ar": t_ar, "en": t_en, "call_no": call_no},
+                )
+
+            # 3. University Dorm Rooms (only for COLLEGE_UNIVERSITY)
+            if norm_inst == "COLLEGE_UNIVERSITY":
+                bldg_id = (
+                    await conn.execute(
+                        text("SELECT id::text FROM facility_buildings ORDER BY created_at ASC LIMIT 1")
+                    )
+                ).scalar_one_or_none()
+                p13_dorms = [
+                    ("DORM-M-101", "سكن الطلاب — جناح A غرفة 101", "Men's Dorm Wing A — Room 101", "MALE_ONLY", 2, 45000),
+                    ("DORM-M-102", "سكن الطلاب — جناح A غرفة 102", "Men's Dorm Wing A — Room 102", "MALE_ONLY", 3, 38000),
+                    ("DORM-F-201", "سكن الطالبات — جناح B غرفة 201", "Women's Dorm Wing B — Room 201", "FEMALE_ONLY", 2, 45000),
+                ]
+                for d_code, d_ar, d_en, gpol, bcap, tfee in p13_dorms:
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO dorm_rooms (
+                                building_id, room_code, name_ar, name_en,
+                                gender_policy, bed_capacity, occupied_beds, term_fee, status
+                            )
+                            VALUES (
+                                CAST(:bid AS uuid), :code, :ar, :en,
+                                :gpol, :bcap, 0, :tfee, 'OPEN'
+                            )
+                            ON CONFLICT (room_code) DO NOTHING
+                            """
+                        ),
+                        {
+                            "bid": bldg_id,
+                            "code": d_code,
+                            "ar": d_ar,
+                            "en": d_en,
+                            "gpol": gpol,
+                            "bcap": bcap,
+                            "tfee": tfee,
+                        },
+                    )
+
     await engine.dispose()
 
 

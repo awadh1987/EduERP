@@ -1,8 +1,8 @@
 """Real PostgreSQL Integration Tests: Platform Refinement Phase P12 (ZERO Mocks).
 
 Verifies end-to-end against isolated live PostgreSQL databases (Control Plane `0014` +
-isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0041_digital_clearance_and_document_release`):
-  1. Tenant migration head `0041_digital_clearance_and_document_release`, table count parity,
+isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0042_transport_library_dorms_and_clinic`):
+  1. Tenant migration head `0042_transport_library_dorms_and_clinic`, table count parity,
      sector-adaptive stations, and strict cross-tenant isolation (`msu` vs `alwaha`).
   2. Hard Registrar Document Release Gate (`HTTP 409 CLEARANCE_INCOMPLETE`):
      - Issuing an official transcript/certificate without any clearance request returns `409 CLEARANCE_INCOMPLETE`.
@@ -208,7 +208,7 @@ class TestDigitalClearanceAndReleaseP12(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Modern Specialized University P12', 'الجامعة التخصصية الحديثة P12',
                             'COLLEGE_UNIVERSITY', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0041_digital_clearance_and_document_release'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0042_transport_library_dorms_and_clinic'
                         )
                         RETURNING id::text
                         """
@@ -237,7 +237,7 @@ class TestDigitalClearanceAndReleaseP12(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Al-Waha International School P12', 'مدارس الواحة الدولية P12',
                             'K12_SCHOOL', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0041_digital_clearance_and_document_release'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0042_transport_library_dorms_and_clinic'
                         )
                         RETURNING id::text
                         """
@@ -507,8 +507,8 @@ class TestDigitalClearanceAndReleaseP12(unittest.IsolatedAsyncioTestCase):
             r_alw_db = await client.get("/api/v1/tenant-settings/database-status", headers=alwaha_headers)
             self.assertEqual(r_msu_db.status_code, 200, r_msu_db.text)
             self.assertEqual(r_alw_db.status_code, 200, r_alw_db.text)
-            self.assertEqual(r_msu_db.json()["schema_revision"], "0041_digital_clearance_and_document_release")
-            self.assertEqual(r_alw_db.json()["schema_revision"], "0041_digital_clearance_and_document_release")
+            self.assertEqual(r_msu_db.json()["schema_revision"], "0042_transport_library_dorms_and_clinic")
+            self.assertEqual(r_alw_db.json()["schema_revision"], "0042_transport_library_dorms_and_clinic")
             self.assertEqual(r_msu_db.json()["table_count"], r_alw_db.json()["table_count"])
 
             # Verify sector-adaptive stations seeded cleanly

@@ -342,6 +342,7 @@ class MultiSheetBudgetP2IntegrationTest(unittest.IsolatedAsyncioTestCase):
                         "0039_facilities_and_campus_security",
                         "0040_timetabling_and_exam_seating",
                         "0041_digital_clearance_and_document_release",
+                        "0042_transport_library_dorms_and_clinic",
                     },
                 )
                 for tbl in ("budget_lines", "founding_capex_recovery_items"):

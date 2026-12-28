@@ -621,23 +621,79 @@ async def _probe_finance_balance(db: AsyncSession, student_id: str) -> dict[str,
             {"sid": student_id},
         )
     ).mappings().one()
-    outstanding = Decimal(str(row["outstanding_balance"] or "0")).quantize(Decimal("0.01"))
+    invoice_due = Decimal(str(row["outstanding_balance"] or "0")).quantize(Decimal("0.01"))
     unpaid_cnt = int(row["unpaid_invoices_count"] or 0)
     overdue_cnt = int(row["overdue_invoices_count"] or 0)
+
+    # Phase P13: include unpaid transport assignment balances & unpaid dorm term fees
+    transport_due = Decimal("0.00")
+    dorm_due = Decimal("0.00")
+    has_transport_assign = (
+        await db.execute(text("SELECT to_regclass('public.transport_assignments') IS NOT NULL"))
+    ).scalar_one()
+    if has_transport_assign:
+        t_val = (
+            await db.execute(
+                text(
+                    """
+                    SELECT COALESCE(SUM(balance_due), 0)
+                    FROM transport_assignments
+                    WHERE student_id = CAST(:sid AS uuid)
+                      AND COALESCE(balance_due, 0) > 0
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).scalar_one()
+        transport_due = Decimal(str(t_val or "0")).quantize(Decimal("0.01"))
+
+    has_dorm_alloc = (
+        await db.execute(text("SELECT to_regclass('public.dorm_allocations') IS NOT NULL"))
+    ).scalar_one()
+    if has_dorm_alloc:
+        d_val = (
+            await db.execute(
+                text(
+                    """
+                    SELECT COALESCE(SUM(fee_due), 0)
+                    FROM dorm_allocations
+                    WHERE student_id = CAST(:sid AS uuid)
+                      AND COALESCE(fee_due, 0) > 0
+                      AND COALESCE(fee_paid, FALSE) = FALSE
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).scalar_one()
+        dorm_due = Decimal(str(d_val or "0")).quantize(Decimal("0.01"))
+
+    outstanding = (invoice_due + transport_due + dorm_due).quantize(Decimal("0.01"))
     if outstanding > Decimal("0.00"):
+        extra_ar: list[str] = []
+        extra_en: list[str] = []
+        if transport_due > Decimal("0.00"):
+            extra_ar.append(f"رسوم نقل {transport_due:,.2f}")
+            extra_en.append(f"transport due {transport_due:,.2f}")
+        if dorm_due > Decimal("0.00"):
+            extra_ar.append(f"رسوم سكن {dorm_due:,.2f}")
+            extra_en.append(f"dorm fee due {dorm_due:,.2f}")
+        extra_ar_txt = (" + " + " و ".join(extra_ar)) if extra_ar else ""
+        extra_en_txt = (" + " + ", ".join(extra_en)) if extra_en else ""
         detail_ar = (
             f"ذمة مالية غير مسددة بمبلغ {outstanding:,.2f} "
-            f"({unpaid_cnt} فاتورة مفتوحة؛ منها {overdue_cnt} متأخرة)."
+            f"({unpaid_cnt} فاتورة مفتوحة؛ منها {overdue_cnt} متأخرة{extra_ar_txt})."
         )
         detail_en = (
             f"Outstanding unpaid student balance of {outstanding:,.2f} "
-            f"({unpaid_cnt} open invoice(s); {overdue_cnt} overdue)."
+            f"({unpaid_cnt} open invoice(s); {overdue_cnt} overdue{extra_en_txt})."
         )
         return {
             "blocked": True,
             "hold_amount": outstanding,
             "unpaid_invoices_count": unpaid_cnt,
             "overdue_invoices_count": overdue_cnt,
+            "transport_due": float(transport_due),
+            "dorm_due": float(dorm_due),
             "detail_ar": detail_ar,
             "detail_en": detail_en,
             "detail_combined": f"{detail_ar} | {detail_en}",
@@ -649,6 +705,8 @@ async def _probe_finance_balance(db: AsyncSession, student_id: str) -> dict[str,
         "hold_amount": Decimal("0.00"),
         "unpaid_invoices_count": 0,
         "overdue_invoices_count": 0,
+        "transport_due": 0.0,
+        "dorm_due": 0.0,
         "detail_ar": detail_ar,
         "detail_en": detail_en,
         "detail_combined": f"{detail_ar} | {detail_en}",
@@ -709,9 +767,51 @@ async def _probe_library_loans(
         )
     ).mappings().one()
 
-    total_loans = int(copy_loans_cnt or 0) + int(legacy_loans_cnt or 0)
-    unpaid_fines_cnt = int(fines_row["unpaid_fines_count"] or 0)
-    unpaid_fines_amt = Decimal(str(fines_row["unpaid_fines_amount"] or "0")).quantize(Decimal("0.01"))
+    # Phase P13: wire barcode library circulation loans & unpaid fines
+    p13_loans_cnt = 0
+    p13_fines_cnt = 0
+    p13_fines_amt = Decimal("0.00")
+    has_p13_circ = (
+        await db.execute(text("SELECT to_regclass('public.library_circulation_loans') IS NOT NULL"))
+    ).scalar_one()
+    if has_p13_circ:
+        p13_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (
+                            WHERE status IN ('ACTIVE', 'OVERDUE', 'LOST')
+                               OR (returned_at IS NULL AND COALESCE(status, 'ACTIVE') <> 'RETURNED')
+                        )::int AS active_loans,
+                        COUNT(*) FILTER (
+                            WHERE COALESCE(fine_amount, 0) > 0
+                              AND COALESCE(fine_paid, FALSE) = FALSE
+                        )::int AS unpaid_fines_cnt,
+                        COALESCE(SUM(
+                            CASE
+                                WHEN COALESCE(fine_amount, 0) > 0 AND COALESCE(fine_paid, FALSE) = FALSE
+                                THEN fine_amount
+                                ELSE 0
+                            END
+                        ), 0) AS unpaid_fines_amt
+                    FROM library_circulation_loans
+                    WHERE student_id = CAST(:sid AS uuid)
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().one()
+        p13_loans_cnt = int(p13_row["active_loans"] or 0)
+        p13_fines_cnt = int(p13_row["unpaid_fines_cnt"] or 0)
+        p13_fines_amt = Decimal(str(p13_row["unpaid_fines_amt"] or "0")).quantize(Decimal("0.01"))
+
+    total_loans = int(copy_loans_cnt or 0) + int(legacy_loans_cnt or 0) + p13_loans_cnt
+    unpaid_fines_cnt = int(fines_row["unpaid_fines_count"] or 0) + p13_fines_cnt
+    unpaid_fines_amt = (
+        Decimal(str(fines_row["unpaid_fines_amount"] or "0")).quantize(Decimal("0.01"))
+        + p13_fines_amt
+    ).quantize(Decimal("0.01"))
 
     if total_loans > 0 or unpaid_fines_amt > Decimal("0.00"):
         detail_ar = (
@@ -794,6 +894,97 @@ async def _probe_security_passes(db: AsyncSession, student_id: str) -> dict[str,
         "active_passes_count": p_cnt,
         "active_escorts_count": e_cnt,
         "has_active_credentials": (p_cnt + e_cnt) > 0,
+        "detail_ar": detail_ar,
+        "detail_en": detail_en,
+        "detail_combined": f"{detail_ar} | {detail_en}",
+    }
+
+
+async def _probe_transport_dorm_custody(db: AsyncSession, student_id: str) -> dict[str, Any]:
+    """Phase P13 live probe: detects unreturned dorm keys, active dorm stays, or unpaid dorm/transport dues."""
+    active_dorms = 0
+    unreturned_keys = 0
+    dorm_fee_due = Decimal("0.00")
+    transport_fee_due = Decimal("0.00")
+
+    has_dorm_alloc = (
+        await db.execute(text("SELECT to_regclass('public.dorm_allocations') IS NOT NULL"))
+    ).scalar_one()
+    if has_dorm_alloc:
+        drow = (
+            await db.execute(
+                text(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active_dorms,
+                        COUNT(*) FILTER (WHERE key_issued = TRUE AND key_returned = FALSE)::int AS unreturned_keys,
+                        COALESCE(SUM(
+                            CASE WHEN COALESCE(fee_due, 0) > 0 AND COALESCE(fee_paid, FALSE) = FALSE
+                                 THEN fee_due ELSE 0 END
+                        ), 0) AS dorm_fee_due
+                    FROM dorm_allocations
+                    WHERE student_id = CAST(:sid AS uuid)
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).mappings().one()
+        active_dorms = int(drow["active_dorms"] or 0)
+        unreturned_keys = int(drow["unreturned_keys"] or 0)
+        dorm_fee_due = Decimal(str(drow["dorm_fee_due"] or "0")).quantize(Decimal("0.01"))
+
+    has_transport_assign = (
+        await db.execute(text("SELECT to_regclass('public.transport_assignments') IS NOT NULL"))
+    ).scalar_one()
+    if has_transport_assign:
+        t_val = (
+            await db.execute(
+                text(
+                    """
+                    SELECT COALESCE(SUM(balance_due), 0)
+                    FROM transport_assignments
+                    WHERE student_id = CAST(:sid AS uuid)
+                      AND COALESCE(balance_due, 0) > 0
+                    """
+                ),
+                {"sid": student_id},
+            )
+        ).scalar_one()
+        transport_fee_due = Decimal(str(t_val or "0")).quantize(Decimal("0.01"))
+
+    total_due = (dorm_fee_due + transport_fee_due).quantize(Decimal("0.01"))
+    blocked = active_dorms > 0 or unreturned_keys > 0 or total_due > Decimal("0.00")
+    if blocked:
+        parts_ar: list[str] = []
+        parts_en: list[str] = []
+        if active_dorms > 0:
+            parts_ar.append(f"{active_dorms} إقامة سكن جامعي نشطة")
+            parts_en.append(f"{active_dorms} active dorm allocation(s)")
+        if unreturned_keys > 0:
+            parts_ar.append(f"{unreturned_keys} مفتاح غرفة لم يُسلّم")
+            parts_en.append(f"{unreturned_keys} unreturned dorm key(s)")
+        if total_due > Decimal("0.00"):
+            parts_ar.append(f"مستحقات نقل/سكن غير مسددة ({total_due:,.2f})")
+            parts_en.append(f"unpaid transport/dorm fees ({total_due:,.2f})")
+        detail_ar = "عهدة سكن/نقل معلقة: " + "، ".join(parts_ar) + "."
+        detail_en = "Pending dorm/transport custody: " + ", ".join(parts_en) + "."
+        return {
+            "blocked": True,
+            "active_dorm_allocations": active_dorms,
+            "unreturned_keys_count": unreturned_keys,
+            "hold_amount": total_due,
+            "detail_ar": detail_ar,
+            "detail_en": detail_en,
+            "detail_combined": f"{detail_ar} | {detail_en}",
+        }
+
+    detail_ar = "لا توجد عهد مفاتيح سكن أو مستحقات نقل/سكن معلقة."
+    detail_en = "No unreturned dorm keys or pending transport/dorm dues."
+    return {
+        "blocked": False,
+        "active_dorm_allocations": 0,
+        "unreturned_keys_count": 0,
+        "hold_amount": Decimal("0.00"),
         "detail_ar": detail_ar,
         "detail_en": detail_en,
         "detail_combined": f"{detail_ar} | {detail_en}",
@@ -1448,10 +1639,11 @@ async def create_clearance_request(
     if not applicable:
         applicable = list(stations)
 
-    # Run real live probes against Finance GL, Library, and Campus Security
+    # Run real live probes against Finance GL, Library, Campus Security, and Transport/Dorms
     fin_probe = await _probe_finance_balance(db, student["id"])
     lib_probe = await _probe_library_loans(db, student["id"], student["user_id"])
     sec_probe = await _probe_security_passes(db, student["id"])
+    custody_probe = await _probe_transport_dorm_custody(db, student["id"])
 
     req_number = f"CLR-{datetime.now(timezone.utc).year}-{secrets.token_hex(3).upper()}"
     req_row = (
@@ -1514,6 +1706,10 @@ async def create_clearance_request(
             else:
                 decision = "CLEARED"
                 decided_at_now = True
+        elif st["station_code"] == "TRANSPORT_DORMS" and custody_probe["blocked"]:
+            hold_detail = custody_probe["detail_combined"]
+            hold_amt = custody_probe["hold_amount"]
+            decision = "HOLD_ACTIVE"
 
         await db.execute(
             text(
@@ -1558,6 +1754,7 @@ async def create_clearance_request(
             "finance": {**fin_probe, "hold_amount": float(fin_probe["hold_amount"])},
             "library": {**lib_probe, "hold_amount": float(lib_probe["hold_amount"])},
             "security": sec_probe,
+            "transport_dorms": {**custody_probe, "hold_amount": float(custody_probe["hold_amount"])},
         },
         "automation": eval_res,
     }
@@ -1606,6 +1803,7 @@ async def reprobe_clearance_request(
     fin_probe = await _probe_finance_balance(db, req["student_id"])
     lib_probe = await _probe_library_loans(db, req["student_id"], req["student_user_id"])
     sec_probe = await _probe_security_passes(db, req["student_id"])
+    custody_probe = await _probe_transport_dorm_custody(db, req["student_id"])
 
     await db.execute(
         text(
@@ -1702,6 +1900,33 @@ async def reprobe_clearance_request(
                     "sgid": sg["id"],
                 },
             )
+        elif sg["station_code"] == "TRANSPORT_DORMS":
+            if custody_probe["blocked"]:
+                new_dec = "HOLD_ACTIVE"
+            elif sg["decision"] == "HOLD_ACTIVE":
+                new_dec = "CLEARED"
+            else:
+                new_dec = sg["decision"]
+            await db.execute(
+                text(
+                    """
+                    UPDATE student_clearance_signoffs
+                    SET decision = :dec,
+                        auto_detected_hold_detail = :det,
+                        hold_amount = :hamt,
+                        decided_at = CASE WHEN :is_cleared THEN COALESCE(decided_at, NOW()) ELSE NULL END,
+                        updated_at = NOW()
+                    WHERE id = CAST(:sgid AS uuid)
+                    """
+                ),
+                {
+                    "dec": new_dec,
+                    "is_cleared": new_dec == "CLEARED",
+                    "det": custody_probe["detail_combined"],
+                    "hamt": custody_probe["hold_amount"],
+                    "sgid": sg["id"],
+                },
+            )
 
     eval_res = await _evaluate_and_finalize_request(
         db,
@@ -1720,6 +1945,7 @@ async def reprobe_clearance_request(
             "finance": {**fin_probe, "hold_amount": float(fin_probe["hold_amount"])},
             "library": {**lib_probe, "hold_amount": float(lib_probe["hold_amount"])},
             "security": sec_probe,
+            "transport_dorms": {**custody_probe, "hold_amount": float(custody_probe["hold_amount"])},
         },
         "automation": eval_res,
     }
@@ -1953,6 +2179,28 @@ async def decide_clearance_station(
             hold_amt = Decimal("0.00")
         elif payload.decision == "HOLD_ACTIVE" and payload.hold_amount is None:
             hold_amt = lib_probe["hold_amount"]
+
+    # Hard Live Guard #3: TRANSPORT_DORMS cannot be marked CLEARED while dorm keys are unreturned or dues unpaid
+    if clean_code == "TRANSPORT_DORMS":
+        custody_probe = await _probe_transport_dorm_custody(db, row["student_id"])
+        auto_detail = custody_probe["detail_combined"]
+        if payload.decision == "CLEARED" and custody_probe["blocked"]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "DORM_OR_TRANSPORT_HOLD",
+                    "station_code": clean_code,
+                    "active_dorm_allocations": custody_probe["active_dorm_allocations"],
+                    "unreturned_keys_count": custody_probe["unreturned_keys_count"],
+                    "unpaid_amount": float(custody_probe["hold_amount"]),
+                    "message_ar": f"لا يمكن إخلاء طرف السكن/النقل: {custody_probe['detail_ar']}",
+                    "message_en": f"Cannot mark TRANSPORT_DORMS as CLEARED: {custody_probe['detail_en']}",
+                },
+            )
+        if payload.decision == "CLEARED":
+            hold_amt = Decimal("0.00")
+        elif payload.decision == "HOLD_ACTIVE" and payload.hold_amount is None:
+            hold_amt = custody_probe["hold_amount"]
 
     if payload.decision == "CLEARED" and payload.hold_amount is None:
         hold_amt = Decimal("0.00")

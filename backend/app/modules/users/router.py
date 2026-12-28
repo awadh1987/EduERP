@@ -393,21 +393,122 @@ async def serve_tenant_user_avatar(
 # ------------------------------------------------------------------
 # 2. Self-Service Profile, Avatar, Password & Personal Recovery Key
 # ------------------------------------------------------------------
-@users_router.get("/me/profile")
-async def get_self_profile(
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    tenant: TenantContext = Depends(resolve_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
-) -> dict[str, Any]:
-    return await _load_full_self_profile(db, current_user=current_user, tenant=tenant)
 
+async def _resolve_platform_admin_row(request: Request) -> tuple[dict, Any] | None:
+    from app.core.tenancy import ControlSessionLocal
+    from app.modules.auth.router import _extract_platform_admin_claims
+
+    claims = await _extract_platform_admin_claims(request)
+    if not claims:
+        return None
+    async with ControlSessionLocal() as ctrl_db:
+        row = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    SELECT id::text AS user_id, email, phone,
+                           full_name_en, full_name_ar,
+                           COALESCE(preferred_locale, 'ar') AS preferred_locale,
+                           avatar_url,
+                           COALESCE(theme_preference, 'obsidian-midnight') AS theme_preference
+                    FROM platform_users
+                    WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
+                    LIMIT 1
+                    """
+                ),
+                {"uid": str(claims["sub"])},
+            )
+        ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Platform user inactive.")
+    return dict(row), ControlSessionLocal
+
+
+def _format_platform_profile(row: dict) -> dict[str, Any]:
+    return {
+        **row,
+        "tenant_id": "platform",
+        "username": row["email"],
+        "job_title_ar": row.get("job_title_ar"),
+        "job_title_en": row.get("job_title_en"),
+        "bio_ar": row.get("bio_ar"),
+        "bio_en": row.get("bio_en"),
+        "roles": ["PLATFORM_SUPER_ADMIN"],
+        "campus_ids": [],
+        "has_all_campus_access": True,
+        "permissions": ["*"],
+        "campuses": [],
+    }
+
+@users_router.get("/me/profile")
+async def get_self_profile(request: Request) -> dict[str, Any]:
+    plat = await _resolve_platform_admin_row(request)
+    if plat:
+        row, _ = plat
+        return _format_platform_profile(row)
+    from app.core.security import bearer_scheme
+
+    tenant = await resolve_tenant(request)
+    credentials = await bearer_scheme(request)
+    async for db in get_tenant_db(tenant):
+        current_user = await get_current_user(request, credentials=credentials, tenant=tenant, db=db)
+        return await _load_full_self_profile(db, current_user=current_user, tenant=tenant)
 
 @users_router.patch("/me/profile")
 async def update_self_profile(
     payload: SelfProfilePatchPayload,
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    tenant: TenantContext = Depends(resolve_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    request: Request,
+) -> dict[str, Any]:
+    plat = await _resolve_platform_admin_row(request)
+    if plat:
+        row, ControlSessionLocal = plat
+        sets: list[str] = []
+        params: dict[str, Any] = {"uid": row["user_id"]}
+        if payload.full_name_en is not None:
+            sets.append("full_name_en = :full_name_en")
+            params["full_name_en"] = payload.full_name_en.strip()
+        if payload.full_name_ar is not None:
+            sets.append("full_name_ar = :full_name_ar")
+            params["full_name_ar"] = payload.full_name_ar.strip()
+        if payload.phone is not None:
+            sets.append("phone = :phone")
+            params["phone"] = payload.phone.strip() or None
+        if payload.preferred_locale is not None:
+            sets.append("preferred_locale = :preferred_locale")
+            params["preferred_locale"] = payload.preferred_locale
+        if payload.theme_preference is not None:
+            try:
+                validated_theme = validate_theme_preference(payload.theme_preference)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+            sets.append("theme_preference = :theme_preference")
+            params["theme_preference"] = validated_theme
+        if sets:
+            sets.append("updated_at = NOW()")
+            async with ControlSessionLocal() as ctrl_db:
+                await ctrl_db.execute(
+                    text(f"UPDATE platform_users SET {', '.join(sets)} WHERE id = CAST(:uid AS uuid)"),
+                    params,
+                )
+                await ctrl_db.commit()
+        refreshed = await _resolve_platform_admin_row(request)
+        return _format_platform_profile(refreshed[0])
+
+    from app.core.security import bearer_scheme
+
+    tenant = await resolve_tenant(request)
+    credentials = await bearer_scheme(request)
+    async for db in get_tenant_db(tenant):
+        current_user = await get_current_user(request, credentials=credentials, tenant=tenant, db=db)
+        return await _patch_tenant_self_profile(db, payload=payload, current_user=current_user, tenant=tenant)
+
+
+async def _patch_tenant_self_profile(
+    db: AsyncSession,
+    *,
+    payload: SelfProfilePatchPayload,
+    current_user: AuthenticatedUser,
+    tenant: TenantContext,
 ) -> dict[str, Any]:
     updates: list[str] = []
     params: dict[str, Any] = {"uid": current_user.user_id}
