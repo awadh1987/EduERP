@@ -34,14 +34,20 @@ from app.core.billing_gate import enforce_ai_token_quota_for_tenant
 from app.core.security import AuthenticatedUser, get_current_user, has_permission, require_permission
 from app.core.tenancy import ControlSessionLocal, TenantContext, get_tenant_db, resolve_tenant, settings
 from app.modules.admin_cms.super_admin_and_cms_router import require_platform_super_admin
+from app.modules.ai.agent_brain import (
+    _extract_follow_ups_from_text,
+    run_edu_copilot_agent,
+)
 from app.modules.ai.intent_engine import (
     ADMIN_FINANCE_ROLES,
     classify_caller_scope,
     classify_educational_intent,
     gather_role_scoped_educational_context,
     gather_super_admin_fleet_context,
+    get_active_module_label,
     get_sector_terminology,
     get_smart_starter_prompts,
+    is_pure_greeting_or_smalltalk,
 )
 from app.modules.ai.privacy_and_guardrails import (
     AutonomousMutationBlockedError,
@@ -176,6 +182,7 @@ class AIPolicyUpdatePayload(BaseModel):
 class CopilotQueryPayload(BaseModel):
     prompt: str = Field(..., min_length=2, max_length=4000)
     module_scope: str | None = None
+    active_module: str | None = None
     locale: Literal["ar", "en"] = "ar"
     requested_action: str | None = None
     session_id: str | None = None
@@ -477,6 +484,7 @@ async def _execute_copilot_query(
     history = persisted_history if persisted_history else (body.conversation_history or [])[-8:]
 
     # Load tenant-scoped RAG rows (isolated by DB-per-tenant + RBAC/ABAC filter)
+    active_mod = (body.active_module or body.module_scope or "general").strip().lower()
     student_safe = caller_scope in {"STUDENT", "PARENT"}
     rows = (
         await db.execute(
@@ -520,12 +528,6 @@ async def _execute_copilot_query(
     redacted = redact_pii_before_egress(body.prompt)
 
     intent = classify_educational_intent(body.prompt, caller_scope, locale=body.locale)
-    school_name = (
-        tenant.branding_config.get("brand_name_ar" if body.locale == "ar" else "brand_name_en")
-        or tenant.name_ar
-        if body.locale == "ar"
-        else (tenant.branding_config.get("brand_name_en") or tenant.name_en or tenant.slug)
-    ) or tenant.slug
 
     # --- A. Strict RBAC Context Firewall refusal (zero unauthorized figures leaked) ---
     if intent.rbac_firewall_triggered:
@@ -541,6 +543,26 @@ async def _execute_copilot_query(
                 {"id": "nav-lms", "kind": "module", "label": "مقرراتي (LMS)" if body.locale == "ar" else "My Courses (LMS)", "target": "online_learning"},
                 {"id": "nav-timetable", "kind": "module", "label": "جدولي التدريسي" if body.locale == "ar" else "My Timetable", "target": "timetable"},
             ]
+        )
+        safe_follow_ups = (
+            [
+                "أين قاعة ومقعد الاختبار الخاص بي؟",
+                "هل لدي أي موانع في إخلاء الطرف؟",
+                "ما هو رصيدي الشخصي ومعدلي الدراسي؟",
+            ]
+            if caller_scope in {"STUDENT", "PARENT"} and body.locale == "ar"
+            else (
+                [
+                    "Where is my exam hall and seat?",
+                    "Do I have any clearance holds?",
+                    "What is my personal fee balance and GPA?",
+                ]
+                if caller_scope in {"STUDENT", "PARENT"}
+                else [
+                    "اعرض جدولي التدريسي ونصابي الأسبوعي" if body.locale == "ar" else "Show my teaching timetable and quorum",
+                    "أنشئ مسودة اختبار قصير" if body.locale == "ar" else "Draft a short quiz",
+                ]
+            )
         )
         audit = build_ai_audit_record(
             provider="RBAC_FIREWALL",
@@ -581,6 +603,7 @@ async def _execute_copilot_query(
             "pii_redacted_count": redacted.redaction_count,
             "citations": [],
             "maker_checker_required": False,
+            "requires_confirmation": False,
             "autonomous_commit_blocked": False,
             "rbac_blocked": True,
             "configuration_required": False,
@@ -590,7 +613,13 @@ async def _execute_copilot_query(
             "intent_code": intent.intent_code,
             "role_scope": caller_scope,
             "institution_type": tenant.institution_type,
+            "active_module": active_mod,
+            "reasoning_steps": [],
+            "follow_up_suggestions": safe_follow_ups,
+            "tools_used": [],
+            "kpis": [],
             "kpi_cards": [],
+            "table": None,
             "structured_tables": [],
             "suggested_actions": safe_actions,
             "pending_action": None,
@@ -598,8 +627,8 @@ async def _execute_copilot_query(
             "input_mode": body.input_mode,
         }
 
-    # --- B. Approval-Gated Mutation Proposals (ZERO unapproved DB writes) ---
-    if guard["maker_checker_required"] or intent.intent_category == "MUTATION_PROPOSAL":
+    # --- B. Legacy Explicit Autonomous Mutation Guard (`approval_instances` workflow) ---
+    if guard["maker_checker_required"]:
         spec = intent.proposal_spec or {
             "action_kind": "FINANCIAL_OR_GRADE_MUTATION",
             "target_module": (body.module_scope or "APPROVALS").upper(),
@@ -656,76 +685,65 @@ async def _execute_copilot_query(
         )
         await _persist_ai_audit(db, audit)
 
-        # Preserve legacy Phase E8.2 `AI_MUTATION_PROPOSAL` approval_instances routing
-        # for explicit legacy autonomous mutation calls (`guard["maker_checker_required"]`).
         approval_instance_id: str | None = None
-        if guard["maker_checker_required"]:
-            ai_wf = (
+        ai_wf = (
+            await db.execute(
+                text(
+                    """
+                    SELECT w.id::text AS wf_id, s.step_order, s.sla_hours
+                    FROM approval_workflows w
+                    JOIN approval_workflow_steps s ON s.workflow_id = w.id
+                    WHERE w.entity_type = 'AI_MUTATION_PROPOSAL' AND w.is_active = TRUE
+                    ORDER BY s.step_order ASC
+                    LIMIT 1
+                    """
+                )
+            )
+        ).mappings().first()
+        if ai_wf:
+            from app.modules.approvals.service import compute_payload_sha256
+
+            proposal_payload = {
+                "requested_action": body.requested_action or "copilot_mutation_draft",
+                "module_scope": body.module_scope or "general",
+                "prompt_sha256": audit["prompt_sha256"],
+                "locale": body.locale,
+            }
+            inst_row = (
                 await db.execute(
                     text(
                         """
-                        SELECT w.id::text AS wf_id, s.step_order, s.sla_hours
-                        FROM approval_workflows w
-                        JOIN approval_workflow_steps s ON s.workflow_id = w.id
-                        WHERE w.entity_type = 'AI_MUTATION_PROPOSAL' AND w.is_active = TRUE
-                        ORDER BY s.step_order ASC
-                        LIMIT 1
+                        INSERT INTO approval_instances (
+                            workflow_id, entity_type, entity_id, maker_user_id,
+                            status, payload_snapshot_json, payload_sha256,
+                            current_step_order, due_at
+                        )
+                        VALUES (
+                            CAST(:wf_id AS uuid), 'AI_MUTATION_PROPOSAL', :eid,
+                            CAST(:maker_id AS uuid), 'PENDING',
+                            CAST(:payload_json AS jsonb), :payload_sha256,
+                            :step_order, :due_at
+                        )
+                        RETURNING id::text
                         """
-                    )
+                    ),
+                    {
+                        "wf_id": ai_wf["wf_id"],
+                        "eid": audit["prompt_sha256"][:36],
+                        "maker_id": current_user.user_id,
+                        "payload_json": json.dumps(proposal_payload),
+                        "payload_sha256": compute_payload_sha256(proposal_payload),
+                        "step_order": int(ai_wf["step_order"]),
+                        "due_at": datetime.now(timezone.utc) + timedelta(hours=int(ai_wf["sla_hours"])),
+                    },
                 )
-            ).mappings().first()
-            if ai_wf:
-                from app.modules.approvals.service import compute_payload_sha256
-
-                proposal_payload = {
-                    "requested_action": body.requested_action or "copilot_mutation_draft",
-                    "module_scope": body.module_scope or "general",
-                    "prompt_sha256": audit["prompt_sha256"],
-                    "locale": body.locale,
-                }
-                inst_row = (
-                    await db.execute(
-                        text(
-                            """
-                            INSERT INTO approval_instances (
-                                workflow_id, entity_type, entity_id, maker_user_id,
-                                status, payload_snapshot_json, payload_sha256,
-                                current_step_order, due_at
-                            )
-                            VALUES (
-                                CAST(:wf_id AS uuid), 'AI_MUTATION_PROPOSAL', :eid,
-                                CAST(:maker_id AS uuid), 'PENDING',
-                                CAST(:payload_json AS jsonb), :payload_sha256,
-                                :step_order, :due_at
-                            )
-                            RETURNING id::text
-                            """
-                        ),
-                        {
-                            "wf_id": ai_wf["wf_id"],
-                            "eid": audit["prompt_sha256"][:36],
-                            "maker_id": current_user.user_id,
-                            "payload_json": json.dumps(proposal_payload),
-                            "payload_sha256": compute_payload_sha256(proposal_payload),
-                            "step_order": int(ai_wf["step_order"]),
-                            "due_at": datetime.now(timezone.utc) + timedelta(hours=int(ai_wf["sla_hours"])),
-                        },
-                    )
-                ).scalar_one_or_none()
-                approval_instance_id = str(inst_row) if inst_row else None
+            ).scalar_one_or_none()
+            approval_instance_id = str(inst_row) if inst_row else None
 
         answer_text = (
-            (
-                "تم حظر التنفيذ التلقائي لأي تعديل مالي أو أكاديمي. تم تجهيز مسودة إجراء وإرسالها إلى محرك الاعتماد متعدد المراحل (Maker-Checker)."
-                if guard["maker_checker_required"]
-                else f"تم إعداد بطاقة اقتراح إجراء: «{pending_action_card['title']}». لم يتم تنفيذ أي تعديل في قاعدة البيانات بعد — اضغط **تأكيد وإرسال للاعتماد** للمتابعة عبر بوابة Maker-Checker أو **رفض** للإلغاء."
-            )
+            "تم حظر التنفيذ التلقائي لأي تعديل مالي أو أكاديمي. تم تجهيز مسودة إجراء وإرسالها إلى محرك الاعتماد متعدد المراحل (Maker-Checker)."
             if body.locale == "ar"
-            else (
-                "Autonomous financial, gradebook, or enrollment mutations are blocked. A draft proposal has been routed to the Multi-Stage Approval Engine (AI_MUTATION_PROPOSAL)."
-                if guard["maker_checker_required"]
-                else f"Prepared an approval-gated action proposal: '{pending_action_card['title']}'. Zero database changes have been made yet — click **Confirm & Submit to Maker-Checker** to proceed or **Reject** to cancel."
-            )
+            else "Autonomous financial, gradebook, or enrollment mutations are blocked. A draft proposal has been routed to the Multi-Stage Approval Engine (AI_MUTATION_PROPOSAL)."
         )
 
         await append_session_turn(
@@ -749,6 +767,7 @@ async def _execute_copilot_query(
             "model": "approval-gate-p17",
             "citations": citations,
             "maker_checker_required": True,
+            "requires_confirmation": True,
             "autonomous_commit_blocked": True,
             "approval_instance_id": approval_instance_id,
             "routing_policy": effective.value,
@@ -760,7 +779,21 @@ async def _execute_copilot_query(
             "intent_code": spec["action_kind"],
             "role_scope": caller_scope,
             "institution_type": tenant.institution_type,
+            "active_module": active_mod,
+            "reasoning_steps": [
+                "فحص سياسة الحوكمة وتوجيه العملية إلى بوابة الاعتماد (Maker-Checker)"
+                if body.locale == "ar"
+                else "Verified governance policy and routed mutation to Maker-Checker gate"
+            ],
+            "follow_up_suggestions": (
+                ["اعرض ملخص الاعتمادات المعلّقة حالياً", "حلّل مؤشرات التحصيل والرسوم"]
+                if body.locale == "ar"
+                else ["Show pending approvals summary", "Analyze tuition collection metrics"]
+            ),
+            "tools_used": [],
+            "kpis": [],
             "kpi_cards": [],
+            "table": None,
             "structured_tables": [],
             "suggested_actions": [],
             "pending_action": pending_action_card,
@@ -768,149 +801,70 @@ async def _execute_copilot_query(
             "input_mode": body.input_mode,
         }
 
-    # --- C. Live RBAC-Scoped Read-Only / Navigation Context + Dual-Engine LLM ---
-    scoped_ctx = await gather_role_scoped_educational_context(
+    # --- C. Phase P17.2 Agentic Multi-Tool Reasoning Engine (Greeting Restraint, ReAct Loop & Slot-Filling) ---
+    agent_res = await run_edu_copilot_agent(
         db,
+        router=_SHARED_AI_ROUTER,
+        policy=cfg,
         tenant=tenant,
         user=current_user,
-        intent=intent,
         prompt=body.prompt,
-        locale=body.locale,
+        intent=intent,
         history=history,
+        citations=citations,
+        locale=body.locale,
+        active_module=active_mod,
+        endpoint_action=endpoint_action,
     )
-    terms = get_sector_terminology(tenant.institution_type, body.locale)
-    rag_context_lines = [
-        f"- [{c['source_id']}] {c.get('title_en') or c.get('title_ar')}: {c.get('snippet', '')}"
-        for c in citations[:5]
-    ]
-    system_prompt = (
-        f"You are the bilingual Educational ERP Copilot for '{school_name}' "
-        f"(slug: {tenant.slug}, type: {tenant.institution_type}, sector: {tenant.institution_sector}). "
-        f"Use native {terms['institution_label']} terminology ({terms['learner_plural']}, {terms['instructor_plural']}, {terms['course_label']}). "
-        "NEVER use wholesale, retail, commercial trading, or inventory-invoice terminology outside the educational campus store. "
-        f"Caller role scope: {caller_scope}. Only reference facts present in the authorized live JSON snapshot below; never fabricate numbers. "
-        f"Respond concisely and clearly in {'Arabic (RTL)' if body.locale == 'ar' else 'English (LTR)'}.\n"
-        f"AUTHORIZED LIVE DB SNAPSHOT:\n{json.dumps(scoped_ctx['context_data'], ensure_ascii=False, default=str)}\n"
-        + ("Cited tenant documents:\n" + "\n".join(rag_context_lines) if rag_context_lines else "No RAG documents matched.")
+    assert agent_res.audit_record is not None
+    await _persist_ai_audit(db, agent_res.audit_record)
+    await append_session_turn(
+        db,
+        tenant_id=tenant.tenant_id,
+        user_id=current_user.user_id,
+        session_id=session_id,
+        user_text=body.prompt,
+        assistant_text=agent_res.answer,
+        provider=agent_res.provider,
+        model=agent_res.model,
+        prompt_sha256=agent_res.audit_record["prompt_sha256"],
+        citations=citations,
+        pii_redacted_count=agent_res.pii_redacted_count,
+        latency_ms=agent_res.latency_ms,
     )
-
-    try:
-        ai_res = await _SHARED_AI_ROUTER.invoke(
-            policy=cfg,
-            user_id=current_user.user_id,
-            req=AIRequest(
-                prompt=body.prompt,
-                system_instruction=system_prompt,
-                locale=body.locale,
-                endpoint_action=endpoint_action,
-                retrieved_source_ids=[c["source_id"] for c in citations],
-                conversation_history=history,
-            ),
-        )
-        assert ai_res.audit_record is not None
-        await _persist_ai_audit(db, ai_res.audit_record)
-        await append_session_turn(
-            db,
-            tenant_id=tenant.tenant_id,
-            user_id=current_user.user_id,
-            session_id=session_id,
-            user_text=body.prompt,
-            assistant_text=ai_res.text,
-            provider=ai_res.provider,
-            model=ai_res.model,
-            prompt_sha256=ai_res.audit_record["prompt_sha256"],
-            citations=citations,
-            pii_redacted_count=ai_res.pii_redacted_count,
-            latency_ms=ai_res.latency_ms,
-        )
-        await db.commit()
-        return {
-            "answer": ai_res.text,
-            "provider": ai_res.provider,
-            "model": ai_res.model,
-            "routing_policy": ai_res.routing_policy,
-            "latency_ms": ai_res.latency_ms,
-            "pii_redacted_count": ai_res.pii_redacted_count,
-            "citations": citations,
-            "maker_checker_required": False,
-            "autonomous_commit_blocked": False,
-            "configuration_required": False,
-            "prompt_sha256": ai_res.audit_record["prompt_sha256"],
-            "session_id": session_id,
-            "intent_category": intent.intent_category,
-            "intent_code": intent.intent_code,
-            "role_scope": caller_scope,
-            "institution_type": tenant.institution_type,
-            "kpi_cards": scoped_ctx["kpi_cards"],
-            "structured_tables": scoped_ctx["structured_tables"],
-            "suggested_actions": scoped_ctx["suggested_actions"],
-            "pending_action": None,
-            "starter_prompts": starter_prompts,
-            "input_mode": body.input_mode,
-        }
-    except (AIQuotaExceededError, AICircuitOpenError) as exc:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
-    except AIExternalEgressBlockedError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except Exception as exc:
-        missing_vars: list[str] = []
-        if not os.getenv("GEMINI_API_KEY", "").strip():
-            missing_vars.append("GEMINI_API_KEY")
-        if not os.getenv("OLLAMA_BASE_URL", "").strip():
-            missing_vars.append("OLLAMA_BASE_URL")
-        summary = _build_deterministic_summary(
-            school_name=school_name,
-            locale=body.locale,
-            caller_scope=caller_scope,
-            kpi_cards=scoped_ctx["kpi_cards"],
-            context_data=scoped_ctx["context_data"],
-        )
-        notice = (
-            f"ملاحظة: تعذر الوصول إلى مزوّد LLM الخارجي/المحلي حالياً ({str(exc)[:140]}). إليك القراءة المباشرة المصرح بها:\n{summary}"
-            if body.locale == "ar"
-            else f"Note: Live LLM backend is currently unreachable ({str(exc)[:140]}). Here is your authorized live snapshot:\n{summary}"
-        )
-        prompt_sha = compute_prompt_sha256(body.prompt)
-        await append_session_turn(
-            db,
-            tenant_id=tenant.tenant_id,
-            user_id=current_user.user_id,
-            session_id=session_id,
-            user_text=body.prompt,
-            assistant_text=notice,
-            provider="LIVE_SNAPSHOT",
-            model="deterministic-p17",
-            prompt_sha256=prompt_sha,
-            citations=citations,
-            pii_redacted_count=redacted.redaction_count,
-            latency_ms=int((time.perf_counter() - started) * 1000),
-        )
-        await db.commit()
-        return {
-            "answer": notice,
-            "provider": "UNCONFIGURED",
-            "model": "none",
-            "routing_policy": effective.value,
-            "latency_ms": int((time.perf_counter() - started) * 1000),
-            "pii_redacted_count": redacted.redaction_count,
-            "citations": citations,
-            "maker_checker_required": False,
-            "autonomous_commit_blocked": False,
-            "configuration_required": True,
-            "missing_env_vars": missing_vars or ["GEMINI_API_KEY", "OLLAMA_BASE_URL"],
-            "prompt_sha256": prompt_sha,
-            "session_id": session_id,
-            "intent_category": intent.intent_category,
-            "intent_code": intent.intent_code,
-            "role_scope": caller_scope,
-            "institution_type": tenant.institution_type,
-            "kpi_cards": scoped_ctx["kpi_cards"],
-            "structured_tables": scoped_ctx["structured_tables"],
-            "suggested_actions": scoped_ctx["suggested_actions"],
-            "pending_action": None,
-            "starter_prompts": starter_prompts,
-            "input_mode": body.input_mode,
-        }
+    await db.commit()
+    return {
+        "answer": agent_res.answer,
+        "provider": agent_res.provider,
+        "model": agent_res.model,
+        "routing_policy": agent_res.routing_policy,
+        "latency_ms": agent_res.latency_ms,
+        "pii_redacted_count": agent_res.pii_redacted_count,
+        "citations": citations,
+        "maker_checker_required": agent_res.maker_checker_required,
+        "requires_confirmation": agent_res.requires_confirmation,
+        "autonomous_commit_blocked": agent_res.maker_checker_required,
+        "configuration_required": agent_res.configuration_required,
+        **({"missing_env_vars": agent_res.missing_env_vars} if agent_res.missing_env_vars else {}),
+        "prompt_sha256": agent_res.audit_record["prompt_sha256"],
+        "session_id": session_id,
+        "intent_category": agent_res.intent_category,
+        "intent_code": agent_res.intent_code,
+        "role_scope": caller_scope,
+        "institution_type": tenant.institution_type,
+        "active_module": active_mod,
+        "reasoning_steps": agent_res.reasoning_steps,
+        "follow_up_suggestions": agent_res.follow_up_suggestions,
+        "tools_used": agent_res.tools_used,
+        "kpis": agent_res.kpi_cards,
+        "kpi_cards": agent_res.kpi_cards,
+        "table": agent_res.structured_tables[0] if agent_res.structured_tables else None,
+        "structured_tables": agent_res.structured_tables,
+        "suggested_actions": agent_res.suggested_actions,
+        "pending_action": agent_res.pending_action,
+        "starter_prompts": starter_prompts,
+        "input_mode": body.input_mode,
+    }
 
 
 # ------------------------------------------------------------------
@@ -1267,6 +1221,7 @@ async def voice_to_educational_intent(
         raw_loc = str(form.get("locale") or "ar").strip().lower()
         locale = "en" if raw_loc == "en" else "ar"
         module_scope = str(form.get("module_scope") or "").strip() or None
+        active_module_val = str(form.get("active_module") or module_scope or "").strip() or None
         session_id = str(form.get("session_id") or "").strip() or None
         upload = form.get("audio")
         if upload is not None and hasattr(upload, "read"):
@@ -1281,6 +1236,7 @@ async def voice_to_educational_intent(
         transcript = str(data.get("transcript") or "").strip()
         locale = "en" if str(data.get("locale") or "ar").strip().lower() == "en" else "ar"
         module_scope = str(data.get("module_scope") or "").strip() or None
+        active_module_val = str(data.get("active_module") or module_scope or "").strip() or None
         session_id = str(data.get("session_id") or "").strip() or None
         raw_b64 = str(data.get("audio_base64") or "").strip()
         if raw_b64:
@@ -1324,6 +1280,7 @@ async def voice_to_educational_intent(
         body=CopilotQueryPayload(
             prompt=transcript,
             module_scope=module_scope,
+            active_module=active_module_val,
             locale=locale,
             session_id=session_id,
             input_mode="voice",
@@ -1670,15 +1627,45 @@ async def super_admin_fleet_copilot(
     platform_actor: str = Depends(require_platform_super_admin),
 ) -> dict[str, Any]:
     started = time.perf_counter()
-    async with ControlSessionLocal() as ctrl_db:
-        fleet = await gather_super_admin_fleet_context(ctrl_db, locale=body.locale)
-
+    is_ar = body.locale != "en"
+    is_greeting = is_pure_greeting_or_smalltalk(body.prompt)
     starter_prompts = get_smart_starter_prompts("PLATFORM_CONTROL_PLANE", "PLATFORM_SUPER_ADMIN", body.locale)
+
+    fleet: dict[str, Any] | None = None
+    reasoning_steps: list[str] = []
+    if not is_greeting:
+        async with ControlSessionLocal() as ctrl_db:
+            fleet = await gather_super_admin_fleet_context(ctrl_db, locale=body.locale)
+        reasoning_steps.append(
+            "فحص أسطول المنشآت التعليمية من قاعدة التحكم المركزية (Control Plane)"
+            if is_ar
+            else "Inspected educational tenants fleet from Control Plane"
+        )
+
+    sa_follow_ups = (
+        [
+            "اعرض ملخص أسطول المنشآت التعليمية وحالتها",
+            "كم عدد الجامعات مقابل المدارس النشطة؟",
+            "هل توجد منشآت معلّقة تحتاج مراجعة؟",
+        ]
+        if is_ar
+        else [
+            "Summarize the educational tenants fleet status",
+            "How many universities vs K-12 schools are active?",
+            "Are any tenants suspended right now?",
+        ]
+    )
+
     system_prompt = (
-        "You are the Platform Super-Admin AI Copilot for EduCloud ERP (`edu-ye.online`). "
+        "You are a warm, sharp Platform Super-Admin AI Advisor for EduCloud ERP (`edu-ye.online`). "
         "Scope is STRICTLY the control plane (`erp_control_plane`). Never fabricate tenant-internal student/financial data. "
-        f"Respond concisely in {'Arabic (RTL)' if body.locale == 'ar' else 'English (LTR)'}.\n"
-        f"CONTROL-PLANE FLEET SNAPSHOT:\n{json.dumps(fleet, ensure_ascii=False, default=str)}"
+        + (
+            "This is a greeting — respond warmly in 2 concise sentences and invite fleet questions without dumping KPIs.\n"
+            if is_greeting
+            else f"Analyze the fleet snapshot below clearly and explain notable patterns.\nCONTROL-PLANE FLEET SNAPSHOT:\n{json.dumps(fleet, ensure_ascii=False, default=str)}\n"
+        )
+        + f"Respond naturally in {'Arabic (RTL)' if is_ar else 'English (LTR)'}. "
+        "Append 2-3 follow-up suggestions inside <<<FOLLOW_UPS>>> [\"...\"] <<<END_FOLLOW_UPS>>>."
     )
     policy = TenantAIPolicyConfig(
         tenant_id="platform",
@@ -1686,6 +1673,9 @@ async def super_admin_fleet_copilot(
         routing_policy=AIRoutingPolicy.HYBRID_FALLBACK,
         gemini_model=os.getenv("GEMINI_DEFAULT_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL,
     )
+    kpis_out = [] if is_greeting else (fleet["kpi_cards"] if fleet else [])
+    tables_out = [] if is_greeting else (fleet["structured_tables"] if fleet else [])
+    actions_out = [] if is_greeting else (fleet["suggested_actions"] if fleet else [])
     try:
         ai_res = await _SHARED_AI_ROUTER.invoke(
             policy=policy,
@@ -1698,8 +1688,9 @@ async def super_admin_fleet_copilot(
                 conversation_history=(body.conversation_history or [])[-8:],
             ),
         )
+        clean_ans, parsed_fups = _extract_follow_ups_from_text(ai_res.text)
         return {
-            "answer": ai_res.text,
+            "answer": clean_ans or ai_res.text,
             "provider": ai_res.provider,
             "model": ai_res.model,
             "routing_policy": ai_res.routing_policy,
@@ -1707,30 +1698,49 @@ async def super_admin_fleet_copilot(
             "pii_redacted_count": ai_res.pii_redacted_count,
             "role_scope": "PLATFORM_SUPER_ADMIN",
             "cross_tenant_db_accessed": False,
-            "kpi_cards": fleet["kpi_cards"],
-            "structured_tables": fleet["structured_tables"],
-            "suggested_actions": fleet["suggested_actions"],
+            "requires_confirmation": False,
+            "reasoning_steps": reasoning_steps,
+            "follow_up_suggestions": parsed_fups if len(parsed_fups) >= 2 else sa_follow_ups,
+            "kpis": kpis_out,
+            "kpi_cards": kpis_out,
+            "table": tables_out[0] if tables_out else None,
+            "structured_tables": tables_out,
+            "suggested_actions": actions_out,
             "starter_prompts": starter_prompts,
             "pending_action": None,
         }
     except Exception as exc:
-        summary = (
-            f"ملخص أسطول المنصة: إجمالي المنشآت ({fleet['total_tenants']})، النشطة ({fleet['active_tenants']})، المعلّقة ({fleet['suspended_tenants']})، مشرفو المنصة ({fleet['platform_admins']})."
-            if body.locale == "ar"
-            else f"Control-plane fleet summary: Total={fleet['total_tenants']}, Active={fleet['active_tenants']}, Suspended={fleet['suspended_tenants']}, Platform Admins={fleet['platform_admins']}."
-        )
+        if is_greeting:
+            summary = (
+                "أهلاً بك في لوحة التحكم المركزية لمنصة EduCloud! يسعدني مساعدتك في متابعة أسطول المنشآت التعليمية أو الاشتراكات أو صحة المنصة."
+                if is_ar
+                else "Hello! Welcome to the EduCloud Control Plane — happy to help you review the institutions fleet, subscriptions, or platform health."
+            )
+        else:
+            assert fleet is not None
+            summary = (
+                f"ملخص أسطول المنصة: إجمالي المنشآت ({fleet['total_tenants']})، النشطة ({fleet['active_tenants']})، المعلّقة ({fleet['suspended_tenants']})، مشرفو المنصة ({fleet['platform_admins']})."
+                if is_ar
+                else f"Control-plane fleet summary: Total={fleet['total_tenants']}, Active={fleet['active_tenants']}, Suspended={fleet['suspended_tenants']}, Platform Admins={fleet['platform_admins']}."
+            )
+            summary = f"{summary} (LLM fallback: {str(exc)[:100]})"
         return {
-            "answer": f"{summary} (LLM fallback: {str(exc)[:100]})",
+            "answer": summary,
             "provider": "LIVE_SNAPSHOT",
-            "model": "control-plane-p17",
+            "model": "control-plane-p17.2",
             "routing_policy": AIRoutingPolicy.HYBRID_FALLBACK.value,
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "pii_redacted_count": 0,
             "role_scope": "PLATFORM_SUPER_ADMIN",
             "cross_tenant_db_accessed": False,
-            "kpi_cards": fleet["kpi_cards"],
-            "structured_tables": fleet["structured_tables"],
-            "suggested_actions": fleet["suggested_actions"],
+            "requires_confirmation": False,
+            "reasoning_steps": reasoning_steps,
+            "follow_up_suggestions": sa_follow_ups,
+            "kpis": kpis_out,
+            "kpi_cards": kpis_out,
+            "table": tables_out[0] if tables_out else None,
+            "structured_tables": tables_out,
+            "suggested_actions": actions_out,
             "starter_prompts": starter_prompts,
             "pending_action": None,
         }

@@ -87,7 +87,14 @@ export interface NextCopilotQueryResponse {
   intent_code?: string;
   role_scope?: string;
   institution_type?: string;
+  active_module?: string;
+  reasoning_steps?: string[];
+  follow_up_suggestions?: string[];
+  tools_used?: string[];
+  requires_confirmation?: boolean;
+  kpis?: NextCopilotKpiCard[];
   kpi_cards?: NextCopilotKpiCard[];
+  table?: NextCopilotTable | null;
   structured_tables?: NextCopilotTable[];
   suggested_actions?: NextCopilotSuggestedAction[];
   pending_action?: NextCopilotPendingAction | null;
@@ -138,6 +145,7 @@ export async function updateAiPolicyApi(payload: {
 export async function queryAiCopilotApi(payload: {
   prompt: string;
   module_scope?: string;
+  active_module?: string;
   locale: "ar" | "en";
   session_id?: string | null;
   input_mode?: "text" | "voice";
@@ -188,6 +196,7 @@ export async function sendAiVoiceIntentApi(
         audio_mime_type?: string;
         locale: "ar" | "en";
         module_scope?: string;
+        active_module?: string;
         session_id?: string | null;
       },
 ): Promise<NextCopilotQueryResponse> {

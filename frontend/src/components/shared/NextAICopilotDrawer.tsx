@@ -53,7 +53,172 @@ interface ChatMessage {
   tables?: NextCopilotTable[];
   suggestedActions?: NextCopilotSuggestedAction[];
   pendingAction?: NextCopilotPendingAction | null;
+  reasoningSteps?: string[];
+  followUpSuggestions?: string[];
   multimodal?: NextCopilotMultimodalResponse["multimodal_extraction"] | null;
+}
+
+const THINKING_PHRASES_AR = [
+  "يحلل سياق السؤال والشاشة الحالية...",
+  "يفحص البيانات المباشرة ويستنتج الإجابة...",
+  "يربط النتائج ويصيغ التوصيات...",
+];
+
+const THINKING_PHRASES_EN = [
+  "Analyzing your question & active screen...",
+  "Inspecting authorized live records...",
+  "Synthesizing cross-module insights...",
+];
+
+const ACTIVE_MODULE_LABELS: Record<string, { ar: string; en: string }> = {
+  admissions: { ar: "القبول والتسجيل", en: "Admissions" },
+  university_admissions: { ar: "القبول الجامعي", en: "University Admissions" },
+  students: { ar: "شؤون الطلاب", en: "Students" },
+  finance: { ar: "المالية والرسوم", en: "Finance & Tuition" },
+  budget_vs_actual: { ar: "الموازنة مقابل الفعلي", en: "Budget vs Actual" },
+  timetable: { ar: "الجداول والاختبارات (P11)", en: "Timetable & Exams (P11)" },
+  timetabling_p11: { ar: "الجداول والاختبارات (P11)", en: "Timetable & Exams (P11)" },
+  clearance_release: { ar: "إخلاء الطرف (P12)", en: "Clearance (P12)" },
+  student_affairs: { ar: "شؤون الطلاب والإخلاء", en: "Student Affairs" },
+  assets_maintenance: { ar: "الأصول والصيانة (P15)", en: "Assets & Maintenance (P15)" },
+  assets_p15: { ar: "الأصول والصيانة (P15)", en: "Assets & Maintenance (P15)" },
+  hr: { ar: "الموارد البشرية والرواتب (P14)", en: "HR & Payroll (P14)" },
+  hr_payroll: { ar: "الموارد البشرية والرواتب (P14)", en: "HR & Payroll (P14)" },
+  online_learning: { ar: "التعلم الإلكتروني", en: "LMS" },
+  academics: { ar: "الأكاديمي والدرجات", en: "Academics" },
+  overview: { ar: "نظرة عامة", en: "Overview" },
+  fleet: { ar: "أسطول المنشآت", en: "Institutions Fleet" },
+  general: { ar: "لوحة التحكم", en: "Dashboard" },
+};
+
+function getModuleDisplayLabel(mod: string, isAr: boolean): string {
+  const key = (mod || "general").toLowerCase();
+  const hit = ACTIVE_MODULE_LABELS[key];
+  if (hit) return isAr ? hit.ar : hit.en;
+  return key.replace(/[_-]+/g, " ");
+}
+
+function renderCopilotInline(text: string): React.ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/g).map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={i} className="font-bold text-slate-950 dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={i}
+          className="rounded bg-black/10 px-1 py-0.5 font-mono text-[0.9em] dark:bg-white/15"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2 && !part.startsWith("**")) {
+      return (
+        <em key={i} className="italic">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+function renderCopilotMarkdown(text: string): React.ReactNode {
+  const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+  const blocks: React.ReactNode[] = [];
+  let paras: string[] = [];
+  let ulItems: string[] = [];
+  let olItems: string[] = [];
+
+  const flushP = (k: string) => {
+    if (!paras.length) return;
+    const joined = paras.join("\n").trim();
+    paras = [];
+    if (joined) {
+      blocks.push(
+        <p key={k} dir="auto" style={{ unicodeBidi: "plaintext" }} className="whitespace-pre-wrap break-words leading-relaxed">
+          {renderCopilotInline(joined)}
+        </p>,
+      );
+    }
+  };
+  const flushUl = (k: string) => {
+    if (!ulItems.length) return;
+    const items = [...ulItems];
+    ulItems = [];
+    blocks.push(
+      <ul key={k} className="list-disc space-y-1 ps-4 marker:text-indigo-500 dark:marker:text-indigo-400">
+        {items.map((it, idx) => (
+          <li key={idx} dir="auto" style={{ unicodeBidi: "plaintext" }} className="break-words leading-relaxed">
+            {renderCopilotInline(it)}
+          </li>
+        ))}
+      </ul>,
+    );
+  };
+  const flushOl = (k: string) => {
+    if (!olItems.length) return;
+    const items = [...olItems];
+    olItems = [];
+    blocks.push(
+      <ol key={k} className="list-decimal space-y-1 ps-5 marker:font-semibold marker:text-indigo-600 dark:marker:text-indigo-400">
+        {items.map((it, idx) => (
+          <li key={idx} dir="auto" style={{ unicodeBidi: "plaintext" }} className="break-words leading-relaxed">
+            {renderCopilotInline(it)}
+          </li>
+        ))}
+      </ol>,
+    );
+  };
+
+  lines.forEach((line, idx) => {
+    const t = line.trim();
+    if (!t) {
+      flushP(`p_${idx}`);
+      flushUl(`ul_${idx}`);
+      flushOl(`ol_${idx}`);
+      return;
+    }
+    const hMatch = t.match(/^#{1,3}\s+(.+)$/);
+    if (hMatch) {
+      flushP(`p_${idx}`);
+      flushUl(`ul_${idx}`);
+      flushOl(`ol_${idx}`);
+      blocks.push(
+        <h4 key={`h_${idx}`} dir="auto" style={{ unicodeBidi: "plaintext" }} className="pt-1 text-[12px] font-bold text-slate-900 dark:text-slate-100">
+          {renderCopilotInline(hMatch[1])}
+        </h4>,
+      );
+      return;
+    }
+    const ulMatch = t.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      flushP(`p_${idx}`);
+      flushOl(`ol_${idx}`);
+      ulItems.push(ulMatch[1]);
+      return;
+    }
+    const olMatch = t.match(/^\d+[.)]\s+(.+)$/);
+    if (olMatch) {
+      flushP(`p_${idx}`);
+      flushUl(`ul_${idx}`);
+      olItems.push(olMatch[1]);
+      return;
+    }
+    flushUl(`ul_${idx}`);
+    flushOl(`ol_${idx}`);
+    paras.push(line);
+  });
+
+  flushP("p_end");
+  flushUl("ul_end");
+  flushOl("ol_end");
+  return <div className="space-y-1.5">{blocks}</div>;
 }
 
 interface SpeechRecognitionInstanceLike {
@@ -215,6 +380,8 @@ export function NextAICopilotDrawer({
   );
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
+  const [thinkingIdx, setThinkingIdx] = useState(0);
+  const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
   const [proposalStates, setProposalStates] = useState<Record<string, ProposalUiState>>({});
 
@@ -299,6 +466,19 @@ export function NextAICopilotDrawer({
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
+
+  // Cycle contextual live thinking cues while awaiting agent response
+  useEffect(() => {
+    if (!loading) {
+      setThinkingIdx(0);
+      return;
+    }
+    const phrases = isAr ? THINKING_PHRASES_AR : THINKING_PHRASES_EN;
+    const timer = window.setInterval(() => {
+      setThinkingIdx((prev) => (prev + 1) % phrases.length);
+    }, 1600);
+    return () => window.clearInterval(timer);
+  }, [loading, isAr]);
 
   const stopAudioPlayback = useCallback(() => {
     ttsPlaySeqRef.current += 1;
@@ -644,9 +824,11 @@ export function NextAICopilotDrawer({
             id: replyId,
             role: "assistant",
             text: res.answer,
-            kpiCards: res.kpi_cards,
+            kpiCards: res.kpi_cards || res.kpis,
             tables: res.structured_tables,
             suggestedActions: res.suggested_actions,
+            reasoningSteps: res.reasoning_steps,
+            followUpSuggestions: res.follow_up_suggestions,
             meta: `${formatProviderBadge(res.provider, routingPolicy, liveGemini, isAr)} · ${res.model || "control-plane"} · Control Plane`,
           },
         ]);
@@ -680,11 +862,13 @@ export function NextAICopilotDrawer({
                 transcript: cleaned,
                 locale,
                 module_scope: activeModule,
+                active_module: activeModule,
                 session_id: sessionId,
               })
             : await queryAiCopilotApi({
                 prompt: cleaned,
                 module_scope: activeModule,
+                active_module: activeModule,
                 locale,
                 session_id: sessionId,
                 input_mode: "text",
@@ -711,10 +895,12 @@ export function NextAICopilotDrawer({
             makerChecker: res.maker_checker_required,
             rbacBlocked: Boolean(res.rbac_blocked),
             configRequired: Boolean(res.configuration_required),
-            kpiCards: res.kpi_cards,
+            kpiCards: res.kpi_cards || res.kpis,
             tables: res.structured_tables,
             suggestedActions: res.suggested_actions,
             pendingAction: res.pending_action || null,
+            reasoningSteps: res.reasoning_steps,
+            followUpSuggestions: res.follow_up_suggestions,
             meta: `${formatProviderBadge(res.provider, res.routing_policy || routingPolicy, liveGemini, isAr)} · ${res.model || ""} · PII: ${res.pii_redacted_count ?? 0}`,
           },
         ]);
@@ -812,6 +998,7 @@ export function NextAICopilotDrawer({
             fd.append("audio", blob, "voice-command.webm");
             fd.append("locale", locale);
             fd.append("module_scope", activeModule);
+            fd.append("active_module", activeModule);
             if (sessionId) fd.append("session_id", sessionId);
             setLoading(true);
             try {
@@ -825,10 +1012,12 @@ export function NextAICopilotDrawer({
                   id: replyId,
                   role: "assistant",
                   text: res.answer,
-                  kpiCards: res.kpi_cards,
+                  kpiCards: res.kpi_cards || res.kpis,
                   tables: res.structured_tables,
                   suggestedActions: res.suggested_actions,
                   pendingAction: res.pending_action || null,
+                  reasoningSteps: res.reasoning_steps,
+                  followUpSuggestions: res.follow_up_suggestions,
                   meta: `${formatProviderBadge(res.provider, routingPolicy, liveGemini, isAr)} · STT`,
                 },
               ]);
@@ -950,6 +1139,7 @@ export function NextAICopilotDrawer({
     }
     setSessionId(null);
     setProposalStates({});
+    setExpandedReasoning({});
     setMessages([makeWelcome()]);
     showToast(isAr ? "تم بدء محادثة جديدة." : "Started a fresh conversation.");
   }
@@ -999,7 +1189,7 @@ export function NextAICopilotDrawer({
             </div>
             <p className="mt-0.5 text-[10px] text-slate-500">
               {routingPolicy} · {isAr ? "تنقيح PII مفعّل" : "PII Gate ON"}
-              {roleScope ? ` · ${roleScope}` : ""} · {activeModule}
+              {roleScope ? ` · ${roleScope}` : ""} · {getModuleDisplayLabel(activeModule, isAr)}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -1075,14 +1265,16 @@ export function NextAICopilotDrawer({
 
         {/* Messages */}
         <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
-          {messages.map((m) => {
+          {messages.map((m, msgIdx) => {
             const propState = m.pendingAction ? proposalStates[m.pendingAction.proposal_id] : undefined;
+            const isLatestAssistant = m.role === "assistant" && msgIdx === messages.length - 1;
+            const showReasoningOpen = Boolean(expandedReasoning[m.id]);
             return (
               <div
                 key={m.id}
-                className={`rounded-xl p-3 leading-relaxed whitespace-pre-line ${
+                className={`rounded-xl p-3 text-[12.5px] leading-relaxed ${
                   m.role === "user"
-                    ? "ms-10 bg-indigo-600 text-white"
+                    ? "ms-10 whitespace-pre-line bg-indigo-600 text-white"
                     : m.rbacBlocked
                       ? "me-3 border border-rose-300 bg-rose-50 text-rose-950 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-100"
                       : m.configRequired
@@ -1090,9 +1282,44 @@ export function NextAICopilotDrawer({
                         : "me-3 border border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 }`}
               >
+                {/* Collapsible Reasoning Steps Chip */}
+                {m.role === "assistant" && m.reasoningSteps && m.reasoningSteps.length > 0 && (
+                  <div className="mb-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedReasoning((prev) => ({
+                          ...prev,
+                          [m.id]: !prev[m.id],
+                        }))
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 transition hover:bg-indigo-50 dark:border-indigo-500/40 dark:bg-slate-900 dark:text-indigo-200 dark:hover:bg-indigo-950/50"
+                    >
+                      <span>🧠</span>
+                      <span>
+                        {isAr
+                          ? `خطوات التحليل والاستنتاج (${m.reasoningSteps.length})`
+                          : `Reasoning Steps (${m.reasoningSteps.length})`}
+                      </span>
+                      <span className="opacity-70">{showReasoningOpen ? "▲" : "▼"}</span>
+                    </button>
+                    {showReasoningOpen && (
+                      <ol className="mt-1.5 list-decimal space-y-1 rounded-lg border border-indigo-100 bg-white/90 py-2 pe-3 ps-7 text-[11px] text-slate-700 dark:border-indigo-500/30 dark:bg-slate-900/70 dark:text-slate-200">
+                        {m.reasoningSteps.map((stepText, si) => (
+                          <li key={si} className="leading-snug">
+                            {stepText}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-start gap-1.5">
                   {m.inputMode === "voice" && <span className="shrink-0">🎤</span>}
-                  <div className="min-w-0 flex-1">{m.text}</div>
+                  <div className="min-w-0 flex-1">
+                    {m.role === "assistant" ? renderCopilotMarkdown(m.text) : m.text}
+                  </div>
                 </div>
 
                 {/* KPI Mini-Cards */}
@@ -1291,12 +1518,39 @@ export function NextAICopilotDrawer({
                 )}
 
                 {m.role !== "assistant" && m.meta && <div className="mt-1.5 font-mono text-[10px] opacity-65">{m.meta}</div>}
+
+                {/* Interactive Conversational Follow-Up Reply Pills */}
+                {isLatestAssistant && !loading && m.followUpSuggestions && m.followUpSuggestions.length > 0 && (
+                  <div className="mt-2.5 border-t border-slate-200/60 pt-2 dark:border-slate-700/60">
+                    <div className="mb-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      {isAr ? "متابعة الحوار:" : "Continue conversation:"}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {m.followUpSuggestions.map((sugg, sIdx) => (
+                        <button
+                          key={sIdx}
+                          type="button"
+                          onClick={() => void submitPrompt(sugg, "text")}
+                          className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50/80 px-2.5 py-1 text-[11px] font-semibold text-violet-800 transition hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-950/40 dark:text-violet-200 dark:hover:bg-violet-900/50"
+                        >
+                          <span className="text-[10px]">💬</span>
+                          <span>{sugg}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
           {loading && (
-            <div className="me-8 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-slate-500 dark:border-slate-700 dark:bg-slate-800">
-              {isAr ? "جاري التحليل واستدعاء السياق المصرح به..." : "Analyzing authorized context..."}
+            <div className="me-8 flex items-center gap-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3.5 py-2.5 text-xs font-semibold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-200">
+              <span className="flex items-center gap-1">
+                <span className="inline-block h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:0ms]" />
+                <span className="inline-block h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:150ms]" />
+                <span className="inline-block h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:300ms]" />
+              </span>
+              <span>{(isAr ? THINKING_PHRASES_AR : THINKING_PHRASES_EN)[thinkingIdx]}</span>
             </div>
           )}
           <div ref={chatEndRef} />

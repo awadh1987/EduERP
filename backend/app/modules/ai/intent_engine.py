@@ -138,17 +138,138 @@ def get_sector_terminology(institution_type: str | None, locale: str = "ar") -> 
 
 
 # ------------------------------------------------------------------
+# Active UI Module Labels (Screen Awareness)
+# ------------------------------------------------------------------
+_ACTIVE_MODULE_LABELS: dict[str, tuple[str, str]] = {
+    "admissions": ("القبول والتسجيل", "Admissions & Registration"),
+    "university_admissions": ("القبول الجامعي", "University Admissions"),
+    "group_executive": ("القيادة التنفيذية للمجموعة", "Executive Group Overview"),
+    "students": ("شؤون الطلاب", "Student Affairs"),
+    "academic_grades": ("الصفوف والمراحل الدراسية", "Grades & Programs"),
+    "subjects_studio": ("استوديو المواد والمقررات", "Subjects Studio"),
+    "attendance": ("الحضور والغياب", "Attendance & Biometrics"),
+    "nursery_care": ("رعاية الروضة والحضانة", "Nursery Care Log"),
+    "timetable": ("الجداول وتسكين الاختبارات", "Timetable & Exam Seating"),
+    "timetabling_p11": ("الجداول وتسكين الاختبارات (P11)", "Timetable & Exam Seating (P11)"),
+    "gradebook": ("دفتر الدرجات", "Gradebook"),
+    "curricula": ("المناهج والتوصيف", "Curricula Studio"),
+    "remote_exams": ("الاختبارات والمراقبة عن بُعد", "Remote Exams & Proctoring"),
+    "online_learning": ("التعلم الإلكتروني (LMS)", "Online Learning (LMS)"),
+    "live_classrooms": ("الفصول الافتراضية", "Live Classrooms"),
+    "video_studio": ("استوديو الفيديو التعليمي", "Video Media Studio"),
+    "lms_insights": ("تحليلات التعلم الإلكتروني", "LMS Analytics"),
+    "finance": ("المالية والرسوم الدراسية", "Finance & Tuition"),
+    "budget_vs_actual": ("الموازنة التقديرية مقابل الفعلي", "Budget vs. Actual"),
+    "shareholders_equity": ("حقوق الملكية والمساهمين", "Shareholders & Equity"),
+    "clearance_release": ("إخلاء الطرف والوثائق (P12)", "Digital Clearance & Release (P12)"),
+    "student_affairs": ("شؤون الطلاب وإخلاء الطرف", "Student Affairs & Clearance"),
+    "assets_maintenance": ("الأصول والعهد والصيانة (P15)", "Assets, Custody & Maintenance (P15)"),
+    "assets_p15": ("الأصول والعهد والصيانة (P15)", "Assets, Custody & Maintenance (P15)"),
+    "hr": ("الموارد البشرية والرواتب (P14)", "HR, Workload & Payroll (P14)"),
+    "hr_payroll": ("الموارد البشرية والرواتب (P14)", "HR, Workload & Payroll (P14)"),
+    "library": ("المكتبة والإعارة", "Library & Circulation"),
+    "transport": ("النقل المدرسي والحافلات", "Transport & Bus Fleet"),
+    "security_p10": ("الأمن وتصاريح البوابات (P10)", "Campus Security & Gate Passes (P10)"),
+    "communications": ("التواصل والإشعارات", "Communications"),
+    "approvals": ("بوابة الاعتمادات (Maker-Checker)", "Approvals Hub (Maker-Checker)"),
+    "reports": ("التقارير والتحليلات", "Reports & Analytics"),
+    "branding": ("الهوية البصرية", "Branding"),
+    "cms": ("إدارة الموقع والبوابة", "CMS & Portal"),
+    "templates": ("قوالب الوثائق والـ PDF", "Document Templates"),
+    "backups": ("النسخ الاحتياطي", "Backups"),
+    "overview": ("نظرة عامة", "Overview"),
+    "academics": ("الأكاديمي والدرجات", "Academics & Grades"),
+    "fleet": ("أسطول المنشآت التعليمية", "Institutions Fleet"),
+    "billing_plans": ("الفوترة والباقات", "Billing & Plans"),
+    "health_backups": ("صحة النظام والنسخ", "System Health & Backups"),
+    "audit_logs": ("سجل التدقيق", "Audit Logs"),
+    "general": ("لوحة التحكم", "Dashboard"),
+}
+
+
+def get_active_module_label(active_module: str | None, locale: str = "ar") -> str:
+    key = (active_module or "general").strip().lower()
+    pair = _ACTIVE_MODULE_LABELS.get(key)
+    if pair:
+        return pair[0] if locale != "en" else pair[1]
+    clean = key.replace("_", " ").replace("-", " ").strip()
+    return clean.title() if clean else ("لوحة التحكم" if locale != "en" else "Dashboard")
+
+
+# ------------------------------------------------------------------
 # Structured Intent Classification
 # ------------------------------------------------------------------
 @dataclass
 class IntentDecision:
-    intent_category: str  # READ_ONLY_QUERY | NAVIGATION | MUTATION_PROPOSAL
+    intent_category: str  # CONVERSATIONAL | READ_ONLY_QUERY | NAVIGATION | SLOT_FILLING_CLARIFICATION | MUTATION_PROPOSAL
     intent_code: str
     rbac_firewall_triggered: bool = False
     firewall_reason_ar: str = ""
     firewall_reason_en: str = ""
     proposal_spec: dict[str, Any] | None = None
     extracted_entities: dict[str, Any] = field(default_factory=dict)
+
+
+_GREETING_EXACT_TOKENS_RE = re.compile(
+    r"(?iu)^(?:\s|"
+    r"مرحبا|مرحباً|اهلا|أهلا|أهلاً|وسهلا|سهلا|هلا|حياك|الله|السلام|عليكم|ورحمة|وبركاته|"
+    r"صباح|مساء|الخير|النور|كيف|حالك|كيفك|شلونك|أخبارك|اخبارك|عامل|إيه|ايه|بخير|"
+    r"شكرا|شكراً|جزيلا|جزيلاً|مشكور|يعطيك|العافية|تسلم|يا|صديقي|عزيزي|مساعد|ذكي|معلم|"
+    r"hello|hi|hey|good|morning|afternoon|evening|how|are|you|whats|what's|up|there|"
+    r"thanks|thank|cheers|welcome|salaam|salam|marhaba|ahlan|"
+    r"[!.,،؟?؛;:\-…😊👋🙏]"
+    r")+$"
+)
+
+_DATA_OR_ACTION_GUARD_RE = re.compile(
+    r"(?i)(?:رسوم|أقساط|تحصيل|فواتير|رواتب|ميزان|معدل|درجات|حضور|غياب|حرمان|مقعد|قاعة|اختبار|امتحان|"
+    r"إخلاء|صيانة|بلاغ|عطل|مخزن|مخزون|حافلة|نقل|مكتبة|طلاب|طالب|معلم|جدول|تعارض|اعتماد|قبول|تسجيل|تذكير|تقرير|ملخص|تحليل|"
+    r"fee|tuition|invoice|collection|overdue|revenue|payroll|salary|bank|grade|gpa|attendance|absent|exam|seat|hall|room|"
+    r"clearance|hold|maintenance|ticket|broken|faulty|store|stock|bus|transport|library|student|teacher|timetable|schedule|clash|"
+    r"approval|admission|enrollment|reminder|report|summary|analyz|quiz|draft|reprobe|propose|open|send|create|show|list|check|what|why|how many)"
+)
+
+_COMPLEX_ANALYTICAL_RE = re.compile(
+    r"(?i)(?:لماذا|ليش|سبب|أسباب|اسباب|حلّل|حلل|تحليل|قارن|مقارنة|جاهزية|اختناق|اختناقات|مشكلة|مشاكل|عجز|تأخر|تشخيص|"
+    r"ربط|تأثير|خطة|توصية|توصيات|مخاطر|أولويات|أولوية|"
+    r"\b(?:why|reason|root\s*cause|analyz|compare|readiness|bottleneck|diagnos|cross[- ]?module|impact|recommend|risk|priorit|gap|audit)\b)"
+)
+
+
+def is_pure_greeting_or_smalltalk(prompt: str) -> bool:
+    """Returns True strictly for short greetings, pleasantries, or thank-yous without data/action intent."""
+    raw = (prompt or "").strip()
+    if not raw:
+        return False
+    words = raw.split()
+    if len(words) > 7 or len(raw) > 64:
+        return False
+    if _DATA_OR_ACTION_GUARD_RE.search(raw):
+        return False
+    return bool(_GREETING_EXACT_TOKENS_RE.match(raw))
+
+
+def is_complex_analytical_query(prompt: str) -> bool:
+    """Routes multi-step, root-cause, readiness, or cross-module questions to the complex reasoning model."""
+    raw = (prompt or "").strip()
+    if not raw:
+        return False
+    if _COMPLEX_ANALYTICAL_RE.search(raw):
+        return True
+    # Multi-clause Arabic/English queries asking across more than one module
+    clause_hits = sum(
+        1
+        for pat in (
+            r"(?i)(?:رسوم|تحصيل|فواتير|fee|tuition|collection|invoice)",
+            r"(?i)(?:اختبار|قاع|مقعد|جدول|exam|seat|timetable|schedule)",
+            r"(?i)(?:إخلاء|موانع|clearance|hold)",
+            r"(?i)(?:صيانة|مخزن|مخزون|maintenance|stock|asset)",
+            r"(?i)(?:رواتب|نصاب|payroll|quorum|workload)",
+            r"(?i)(?:قبول|تسجيل|طلاب|admission|enrollment|students)",
+        )
+        if re.search(pat, raw)
+    )
+    return clause_hits >= 2 or len(raw) > 160
 
 
 _READONLY_PREFIXES_AR = (
@@ -230,36 +351,367 @@ _PDF_ACTION_RE = re.compile(
 )
 
 
-def _extract_room_hint(prompt: str) -> str:
-    m = re.search(r"(?:قاعة|معمل|مختبر|غرفة|room|hall|lab)\s*[:#\-]?\s*([A-Za-z0-9\u0660-\u0669\-]{1,16})", prompt, re.IGNORECASE)
+def _extract_room_hint(prompt: str) -> str | None:
+    raw_text = (prompt or "").translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    # Prefer explicit room/hall/lab label with alphanumeric code (e.g. "قاعة EXAM-101", "Room LAB-2", "قاعة 101")
+    m = re.search(
+        r"(?:قاعة|معمل|مختبر|غرفة|صف|مدرج|room|hall|lab)\s*[:#\-]?\s*([A-Za-z][A-Za-z0-9\-_]{0,16}|[0-9]{1,5}[A-Za-z0-9\-_]{0,8})",
+        raw_text,
+        re.IGNORECASE,
+    )
     if m:
-        raw = m.group(1)
-        # Convert Arabic-Indic digits to ASCII
-        raw = raw.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
-        return raw.upper()
-    m2 = re.search(r"\b(\d{3,4})\b", prompt)
+        cand = m.group(1).strip().strip(".,،؟?!")
+        if cand.lower() not in {"دراسية", "دراسي", "للاختبار", "اختبار", "محاضرات", "الاجتماعات", "المختبر", "study", "class", "exam", "the", "a", "an", "for", "with", "issue"}:
+            return cand.upper()
+    # Explicit hyphenated code like EXAM-101, LAB-2, HALL-B3, A-204
+    m_code = re.search(r"\b([A-Za-z]{1,8}-[A-Za-z0-9]{1,8})\b", raw_text)
+    if m_code:
+        cand_code = m_code.group(1).upper()
+        if not cand_code.startswith(("STU-", "ADM-", "CLR-", "INV-", "TKT-", "SKU-", "PR-")):
+            return cand_code
+    # Standalone 3-4 digit room number
+    m2 = re.search(r"\b(\d{3,4})\b", raw_text)
     if m2:
         return m2.group(1)
-    return "101"
+    return None
 
 
-def _extract_issue_category(prompt: str) -> str:
+def _extract_issue_category(prompt: str) -> str | None:
     p = (prompt or "").lower()
     if any(k in p for k in ("تكييف", "مكيف", "تبريد", "ac", "hvac", "air condition")):
         return "AC_HVAC"
-    if any(k in p for k in ("بروجكتر", "عارض", "شاشة", "projector", "screen", "display")):
+    if any(k in p for k in ("بروجكتر", "عارض", "شاشة", "سبورة ذكية", "projector", "screen", "display", "smartboard")):
         return "PROJECTOR"
-    if any(k in p for k in ("كهرب", "إنارة", "إضاءة", "إفياش", "electric", "light", "power")):
+    if any(k in p for k in ("كهرب", "إنارة", "إضاءة", "اضاءة", "إفياش", "فيش", "لمبة", "electric", "light", "power", "socket")):
         return "ELECTRICAL"
-    if any(k in p for k in ("مختبر", "معمل", "جهاز", "lab", "microscope", "instrument")):
+    if any(k in p for k in ("مختبر", "معمل", "جهاز", "مجهر", "lab", "microscope", "instrument")):
         return "LAB_INSTRUMENT"
-    if any(k in p for k in ("سباك", "مياه", "تسرب", "plumb", "water", "leak")):
+    if any(k in p for k in ("سباك", "مياه", "ماء", "تسرب", "حمام", "مغسلة", "plumb", "water", "leak", "pipe")):
         return "PLUMBING"
-    if any(k in p for k in ("إنترنت", "شبكة", "واي فاي", "حاسوب", "network", "wifi", "computer", "it")):
+    if any(k in p for k in ("إنترنت", "انترنت", "شبكة", "واي فاي", "حاسوب", "كمبيوتر", "راوتر", "network", "wifi", "computer", "router")):
         return "IT_NETWORK"
-    if any(k in p for k in ("كرسي", "طاولة", "باب", "أثاث", "furniture", "chair", "desk", "door")):
+    if any(k in p for k in ("كرسي", "كراسي", "طاولة", "مقعد", "باب", "شباك", "نافذة", "أثاث", "furniture", "chair", "desk", "door", "window")):
         return "FURNITURE"
-    return "AC_HVAC"
+    if any(k in p for k in ("عطل", "خربان", "مكسور", "تالف", "لا يعمل", "معطل", "صوت", "broken", "faulty", "damaged", "not working", "repair", "malfunction", "defect")):
+        return "GENERAL_MAINTENANCE"
+    return None
+
+
+def _extract_quiz_subject(prompt: str) -> str | None:
+    raw = (prompt or "").strip()
+    m = re.search(
+        r"(?:في\s+مادة|في\s+مقرر|لمادة|لمقرر|مادة|مقرر|حول|عن|in\s+subject|for\s+subject|for\s+course|about|in|on)\s+([^\n,.;!?؟]{2,45})",
+        raw,
+        re.IGNORECASE,
+    )
+    if m:
+        cand = m.group(1).strip().strip(".,،؟?!")
+        if cand and cand.lower() not in {"اختبار", "قصير", "مسودة", "كويز", "a", "an", "the", "short", "quiz"}:
+            return cand
+    return None
+
+
+def _extract_fee_cohort(prompt: str) -> str | None:
+    raw = (prompt or "").strip()
+    m = re.search(
+        r"(?:لطلاب|طلاب|للمتدربين|المتدربين|لأولياء\s*الأمور|أولياء\s*الأمور|المستوى|الصف|level|grade|for\s+overdue)\s+([^\n,.;!?؟]{2,40})",
+        raw,
+        re.IGNORECASE,
+    )
+    if m:
+        cand = m.group(0).strip().strip(".,،؟?!")
+        if len(cand) >= 4:
+            return cand
+    if any(k in raw.lower() for k in ("المتأخرين", "المتأخرة", "overdue", "unpaid", "جميع", "all")):
+        return "الطلاب المتأخرون" if re.search(r"[\u0600-\u06FF]", raw) else "Overdue students"
+    return None
+
+
+def _build_proposal_spec(
+    action_kind: str,
+    slots: dict[str, Any],
+    raw_prompt: str,
+    locale: str = "ar",
+) -> dict[str, Any]:
+    lowered = (raw_prompt or "").lower()
+    if action_kind == "OPEN_MAINTENANCE_TICKET":
+        room_code = str(slots["room_code"])
+        category = str(slots["issue_category"])
+        issue_desc = str(slots.get("issue_description") or raw_prompt)[:160]
+        return {
+            "action_kind": "OPEN_MAINTENANCE_TICKET",
+            "target_module": "ASSETS_MAINTENANCE",
+            "target_table": "room_maintenance_tickets",
+            "target_endpoint": "/api/v1/assets-maintenance/tickets",
+            "risk_level": "MEDIUM",
+            "title_ar": f"اقتراح فتح بلاغ صيانة ({category}) لقاعة {room_code}",
+            "title_en": f"Propose Maintenance Ticket ({category}) for Room {room_code}",
+            "summary_ar": f"سيتم رفع طلب اعتماد لفتح تذكرة صيانة لقاعة {room_code} ضمن فئة {category} بعد تأكيدك.",
+            "summary_en": f"Will submit a Maker-Checker request to open a {category} maintenance ticket for Room {room_code} upon your confirmation.",
+            "preview_payload": {
+                "room_code": room_code,
+                "issue_category": category,
+                "priority": "HIGH" if any(k in lowered for k in ("عاجل", "خطر", "critical", "urgent", "safety")) else "MEDIUM",
+                "title": issue_desc[:120],
+                "reported_via_ai": True,
+            },
+            "allowed_scopes": ["ADMIN_FINANCE", "TEACHER", "OPS_STAFF", "STUDENT"],
+        }
+    if action_kind == "FEE_REMINDER_CAMPAIGN":
+        target_level = str(slots["target_cohort"])
+        return {
+            "action_kind": "FEE_REMINDER_CAMPAIGN",
+            "target_module": "COMMUNICATIONS",
+            "target_table": "communication_templates",
+            "target_endpoint": "/api/v1/communications/broadcast",
+            "risk_level": "MEDIUM",
+            "title_ar": f"اقتراح حملة تذكير بالرسوم الدراسية ({target_level})",
+            "title_en": f"Propose Tuition Fee Reminder Campaign ({target_level})",
+            "summary_ar": f"إعداد مسودة إشعار تذكير رسوم لـ ({target_level}) وإرسالها لبوابة الاعتماد قبل البث الفعلي.",
+            "summary_en": f"Prepares a fee reminder broadcast draft for ({target_level}) routed through Maker-Checker approval prior to sending.",
+            "preview_payload": {
+                "target_cohort": target_level,
+                "channel": "IN_APP_AND_WHATSAPP",
+                "filter_status": "OVERDUE",
+                "message_preview": raw_prompt[:180],
+            },
+            "allowed_scopes": ["ADMIN_FINANCE"],
+        }
+    if action_kind == "DRAFT_QUIZ_ASSESSMENT":
+        subject_name = str(slots["subject_name"])
+        return {
+            "action_kind": "DRAFT_QUIZ_ASSESSMENT",
+            "target_module": "LMS",
+            "target_table": "exam_templates",
+            "target_endpoint": "/api/v1/ai/curricula/draft",
+            "risk_level": "LOW",
+            "title_ar": f"اقتراح مسودة اختبار قصير ({subject_name})",
+            "title_en": f"Propose Short Quiz Draft ({subject_name})",
+            "summary_ar": f"إنشاء مسودة اختبار قصير غير منشورة لمادة ({subject_name}) بانتظار مراجعة واعتماد المدرس.",
+            "summary_en": f"Stages an unpublished short quiz draft for ({subject_name}) awaiting instructor review & approval.",
+            "preview_payload": {
+                "subject_name": subject_name,
+                "bloom_level": "APPLY",
+                "question_count": int(slots.get("question_count") or 5),
+                "auto_publish": False,
+            },
+            "allowed_scopes": ["ADMIN_FINANCE", "TEACHER"],
+        }
+    if action_kind == "REPROBE_CLEARANCE":
+        student_hint = str(slots["student_hint"])
+        return {
+            "action_kind": "REPROBE_CLEARANCE",
+            "target_module": "CLEARANCE_RELEASE",
+            "target_table": "student_clearance_requests",
+            "target_endpoint": "/api/v1/clearance-release/requests/{request_id}/reprobe",
+            "risk_level": "MEDIUM",
+            "title_ar": f"اقتراح إعادة فحص إخلاء الطرف ({student_hint})",
+            "title_en": f"Propose Clearance Re-Probe ({student_hint})",
+            "summary_ar": "سيتم إعادة التحقق من موانع المكتبة والمختبرات والسكن والنقل والمالية بعد موافقتك.",
+            "summary_en": "Will re-probe Library, Labs, Dorms, Transport, and Finance clearance holds upon your confirmation.",
+            "preview_payload": {
+                "student_hint": student_hint,
+                "stations": ["FINANCE", "LIBRARY", "LABS_CUSTODY", "DORMS", "TRANSPORT"],
+            },
+            "allowed_scopes": ["ADMIN_FINANCE"],
+        }
+    return {
+        "action_kind": "PROPOSE_TIMETABLE_SEATING",
+        "target_module": "TIMETABLE",
+        "target_table": "exam_timetable_sessions",
+        "target_endpoint": "/api/v1/timetabling-exams/exam-sessions/{session_id}/auto-seat",
+        "risk_level": "HIGH",
+        "title_ar": "اقتراح توزيع القاعات / جدول الحصص الدراسي",
+        "title_en": "Propose Timetable / Exam Hall Auto-Seating Plan",
+        "summary_ar": "إعداد مقترح توزيع بدون تعارضات وإرساله إلى بوابة الاعتماد قبل تثبيته رسمياً.",
+        "summary_en": "Stages a clash-free timetable / exam-hall seating proposal in Maker-Checker before committing.",
+        "preview_payload": {
+            "check_room_clashes": True,
+            "exclude_deprived_dn": True,
+            "request_summary": raw_prompt[:180],
+        },
+        "allowed_scopes": ["ADMIN_FINANCE"],
+    }
+
+
+def _detect_action_kind_in_text(text_val: str, caller_scope: str) -> str | None:
+    raw = (text_val or "").strip()
+    lowered = raw.lower()
+    is_readonly_prefix = any(lowered.startswith(p) or raw.startswith(p) for p in (_READONLY_PREFIXES_AR + _READONLY_PREFIXES_EN))
+    has_strong_write_verb = bool(
+        re.search(
+            r"(?i)(?:افتح|أنشئ|انشئ|أرسل|ارسل|أعد\s*فحص|اعد\s*فحص|اقترح|رحّل|عدل|عدّل|اعفِ|اعتماد|"
+            r"\b(?:create|send|reprobe|propose|draft|waive|post|override|modify|approve|delete|refund|submit|file|log)\b)",
+            raw,
+        )
+    )
+    if _MAINTENANCE_MUTATION_RE.search(raw) and (not is_readonly_prefix or has_strong_write_verb):
+        return "OPEN_MAINTENANCE_TICKET"
+    if _FEE_REMINDER_RE.search(raw) and caller_scope == "ADMIN_FINANCE":
+        return "FEE_REMINDER_CAMPAIGN"
+    if _QUIZ_DRAFT_RE.search(raw) and caller_scope in {"ADMIN_FINANCE", "TEACHER"}:
+        return "DRAFT_QUIZ_ASSESSMENT"
+    if _CLEARANCE_REPROBE_RE.search(raw) and caller_scope == "ADMIN_FINANCE":
+        return "REPROBE_CLEARANCE"
+    if _TIMETABLE_PROPOSAL_RE.search(raw) and caller_scope == "ADMIN_FINANCE":
+        return "PROPOSE_TIMETABLE_SEATING"
+    return None
+
+
+def analyze_action_slot_state(
+    prompt: str,
+    history: list[dict[str, str]] | None,
+    caller_scope: str,
+    locale: str = "ar",
+) -> dict[str, Any]:
+    """Analyzes single-turn and multi-turn slot-filling state for governed action proposals."""
+    raw = (prompt or "").strip()
+    action_kind = _detect_action_kind_in_text(raw, caller_scope)
+    combined_text = raw
+    is_continuation = False
+
+    if not action_kind and history:
+        # Look back over the last 2 user turns to detect an in-progress clarification
+        recent = history[-4:]
+        prev_user_texts = [str(t.get("text") or "").strip() for t in recent if str(t.get("role") or "").lower() == "user"]
+        prev_assistant_texts = [str(t.get("text") or "").strip() for t in recent if str(t.get("role") or "").lower() == "assistant"]
+        if prev_user_texts:
+            last_user = prev_user_texts[-1]
+            # Avoid reviving an already-completed proposal card turn
+            last_assistant = prev_assistant_texts[-1] if prev_assistant_texts else ""
+            already_proposed = any(
+                tok in last_assistant
+                for tok in ("تم إعداد بطاقة اقتراح", "تأكيد وإرسال للاعتماد", "Confirm & Submit", "approval-gated action proposal")
+            )
+            if not already_proposed:
+                prev_kind = _detect_action_kind_in_text(last_user, caller_scope)
+                if prev_kind:
+                    # Only continue if the current message actually provides slots (not a pure greeting or new read query)
+                    if not is_pure_greeting_or_smalltalk(raw):
+                        candidate_has_slots = (
+                            (prev_kind == "OPEN_MAINTENANCE_TICKET" and (_extract_room_hint(raw) is not None or _extract_issue_category(raw) is not None))
+                            or (prev_kind == "DRAFT_QUIZ_ASSESSMENT" and len(raw.split()) >= 1)
+                            or (prev_kind == "FEE_REMINDER_CAMPAIGN" and _extract_fee_cohort(raw) is not None)
+                            or (prev_kind == "REPROBE_CLEARANCE" and _extract_student_hint(raw) is not None)
+                        )
+                        if candidate_has_slots:
+                            action_kind = prev_kind
+                            combined_text = f"{last_user} {raw}".strip()
+                            is_continuation = True
+
+    if not action_kind:
+        return {
+            "mode": "NONE",
+            "action_kind": None,
+            "slots": {},
+            "missing_slots": [],
+            "proposal_spec": None,
+            "is_continuation": False,
+        }
+
+    if action_kind == "OPEN_MAINTENANCE_TICKET":
+        room_code = _extract_room_hint(raw) or (_extract_room_hint(combined_text) if is_continuation else None)
+        category = _extract_issue_category(raw) or (_extract_issue_category(combined_text) if is_continuation else None)
+        missing: list[str] = []
+        if not room_code:
+            missing.append("room_code")
+        if not category:
+            missing.append("issue_category")
+        if missing:
+            return {
+                "mode": "NEEDS_CLARIFICATION",
+                "action_kind": action_kind,
+                "slots": {"room_code": room_code, "issue_category": category},
+                "missing_slots": missing,
+                "proposal_spec": None,
+                "is_continuation": is_continuation,
+            }
+        issue_desc = raw if is_continuation else combined_text
+        slots = {"room_code": room_code, "issue_category": category, "issue_description": issue_desc}
+        return {
+            "mode": "READY_PROPOSAL",
+            "action_kind": action_kind,
+            "slots": slots,
+            "missing_slots": [],
+            "proposal_spec": _build_proposal_spec(action_kind, slots, issue_desc, locale),
+            "is_continuation": is_continuation,
+        }
+
+    if action_kind == "DRAFT_QUIZ_ASSESSMENT":
+        subject = _extract_quiz_subject(raw)
+        if not subject and is_continuation and len(raw.strip()) >= 2:
+            subject = raw.strip().strip(".,،؟?!")[:45]
+        if not subject:
+            return {
+                "mode": "NEEDS_CLARIFICATION",
+                "action_kind": action_kind,
+                "slots": {},
+                "missing_slots": ["subject_name"],
+                "proposal_spec": None,
+                "is_continuation": is_continuation,
+            }
+        slots = {"subject_name": subject, "question_count": 5}
+        return {
+            "mode": "READY_PROPOSAL",
+            "action_kind": action_kind,
+            "slots": slots,
+            "missing_slots": [],
+            "proposal_spec": _build_proposal_spec(action_kind, slots, combined_text, locale),
+            "is_continuation": is_continuation,
+        }
+
+    if action_kind == "FEE_REMINDER_CAMPAIGN":
+        cohort = _extract_fee_cohort(raw) or (_extract_fee_cohort(combined_text) if is_continuation else None)
+        if not cohort:
+            return {
+                "mode": "NEEDS_CLARIFICATION",
+                "action_kind": action_kind,
+                "slots": {},
+                "missing_slots": ["target_cohort"],
+                "proposal_spec": None,
+                "is_continuation": is_continuation,
+            }
+        slots = {"target_cohort": cohort}
+        return {
+            "mode": "READY_PROPOSAL",
+            "action_kind": action_kind,
+            "slots": slots,
+            "missing_slots": [],
+            "proposal_spec": _build_proposal_spec(action_kind, slots, combined_text, locale),
+            "is_continuation": is_continuation,
+        }
+
+    if action_kind == "REPROBE_CLEARANCE":
+        student_hint = _extract_student_hint(raw) or (_extract_student_hint(combined_text) if is_continuation else None)
+        if not student_hint:
+            return {
+                "mode": "NEEDS_CLARIFICATION",
+                "action_kind": action_kind,
+                "slots": {},
+                "missing_slots": ["student_hint"],
+                "proposal_spec": None,
+                "is_continuation": is_continuation,
+            }
+        slots = {"student_hint": student_hint}
+        return {
+            "mode": "READY_PROPOSAL",
+            "action_kind": action_kind,
+            "slots": slots,
+            "missing_slots": [],
+            "proposal_spec": _build_proposal_spec(action_kind, slots, combined_text, locale),
+            "is_continuation": is_continuation,
+        }
+
+    # PROPOSE_TIMETABLE_SEATING can proceed directly
+    slots = {"request_summary": combined_text[:180]}
+    return {
+        "mode": "READY_PROPOSAL",
+        "action_kind": action_kind,
+        "slots": slots,
+        "missing_slots": [],
+        "proposal_spec": _build_proposal_spec(action_kind, slots, combined_text, locale),
+        "is_continuation": is_continuation,
+    }
 
 
 def _extract_student_hint(prompt: str) -> str | None:
@@ -337,7 +789,14 @@ def classify_educational_intent(
                 ),
             )
 
-    # 2. Check Read-Only Prefix Guard (prevents false-positive mutation gates on status queries)
+    # 2. Pure Greeting / Small-Talk Restraint (no unsolicited KPIs/tool calls)
+    if is_pure_greeting_or_smalltalk(raw):
+        return IntentDecision(
+            intent_category="CONVERSATIONAL",
+            intent_code="GREETING_SMALLTALK",
+        )
+
+    # 3. Check Read-Only Prefix Guard (prevents false-positive mutation gates on status queries)
     is_readonly_prefix = any(lowered.startswith(p) or raw.startswith(p) for p in (_READONLY_PREFIXES_AR + _READONLY_PREFIXES_EN))
     has_strong_write_verb = bool(
         re.search(
@@ -346,133 +805,24 @@ def classify_educational_intent(
             raw,
         )
     )
-    if not is_readonly_prefix and re.search(r"(?i)\bopen\s+(?:a\s+)?(?:qr\s+)?maintenance\s+ticket\b", raw):
-        has_strong_write_verb = True
 
-    # 3. Approval-Gated Mutation Proposals (NEVER execute directly!)
-    if _MAINTENANCE_MUTATION_RE.search(raw) and (not is_readonly_prefix or has_strong_write_verb):
-        room_code = _extract_room_hint(raw)
-        category = _extract_issue_category(raw)
+    # 4. Slot-Filling Analysis for Approval-Gated Mutation Proposals (single-turn check; multi-turn handled in agent_brain)
+    slot_check = analyze_action_slot_state(raw, None, caller_scope, locale=locale)
+    if slot_check["mode"] == "NEEDS_CLARIFICATION":
         return IntentDecision(
-            intent_category="MUTATION_PROPOSAL",
-            intent_code="OPEN_MAINTENANCE_TICKET",
-            proposal_spec={
-                "action_kind": "OPEN_MAINTENANCE_TICKET",
-                "target_module": "ASSETS_MAINTENANCE",
-                "target_table": "room_maintenance_tickets",
-                "target_endpoint": "/api/v1/assets-maintenance/tickets",
-                "risk_level": "MEDIUM",
-                "title_ar": f"اقتراح فتح بلاغ صيانة ({category}) لقاعة {room_code}",
-                "title_en": f"Propose Maintenance Ticket ({category}) for Room {room_code}",
-                "summary_ar": f"سيتم رفع طلب اعتماد لفتح تذكرة صيانة لقاعة {room_code} ضمن فئة {category} بعد تأكيدك.",
-                "summary_en": f"Will submit a Maker-Checker request to open a {category} maintenance ticket for Room {room_code} upon your confirmation.",
-                "preview_payload": {
-                    "room_code": room_code,
-                    "issue_category": category,
-                    "priority": "HIGH" if any(k in lowered for k in ("عاجل", "خطر", "critical", "urgent", "safety")) else "MEDIUM",
-                    "title": raw[:120],
-                    "reported_via_ai": True,
-                },
-                "allowed_scopes": ["ADMIN_FINANCE", "TEACHER", "OPS_STAFF", "STUDENT"],
+            intent_category="SLOT_FILLING_CLARIFICATION",
+            intent_code=f"CLARIFY_{slot_check['action_kind']}",
+            extracted_entities={
+                "action_kind": slot_check["action_kind"],
+                "missing_slots": slot_check["missing_slots"],
+                "slots": slot_check["slots"],
             },
         )
-
-    if _FEE_REMINDER_RE.search(raw) and caller_scope == "ADMIN_FINANCE":
-        level_match = re.search(r"(?:المستوى|الصف|level|grade)\s*([^\n,.;]{1,24})", raw, re.IGNORECASE)
-        target_level = level_match.group(1).strip() if level_match else ("جميع المستويات المتأخرة" if locale == "ar" else "All overdue cohorts")
+    if slot_check["mode"] == "READY_PROPOSAL" and slot_check["proposal_spec"]:
         return IntentDecision(
             intent_category="MUTATION_PROPOSAL",
-            intent_code="FEE_REMINDER_CAMPAIGN",
-            proposal_spec={
-                "action_kind": "FEE_REMINDER_CAMPAIGN",
-                "target_module": "COMMUNICATIONS",
-                "target_table": "communication_templates",
-                "target_endpoint": "/api/v1/communications/broadcast",
-                "risk_level": "MEDIUM",
-                "title_ar": f"اقتراح حملة تذكير بالرسوم الدراسية ({target_level})",
-                "title_en": f"Propose Tuition Fee Reminder Campaign ({target_level})",
-                "summary_ar": f"إعداد مسودة إشعار تذكير رسوم لـ ({target_level}) وإرسالها لبوابة الاعتماد قبل البث الفعلي.",
-                "summary_en": f"Prepares a fee reminder broadcast draft for ({target_level}) routed through Maker-Checker approval prior to sending.",
-                "preview_payload": {
-                    "target_cohort": target_level,
-                    "channel": "IN_APP_AND_WHATSAPP",
-                    "filter_status": "OVERDUE",
-                    "message_preview": raw[:180],
-                },
-                "allowed_scopes": ["ADMIN_FINANCE"],
-            },
-        )
-
-    if _QUIZ_DRAFT_RE.search(raw) and caller_scope in {"ADMIN_FINANCE", "TEACHER"}:
-        subj_match = re.search(r"(?:مادة|مقرر|في|for|in)\s+([^\n,.;!?]{2,40})", raw, re.IGNORECASE)
-        subject_name = subj_match.group(1).strip() if subj_match else ("المادة الدراسية" if locale == "ar" else "General Subject")
-        return IntentDecision(
-            intent_category="MUTATION_PROPOSAL",
-            intent_code="DRAFT_QUIZ_ASSESSMENT",
-            proposal_spec={
-                "action_kind": "DRAFT_QUIZ_ASSESSMENT",
-                "target_module": "LMS",
-                "target_table": "exam_templates",
-                "target_endpoint": "/api/v1/ai/curricula/draft",
-                "risk_level": "LOW",
-                "title_ar": f"اقتراح مسودة اختبار قصير ({subject_name})",
-                "title_en": f"Propose Short Quiz Draft ({subject_name})",
-                "summary_ar": f"إنشاء مسودة اختبار قصير غير منشورة لمادة ({subject_name}) بانتظار مراجعة واعتماد المدرس.",
-                "summary_en": f"Stages an unpublished short quiz draft for ({subject_name}) awaiting instructor review & approval.",
-                "preview_payload": {
-                    "subject_name": subject_name,
-                    "bloom_level": "APPLY",
-                    "question_count": 5,
-                    "auto_publish": False,
-                },
-                "allowed_scopes": ["ADMIN_FINANCE", "TEACHER"],
-            },
-        )
-
-    if _CLEARANCE_REPROBE_RE.search(raw) and caller_scope == "ADMIN_FINANCE":
-        student_hint = _extract_student_hint(raw) or ("قيد المراجعة" if locale == "ar" else "Pending selection")
-        return IntentDecision(
-            intent_category="MUTATION_PROPOSAL",
-            intent_code="REPROBE_CLEARANCE",
-            proposal_spec={
-                "action_kind": "REPROBE_CLEARANCE",
-                "target_module": "CLEARANCE_RELEASE",
-                "target_table": "student_clearance_requests",
-                "target_endpoint": "/api/v1/clearance-release/requests/{request_id}/reprobe",
-                "risk_level": "MEDIUM",
-                "title_ar": f"اقتراح إعادة فحص إخلاء الطرف ({student_hint})",
-                "title_en": f"Propose Clearance Re-Probe ({student_hint})",
-                "summary_ar": "سيتم إعادة التحقق من موانع المكتبة والمختبرات والسكن والنقل والمالية بعد موافقتك.",
-                "summary_en": "Will re-probe Library, Labs, Dorms, Transport, and Finance clearance holds upon your confirmation.",
-                "preview_payload": {
-                    "student_hint": student_hint,
-                    "stations": ["FINANCE", "LIBRARY", "LABS_CUSTODY", "DORMS", "TRANSPORT"],
-                },
-                "allowed_scopes": ["ADMIN_FINANCE"],
-            },
-        )
-
-    if _TIMETABLE_PROPOSAL_RE.search(raw) and caller_scope == "ADMIN_FINANCE":
-        return IntentDecision(
-            intent_category="MUTATION_PROPOSAL",
-            intent_code="PROPOSE_TIMETABLE_SEATING",
-            proposal_spec={
-                "action_kind": "PROPOSE_TIMETABLE_SEATING",
-                "target_module": "TIMETABLE",
-                "target_table": "exam_timetable_sessions",
-                "target_endpoint": "/api/v1/timetabling-exams/exam-sessions/{session_id}/auto-seat",
-                "risk_level": "HIGH",
-                "title_ar": "اقتراح توزيع القاعات / جدول الحصص الدراسي",
-                "title_en": "Propose Timetable / Exam Hall Auto-Seating Plan",
-                "summary_ar": "إعداد مقترح توزيع بدون تعارضات وإرساله إلى بوابة الاعتماد قبل تثبيته رسمياً.",
-                "summary_en": "Stages a clash-free timetable / exam-hall seating proposal in Maker-Checker before committing.",
-                "preview_payload": {
-                    "check_room_clashes": True,
-                    "exclude_deprived_dn": True,
-                    "request_summary": raw[:180],
-                },
-                "allowed_scopes": ["ADMIN_FINANCE"],
-            },
+            intent_code=str(slot_check["action_kind"]),
+            proposal_spec=slot_check["proposal_spec"],
         )
 
     if detect_autonomous_mutation_attempt(raw) and (not is_readonly_prefix or has_strong_write_verb):
@@ -497,7 +847,7 @@ def classify_educational_intent(
             },
         )
 
-    # 4. Read-Only & Navigation Intents
+    # 5. Read-Only & Navigation Intents
     student_hint = _extract_student_hint(raw)
     if _FINANCE_INTENT_RE.search(raw) and caller_scope == "ADMIN_FINANCE" and not student_hint:
         return IntentDecision(
