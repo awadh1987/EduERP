@@ -93,6 +93,11 @@ from app.modules.hr.router import hr_router
 from app.modules.library.router import library_router
 from app.modules.lms.router import lms_router
 from app.modules.media.media_pipeline_router import media_pipeline_router
+from app.modules.ministry_integration.router import (
+    ministry_gateway_router,
+    ministry_integration_router,
+    super_admin_ministry_router,
+)
 from app.modules.onboarding.router import (
     get_tenant_setup_readiness,
     get_tenant_workspace_settings,
@@ -371,3 +376,6 @@ app.include_router(public_verify_document_router)
 app.include_router(campus_services_router)
 app.include_router(academic_hr_payroll_router)
 app.include_router(assets_maintenance_router)
+app.include_router(ministry_integration_router)
+app.include_router(ministry_gateway_router)
+app.include_router(super_admin_ministry_router)

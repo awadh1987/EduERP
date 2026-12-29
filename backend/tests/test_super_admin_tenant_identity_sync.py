@@ -1,7 +1,7 @@
 """Real PostgreSQL Integration Tests: Post-P15 Super-Admin & Tenant Identity Propagation Polish (ZERO Mocks).
 
 Verifies end-to-end against live PostgreSQL databases (Control Plane `0014` + isolated
-Tenant DB `0044_fixed_assets_custody_store_and_qr_maintenance`) and real Redis cache:
+Tenant DB `0045_yemen_ministry_integration_and_accreditation`) and real Redis cache:
   1. Warming `TenantContext` cache (`GET /api/v1/tenant/bootstrap`) and Public Root Directory
      cache (`GET /api/v1/platform/directory` & `/api/v1/public/institutions`).
   2. Super Admin `PATCH /api/v1/super-admin/tenants/{tenant_id}` (by UUID) updating `name_ar`,
@@ -350,7 +350,7 @@ class TestSuperAdminTenantIdentitySync(unittest.IsolatedAsyncioTestCase):
                             :slug, :nen, :nar, 'K12_SCHOOL', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
                             'disable', 'ACTIVE', 'ar', 'YER',
-                            CAST(:bcfg AS jsonb), '0044_fixed_assets_custody_store_and_qr_maintenance'
+                            CAST(:bcfg AS jsonb), '0045_yemen_ministry_integration_and_accreditation'
                         )
                         RETURNING id::text
                         """

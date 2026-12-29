@@ -28,6 +28,10 @@ from app.core.security import (
 from app.core.tenancy import TenantContext, get_tenant_db, resolve_tenant
 from app.modules.academics.attendance_matrix_router import build_deprivation_report
 from app.modules.documents.pdf_engine import render_branded_pdf
+from app.modules.ministry_integration.service import (
+    check_and_lock_ministry_quota,
+    split_arabic_four_part_name,
+)
 from app.modules.higher_ed.service import (
     ALLOWED_HIGH_SCHOOL_STREAMS,
     evaluate_student_financial_clearance,
@@ -1365,6 +1369,72 @@ async def accept_and_provision_university_student(
             detail="No active academic year exists in tenant database.",
         )
 
+    # Phase P18: Row-locked Yemeni Ministry (MoHESR / OAS) seat quota & eligibility gate
+    quota_verdict = await check_and_lock_ministry_quota(
+        db,
+        academic_year_id=academic_year_id,
+        specialization_id=app_row["spec_id"],
+        program_grade_id=program_grade_id,
+        admission_channel="OAS_GENERAL",
+        high_school_percentage=app_row["high_school_percentage"],
+        high_school_stream=app_row["high_school_stream"],
+        requested_seats=1,
+        lock_row=True,
+    )
+    if quota_verdict.get("has_quota") and not quota_verdict.get("ok"):
+        quota_codes = [e["code"] for e in (quota_verdict.get("errors") or [])]
+        if quota_verdict.get("enforce"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": quota_codes[0] if quota_codes else "MINISTRY_SEAT_QUOTA_EXCEEDED",
+                    "errors": quota_verdict.get("errors") or [],
+                    "approved_seat_capacity": quota_verdict.get("approved_seat_capacity"),
+                    "enrolled_count": quota_verdict.get("enrolled_count"),
+                    "remaining_seats": quota_verdict.get("remaining_seats"),
+                },
+            )
+        # Advisory mode: log explicit Maker-Checker quota exception request
+        try:
+            existing_exc = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT status FROM approval_requests
+                        WHERE request_type = 'MINISTRY_QUOTA_EXCEPTION'
+                          AND target_id = CAST(:aid AS uuid)
+                        ORDER BY created_at DESC LIMIT 1
+                        """
+                    ),
+                    {"aid": application_id},
+                )
+            ).scalar_one_or_none()
+            if not existing_exc:
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO approval_requests (
+                            campus_id, request_type, target_table, target_id,
+                            payload_json, reason, status, requested_by
+                        )
+                        VALUES (
+                            CAST(:cid AS uuid), 'MINISTRY_QUOTA_EXCEPTION',
+                            'university_admission_applications', CAST(:aid AS uuid),
+                            CAST(:p AS jsonb), :reason, 'PENDING', CAST(:uid AS uuid)
+                        )
+                        """
+                    ),
+                    {
+                        "cid": campus_id,
+                        "aid": application_id,
+                        "p": json.dumps(quota_verdict, ensure_ascii=False, default=str),
+                        "reason": f"Ministry quota advisory exception: {', '.join(quota_codes)}",
+                        "uid": current_user.user_id,
+                    },
+                )
+        except Exception:
+            pass
+
     section_id = (
         await db.execute(
             text(
@@ -1536,6 +1606,49 @@ async def accept_and_provision_university_student(
             },
         )
     ).scalar_one()
+
+    # 5b. Sync official Ministry student record (P18)
+    try:
+        has_msr = (
+            await db.execute(text("SELECT to_regclass('public.ministry_student_records') IS NOT NULL"))
+        ).scalar_one()
+        if has_msr:
+            name_parts = split_arabic_four_part_name(full_name_ar)
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO ministry_student_records (
+                        student_id, academic_year_id,
+                        first_name_ar, father_name_ar, grandfather_name_ar, family_name_ar, title_surname_ar,
+                        national_id_or_birth_cert_no, secondary_or_basic_seat_no,
+                        secondary_graduation_year, secondary_stream, secondary_percentage,
+                        admission_channel
+                    )
+                    VALUES (
+                        CAST(:sid AS uuid), CAST(:ay AS uuid),
+                        :fn, :fa, :gf, :fam, :title,
+                        :nid, :seat, :gyear, :stream, :pct, 'OAS_GENERAL'
+                    )
+                    ON CONFLICT (student_id) DO NOTHING
+                    """
+                ),
+                {
+                    "sid": student_id,
+                    "ay": academic_year_id,
+                    "fn": name_parts["first_name_ar"] or app_row["first_name_ar"],
+                    "fa": name_parts["father_name_ar"],
+                    "gf": name_parts["grandfather_name_ar"],
+                    "fam": name_parts["family_name_ar"] or app_row["last_name_ar"],
+                    "title": name_parts["title_surname_ar"],
+                    "nid": app_row["national_id_no"],
+                    "seat": app_row["high_school_seat_no"],
+                    "gyear": app_row["high_school_grad_year"],
+                    "stream": app_row["high_school_stream"],
+                    "pct": app_row["high_school_percentage"],
+                },
+            )
+    except Exception:
+        pass
 
     # 6. Mark application PROVISIONED_STUDENT with issued Academic ID & student FK
     await db.execute(

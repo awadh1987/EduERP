@@ -224,7 +224,7 @@ class TestAiCopilotAdkUpgradeP17(unittest.IsolatedAsyncioTestCase):
                             ) VALUES (
                                 :slug, :ne, :na, :it, :sec,
                                 :host, :port, :dbn, :dbu, :pwd,
-                                'disable', 'ACTIVE', 'ar', 'YER', '0044_fixed_assets_custody_store_and_qr_maintenance',
+                                'disable', 'ACTIVE', 'ar', 'YER', '0045_yemen_ministry_integration_and_accreditation',
                                 '{"ai": true, "ai_copilot": true, "sis": true, "finance": true, "lms": true, "hr": true, "academics": true, "library": true, "transport": true, "inventory": true}'::jsonb
                             ) RETURNING id::text
                             """

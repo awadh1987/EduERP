@@ -164,6 +164,7 @@ _ACTIVE_MODULE_LABELS: dict[str, tuple[str, str]] = {
     "clearance_release": ("إخلاء الطرف والوثائق (P12)", "Digital Clearance & Release (P12)"),
     "student_affairs": ("شؤون الطلاب وإخلاء الطرف", "Student Affairs & Clearance"),
     "assets_maintenance": ("الأصول والعهد والصيانة (P15)", "Assets, Custody & Maintenance (P15)"),
+    "ministry_integration": ("الربط الوزاري والاعتماد (P18)", "Ministry Integration & Accreditation (P18)"),
     "assets_p15": ("الأصول والعهد والصيانة (P15)", "Assets, Custody & Maintenance (P15)"),
     "hr": ("الموارد البشرية والرواتب (P14)", "HR, Workload & Payroll (P14)"),
     "hr_payroll": ("الموارد البشرية والرواتب (P14)", "HR, Workload & Payroll (P14)"),
@@ -209,6 +210,12 @@ class IntentDecision:
     proposal_spec: dict[str, Any] | None = None
     extracted_entities: dict[str, Any] = field(default_factory=dict)
 
+
+_MINISTRY_INTENT_RE = re.compile(
+    r"(?i)(?:الوزارة|وزاري|وزارية|التنسيق الموحد|الطاقة الاستيعابية|الاعتماد الأكاديمي|CAQAY|OAS|oasyemen|MoHESR|MoE|"
+    r"رقم الجلوس|أرقام الجلوس|ترخيص الوزارة|التصديق الوزاري|الإحصاء التربوي|"
+    r"ministry|seat\s*quota|accreditation|attestation|exam\s*seat|license\s*expir|approved\s*capacity)"
+)
 
 _GREETING_EXACT_TOKENS_RE = re.compile(
     r"(?iu)^(?:\s|"
@@ -864,6 +871,11 @@ def classify_educational_intent(
         return IntentDecision(
             intent_category="READ_ONLY_QUERY",
             intent_code="EXEC_FINANCE_KPI",
+        )
+    if _MINISTRY_INTENT_RE.search(raw):
+        return IntentDecision(
+            intent_category="READ_ONLY_QUERY",
+            intent_code="MINISTRY_COMPLIANCE",
         )
     if _OPERATIONS_INTENT_RE.search(raw):
         return IntentDecision(

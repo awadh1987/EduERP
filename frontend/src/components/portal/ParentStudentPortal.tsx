@@ -190,6 +190,19 @@ interface PortalChild {
     damage_fee_due: number;
     damage_fee_paid: boolean;
   }>;
+  ministry_record?: {
+    oas_coordination_no?: string | null;
+    admission_channel?: string | null;
+    ministry_graduation_attestation_no?: string | null;
+    ministry_attested_at?: string | null;
+    grade9_or_12_candidate_seat_no?: string | null;
+    ministry_exam_grade_level?: string | null;
+    continuous_assessment_score?: number | null;
+    ministry_final_exam_score?: number | null;
+    secondary_or_basic_seat_no?: string | null;
+    secondary_stream?: string | null;
+    secondary_percentage?: number | null;
+  } | null;
 }
 
 interface PortalOverviewData {
@@ -1124,6 +1137,27 @@ export default function ParentStudentPortal() {
                         <span className="font-semibold text-slate-500">
                           {isAr ? activeChild.grade_ar : activeChild.grade_en} {activeChild.section_name}
                         </span>
+                        {activeChild.ministry_record?.grade9_or_12_candidate_seat_no && (
+                          <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                            {isAr
+                              ? `رقم الجلوس الوزاري: ${activeChild.ministry_record.grade9_or_12_candidate_seat_no}`
+                              : `MoE Seat No: ${activeChild.ministry_record.grade9_or_12_candidate_seat_no}`}
+                          </span>
+                        )}
+                        {activeChild.ministry_record?.oas_coordination_no && (
+                          <span className="rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-800">
+                            {isAr
+                              ? `التنسيق الموحد (OAS): ${activeChild.ministry_record.oas_coordination_no}`
+                              : `OAS No: ${activeChild.ministry_record.oas_coordination_no}`}
+                          </span>
+                        )}
+                        {activeChild.ministry_record?.ministry_graduation_attestation_no && (
+                          <span className="rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                            {isAr
+                              ? `التصديق الوزاري: ${activeChild.ministry_record.ministry_graduation_attestation_no}`
+                              : `Attestation: ${activeChild.ministry_record.ministry_graduation_attestation_no}`}
+                          </span>
+                        )}
                       </div>
                     )
                   ) : (

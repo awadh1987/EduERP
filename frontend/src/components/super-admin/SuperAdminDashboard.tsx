@@ -45,6 +45,7 @@ import {
   SuperAdminNotificationProvidersPanel,
 } from "./SuperAdminCommsAndBackupConsole";
 import SuperAdminClientReleasesPanel from "./SuperAdminClientReleasesPanel";
+import SuperAdminMinistryCompliancePanel from "./SuperAdminMinistryCompliancePanel";
 import {
   rollbackManagedDbApi,
   runRemoteMigrationsApi,
@@ -275,7 +276,7 @@ export default function SuperAdminDashboard({
   const [opsBanner, setOpsBanner] = useState<string | null>(null);
   const [opsError, setOpsError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<
-    "fleet" | "platform_users" | "billing_plans" | "branding_cms" | "template_packs" | "client_releases" | "notifications" | "health_backups" | "audit_logs"
+    "fleet" | "platform_users" | "billing_plans" | "branding_cms" | "template_packs" | "client_releases" | "ministry_compliance" | "notifications" | "health_backups" | "audit_logs"
   >("fleet");
 
   // Edit / Archive Tenant Modals
@@ -1112,6 +1113,7 @@ export default function SuperAdminDashboard({
             "branding_cms",
             "template_packs",
             "client_releases",
+            "ministry_compliance",
             "notifications",
             "health_backups",
             "audit_logs",
@@ -1142,6 +1144,7 @@ export default function SuperAdminDashboard({
               ["branding_cms", "Platform Branding & CMS", "هوية المنصة والموقع"],
               ["template_packs", "Global Template Packs", "مكتبة القوالب العالمية"],
               ["client_releases", "📦 Client Releases (.apk / .exe)", "📦 إصدارات التطبيقات (.apk / .exe)"],
+              ["ministry_compliance", "🏛 Ministry Compliance", "🏛 الربط الوزاري والاعتماد"],
               ["notifications", "SMTP, WhatsApp & Webhooks", "البريد والواتساب والويب هوك"],
               ["health_backups", "System Health & Backups", "صحة النظام والنسخ الاحتياطي"],
               ["audit_logs", "Audit Logs", "سجل التدقيق"],
@@ -1185,6 +1188,8 @@ export default function SuperAdminDashboard({
         {activeSection === "template_packs" && <SuperAdminTemplatePacksPanel />}
 
         {activeSection === "client_releases" && <SuperAdminClientReleasesPanel />}
+
+        {activeSection === "ministry_compliance" && <SuperAdminMinistryCompliancePanel />}
 
         {activeSection === "platform_users" && (
           <div className="space-y-4">

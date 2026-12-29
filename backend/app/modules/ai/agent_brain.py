@@ -234,6 +234,15 @@ _TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
         ),
         "parameters": {"type": "OBJECT", "properties": {}},
     },
+    "inspect_ministry_compliance_and_quotas": {
+        "description": (
+            "Inspect P18 Yemeni Ministry compliance (MoE / MoHESR / YCIT-HE OAS / CAQAY): "
+            "license expiry status, statistical code, remaining approved OAS seat capacity per specialization/grade, "
+            "CAQAY readiness score & gaps (for universities), Grade 9/12 exam candidate & seat-number readiness "
+            "(for K-12 schools), and active Ministry API gateway client count (zero secrets exposed)."
+        ),
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
     "get_my_portal_summary": {
         "description": (
             "Retrieve strictly self-scoped personal summary for the logged-in STUDENT (own seat, clearance, "
@@ -291,6 +300,7 @@ def get_allowed_tool_names(user: AuthenticatedUser, caller_scope: str) -> list[s
         "analyze_timetable_and_exam_readiness",
         "inspect_clearance_and_service_bottlenecks",
         "inspect_facilities_assets_and_maintenance",
+        "inspect_ministry_compliance_and_quotas",
         "prepare_governed_action_proposal",
     ]
     if can_view_finance_kpis(user.roles):
@@ -1018,6 +1028,138 @@ async def _run_tool_hr_workload_and_payroll(
     }
 
 
+async def _run_tool_ministry_compliance_and_quotas(
+    db: AsyncSession, *, tenant: TenantContext, locale: str
+) -> dict[str, Any]:
+    """RBAC-guarded 10th live tool (P18): Ministry license, OAS seat quotas, CAQAY & MoE exam readiness."""
+    is_ar = locale != "en"
+    from app.modules.ministry_integration.service import (
+        compute_caqay_readiness,
+        get_current_academic_year_id,
+        load_ministry_profile,
+    )
+    from app.modules.ministry_integration.router import _is_higher_ed_type, _list_enriched_quotas
+
+    profile = await load_ministry_profile(db, include_secrets=False)
+    # Strip any masked secret strings from LLM tool context so zero credential hints ever egress
+    safe_profile = None
+    if profile:
+        safe_profile = {
+            k: v
+            for k, v in profile.items()
+            if not k.endswith("_masked") and not k.startswith("_")
+        }
+
+    ay_id = await get_current_academic_year_id(db)
+    quotas = await _list_enriched_quotas(db, ay_id)
+    total_approved = sum(int(q["approved_seat_capacity"] or 0) for q in quotas)
+    total_enrolled = sum(int(q["enrolled_count"] or 0) for q in quotas)
+    total_remaining = sum(int(q["remaining_seats"] or 0) for q in quotas)
+    active_clients = int(
+        await _safe_query_scalar(db, "SELECT COUNT(*) FROM ministry_api_clients WHERE is_active = TRUE", default=0)
+    )
+    is_he = _is_higher_ed_type(tenant.institution_type)
+    caqay = await compute_caqay_readiness(db, ay_id) if is_he else None
+
+    g9_12 = None
+    if not is_he:
+        rows = await _safe_query_mappings(
+            db,
+            """
+            SELECT COUNT(*)::int AS total_candidates,
+                   SUM(CASE WHEN grade9_or_12_candidate_seat_no IS NOT NULL THEN 1 ELSE 0 END)::int AS with_seat_no,
+                   SUM(CASE WHEN continuous_assessment_locked = TRUE THEN 1 ELSE 0 END)::int AS locked_scores
+            FROM ministry_student_records
+            WHERE ministry_exam_grade_level IN ('GRADE_9', 'GRADE_12')
+            """,
+        )
+        g9_12 = rows[0] if rows else {"total_candidates": 0, "with_seat_no": 0, "locked_scores": 0}
+
+    lic_days = safe_profile.get("license_days_remaining") if safe_profile else None
+    data = {
+        "profile": safe_profile,
+        "quota_summary": {
+            "programs_configured": len(quotas),
+            "total_approved_seats": total_approved,
+            "total_enrolled_seats": total_enrolled,
+            "total_remaining_seats": total_remaining,
+        },
+        "quotas": [
+            {
+                "ministry_program_code": q["ministry_program_code"],
+                "program_name_ar": q["program_name_ar"],
+                "program_name_en": q["program_name_en"],
+                "approved_seat_capacity": q["approved_seat_capacity"],
+                "enrolled_count": q["enrolled_count"],
+                "remaining_seats": q["remaining_seats"],
+                "ministry_scholarship_seats": q["ministry_scholarship_seats"],
+            }
+            for q in quotas[:15]
+        ],
+        "active_api_clients": active_clients,
+        "caqay_readiness": caqay,
+        "moe_exam_candidates_summary": g9_12,
+    }
+    kpis = [
+        {
+            "label": "الجهة الوزارية" if is_ar else "Ministry Authority",
+            "value": str((safe_profile or {}).get("ministry_authority") or "UNCONFIGURED"),
+            "tone": "info" if safe_profile else "warn",
+        },
+        {
+            "label": "الطاقة الاستيعابية المتبقية" if is_ar else "Remaining Seat Quota",
+            "value": f"{total_remaining} / {total_approved}",
+            "tone": "ok" if total_remaining > 0 else "warn",
+        },
+        {
+            "label": "صلاحية الترخيص" if is_ar else "License Validity",
+            "value": f"{lic_days} يوم" if (is_ar and lic_days is not None) else (f"{lic_days}d" if lic_days is not None else "—"),
+            "tone": "ok" if (lic_days is not None and lic_days > 90) else "warn",
+        },
+        {
+            "label": ("جاهزية CAQAY" if is_he else "مرشحو التاسع/الثانوية") if is_ar else ("CAQAY Readiness" if is_he else "G9/G12 Candidates"),
+            "value": f"{caqay['overall_readiness_pct']}%" if (is_he and caqay) else str((g9_12 or {}).get("total_candidates", 0)),
+            "tone": "ok" if (is_he and caqay and caqay["overall_readiness_pct"] >= 80) else "info",
+        },
+    ]
+    tables = []
+    if quotas:
+        tables.append(
+            {
+                "title": "الطاقة الاستيعابية المعتمدة لكل تخصص (P18)" if is_ar else "Approved Ministry Seat Quotas (P18)",
+                "columns": ["الرمز", "البرنامج", "المعتمد", "المسجل", "المتبقي"] if is_ar else ["Code", "Program", "Approved", "Enrolled", "Remaining"],
+                "rows": [
+                    [
+                        str(q["ministry_program_code"]),
+                        str(q["program_name_ar"] if is_ar else q["program_name_en"]),
+                        str(q["approved_seat_capacity"]),
+                        str(q["enrolled_count"]),
+                        str(q["remaining_seats"]),
+                    ]
+                    for q in quotas[:10]
+                ],
+            }
+        )
+    return {
+        "data": data,
+        "reasoning_label": (
+            "فحص الامتثال الوزاري، صلاحية الترخيص، الطاقة الاستيعابية، وجاهزية الاعتماد"
+            if is_ar
+            else "Inspected Ministry license status, approved OAS seat quotas & CAQAY/MoE readiness"
+        ),
+        "kpis": kpis,
+        "tables": tables,
+        "actions": [
+            {
+                "id": "nav-ministry",
+                "kind": "module",
+                "label": "بوابة الربط الوزاري (P18)" if is_ar else "Ministry Integration Hub (P18)",
+                "target": "ministry_integration",
+            }
+        ],
+    }
+
+
 async def _run_tool_my_portal_summary(
     db: AsyncSession, *, tenant: TenantContext, user: AuthenticatedUser, caller_scope: str, locale: str
 ) -> dict[str, Any]:
@@ -1254,6 +1396,8 @@ async def _dispatch_tool(
         return await _run_tool_facilities_and_maintenance(db, locale=locale)
     if tool_name == "inspect_hr_workload_and_payroll":
         return await _run_tool_hr_workload_and_payroll(db, tenant=tenant, user=user, locale=locale)
+    if tool_name == "inspect_ministry_compliance_and_quotas":
+        return await _run_tool_ministry_compliance_and_quotas(db, tenant=tenant, locale=locale)
     if tool_name == "get_my_portal_summary":
         return await _run_tool_my_portal_summary(db, tenant=tenant, user=user, caller_scope=caller_scope, locale=locale)
     if tool_name == "prepare_governed_action_proposal":
@@ -1890,6 +2034,9 @@ async def run_edu_copilot_agent(
                 plan.append("analyze_finance_and_receivables")
             else:
                 plan.append("get_institution_executive_pulse")
+        elif effective_intent_code == "MINISTRY_COMPLIANCE":
+            if "inspect_ministry_compliance_and_quotas" in allowed_set:
+                plan.append("inspect_ministry_compliance_and_quotas")
         elif effective_intent_code == "CAMPUS_OPERATIONS":
             plan.append("inspect_facilities_assets_and_maintenance")
         elif effective_intent_code == "STUDENT_360":

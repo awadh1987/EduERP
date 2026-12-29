@@ -1,8 +1,8 @@
 """Real PostgreSQL Integration Tests: Platform Refinement Phase P15 (ZERO Mocks).
 
 Verifies end-to-end against isolated live PostgreSQL databases (Control Plane `0014` +
-isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0044_fixed_assets_custody_store_and_qr_maintenance`):
-  1. Tenant migration head `0044_fixed_assets_custody_store_and_qr_maintenance`, table count parity,
+isolated University `msu` & K-12 `alwaha` Tenant DBs at rev `0045_yemen_ministry_integration_and_accreditation`):
+  1. Tenant migration head `0045_yemen_ministry_integration_and_accreditation`, table count parity,
      immutable audit triggers on all 5 new tables, and sector-adaptive terminology (`COLLEGE_UNIVERSITY` vs `K12_SCHOOL`).
   2. Fixed asset creation, exact straight-line depreciation & net book value calculation,
      duplicate active custody prevention (`409 ASSET_ALREADY_IN_CUSTODY`), and non-operational
@@ -202,7 +202,7 @@ class TestAssetsCustodyAndMaintenanceP15(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Modern Specialized University P15', 'الجامعة التخصصية الحديثة P15',
                             'COLLEGE_UNIVERSITY', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0044_fixed_assets_custody_store_and_qr_maintenance'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0045_yemen_ministry_integration_and_accreditation'
                         )
                         RETURNING id::text
                         """
@@ -231,7 +231,7 @@ class TestAssetsCustodyAndMaintenanceP15(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Al-Waha International School P15', 'مدارس الواحة الدولية P15',
                             'K12_SCHOOL', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0044_fixed_assets_custody_store_and_qr_maintenance'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0045_yemen_ministry_integration_and_accreditation'
                         )
                         RETURNING id::text
                         """
@@ -477,8 +477,8 @@ class TestAssetsCustodyAndMaintenanceP15(unittest.IsolatedAsyncioTestCase):
             r_alw_db = await client.get("/api/v1/tenant-settings/database-status", headers=alwaha_admin_hdr)
             self.assertEqual(r_msu_db.status_code, 200, r_msu_db.text)
             self.assertEqual(r_alw_db.status_code, 200, r_alw_db.text)
-            self.assertEqual(r_msu_db.json()["schema_revision"], "0044_fixed_assets_custody_store_and_qr_maintenance")
-            self.assertEqual(r_alw_db.json()["schema_revision"], "0044_fixed_assets_custody_store_and_qr_maintenance")
+            self.assertEqual(r_msu_db.json()["schema_revision"], "0045_yemen_ministry_integration_and_accreditation")
+            self.assertEqual(r_alw_db.json()["schema_revision"], "0045_yemen_ministry_integration_and_accreditation")
             self.assertEqual(r_msu_db.json()["table_count"], r_alw_db.json()["table_count"])
 
             r_ov_msu = await client.get("/api/v1/assets-maintenance/overview", headers=msu_admin_hdr)

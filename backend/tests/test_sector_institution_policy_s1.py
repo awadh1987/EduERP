@@ -397,7 +397,7 @@ class TestSectorInstitutionPolicyS1PostgresIntegration(unittest.TestCase):
                         "0041_digital_clearance_and_document_release",
                         "0042_transport_library_dorms_and_clinic",
                         "0043_academic_hr_workload_and_payroll_gl",
-                        "0044_fixed_assets_custody_store_and_qr_maintenance",
+                        "0045_yemen_ministry_integration_and_accreditation",
                     },
                 )
                 trig_cnt = int(

@@ -2876,6 +2876,41 @@ async def get_portal_overview(
         except Exception:
             pass
 
+        # Phase P18 Official Ministry Record (strictly scoped to authenticated student / linked guardian)
+        ministry_record: dict[str, Any] | None = None
+        try:
+            has_msr_tbl = (
+                await db.execute(text("SELECT to_regclass('public.ministry_student_records') IS NOT NULL"))
+            ).scalar_one()
+            if has_msr_tbl:
+                mr = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT oas_coordination_no, admission_channel,
+                                   ministry_graduation_attestation_no, ministry_attested_at,
+                                   grade9_or_12_candidate_seat_no, ministry_exam_grade_level,
+                                   continuous_assessment_score::float AS continuous_assessment_score,
+                                   ministry_final_exam_score::float AS ministry_final_exam_score,
+                                   secondary_or_basic_seat_no, secondary_stream,
+                                   secondary_percentage::float AS secondary_percentage
+                            FROM ministry_student_records
+                            WHERE student_id = CAST(:sid AS uuid)
+                            LIMIT 1
+                            """
+                        ),
+                        {"sid": sid},
+                    )
+                ).mappings().first()
+                if mr:
+                    ministry_record = dict(mr)
+                    if ministry_record.get("ministry_attested_at") is not None and hasattr(
+                        ministry_record["ministry_attested_at"], "isoformat"
+                    ):
+                        ministry_record["ministry_attested_at"] = ministry_record["ministry_attested_at"].isoformat()
+        except Exception:
+            pass
+
         children.append(
             {
                 "id": sid,
@@ -2917,6 +2952,7 @@ async def get_portal_overview(
                 "clearance_requests": p12_clearances,
                 "library_loans": p13_library_loans,
                 "lab_custody_items": p15_custody_items,
+                "ministry_record": ministry_record,
             }
         )
 

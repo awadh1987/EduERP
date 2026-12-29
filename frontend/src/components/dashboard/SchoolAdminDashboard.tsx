@@ -69,6 +69,7 @@ import LibraryStudioPanel from "@/components/dashboard/LibraryStudioPanel";
 import InventoryTextbooksPanel from "@/components/dashboard/InventoryTextbooksPanel";
 import { AcademicHrAndPayrollHub } from "@/components/dashboard/AcademicHrAndPayrollHub";
 import { AssetsCustodyAndMaintenanceHub } from "@/components/dashboard/AssetsCustodyAndMaintenanceHub";
+import { MinistryIntegrationHub } from "@/components/dashboard/MinistryIntegrationHub";
 import { AdaptiveAttendanceAndBiometricsPanel } from "@/components/dashboard/AdaptiveAttendanceAndBiometricsPanel";
 import { CampusFacilitiesAndSecurityHub } from "@/components/dashboard/CampusFacilitiesAndSecurityHub";
 import { CampusServicesHub } from "@/components/dashboard/CampusServicesHub";
@@ -125,6 +126,7 @@ type ModuleId =
   | "campus_life_hub"
   | "facilities_security"
   | "assets_maintenance"
+  | "ministry_integration"
   | "campus_services"
   | "clearance_release"
   | "users_roles"
@@ -165,6 +167,7 @@ const MODULE_NAV: Array<{
   { id: "attendance", group: "academic", sectionId: "admissions_students", label_en: "Attendance & Biometrics", label_ar: "الحضور والغياب والبصمة", moduleKey: "biometric_attendance" },
   { id: "nursery_care", group: "academic", sectionId: "admissions_students", label_en: "Daily Care & Pickup Log", label_ar: "سجل الرعاية اليومي والاستلام", moduleKey: "nursery_care_log" },
   { id: "clearance_release", group: "academic", sectionId: "admissions_students", label_en: "Clearance & Official Document Release", label_ar: "إخلاء الطرف وإصدار الوثائق الرسمية" },
+  { id: "ministry_integration", group: "academic", sectionId: "admissions_students", label_en: "Ministry Integration & Accreditation Hub", label_ar: "بوابة الربط الوزاري والاعتماد الأكاديمي" },
   { id: "media", group: "platform", sectionId: "admissions_students", label_en: "Official Document Vault & Certificates", label_ar: "خزنة الوثائق الرسمية والشهادات" },
 
   // 3. Academics, LMS & Credentials
@@ -261,6 +264,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "users_roles",
     "approvals",
     "media",
+    "ministry_integration",
   ]),
   REGISTRAR: new Set<ModuleId>([
     "admissions",
@@ -280,6 +284,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "templates",
     "facilities_security",
     "assets_maintenance",
+    "ministry_integration",
   ]),
   ACADEMIC_COORDINATOR: new Set<ModuleId>([
     "academic_grades",
@@ -300,6 +305,7 @@ const ROLE_MODULE_ALLOWLIST: Record<string, Set<ModuleId>> = {
     "facilities_security",
     "assets_maintenance",
     "clearance_release",
+    "ministry_integration",
     "approvals",
     "media",
   ]),
@@ -465,6 +471,8 @@ function isModuleAllowedByPermissions(modId: ModuleId, perms: Set<string>): bool
       );
     case "clearance_release":
       return hasPrefix("clearance") || hasPrefix("registrar.documents");
+    case "ministry_integration":
+      return hasPrefix("ministry");
     case "approvals":
     case "approval_workflows":
       return hasPrefix("approvals");
@@ -1628,6 +1636,7 @@ export default function SchoolAdminDashboard({
         campus_services: "P13 transport bus library barcode dorms hostel clinic نقل حافلات مكتبة سكن عيادة",
         academic_hr_payroll: "P14 payroll payslip faculty contract quorum workload رواتب قسائم عقود أنصبة هيئة تدريس",
         assets_maintenance: "P15 fixed assets custody lab store spare parts QR plaque maintenance أصول عهد معامل مخزن صيانة",
+        ministry_integration: "P18 MoE MoHESR OAS CAQAY YCIT-HE accreditation seat quota attestation رقم الجلوس التنسيق الموحد الوزارة الاعتماد",
       };
       return visibleModuleNav.map((m) => ({
         id: m.id,
@@ -2308,6 +2317,7 @@ export default function SchoolAdminDashboard({
           {activeModule === "assets_maintenance" && <AssetsCustodyAndMaintenanceHub />}
           {activeModule === "campus_services" && <CampusServicesHub />}
           {activeModule === "clearance_release" && <DigitalClearanceAndReleaseHub />}
+          {activeModule === "ministry_integration" && <MinistryIntegrationHub />}
 
           {/* 22. Billing & Infrastructure */}
           {activeModule === "billing_infra" && (

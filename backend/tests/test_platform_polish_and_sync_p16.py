@@ -1,7 +1,7 @@
 """Real PostgreSQL & Redis Integration Tests: Platform Refinement Phase P16 (ZERO Mocks).
 
 Verifies end-to-end against isolated live PostgreSQL databases (Control Plane `0014` +
-isolated Tenant DB at rev `0044_fixed_assets_custody_store_and_qr_maintenance`) & Redis:
+isolated Tenant DB at rev `0045_yemen_ministry_integration_and_accreditation`) & Redis:
   1. WeasyPrint Bilingual PDF Engine & RTL Typography Overhaul:
      - Room display deduplication (`format_room_display`), bilingual doc-type & enum humanizer
        (no raw `CAMPUS_PASS_BADGE` / `ACTIVE` / `STUDENT` leakage), table-based RTL letterhead
@@ -212,7 +212,7 @@ class TestPlatformPolishAndSyncP16(unittest.IsolatedAsyncioTestCase):
                             :slug, 'Modern Specialized University P16', 'الجامعة التخصصية الحديثة P16',
                             'COLLEGE_UNIVERSITY', 'PRIVATE',
                             :host, :port, :db_name, :db_user, :pwd,
-                            'disable', 'ACTIVE', 'ar', 'YER', '0044_fixed_assets_custody_store_and_qr_maintenance'
+                            'disable', 'ACTIVE', 'ar', 'YER', '0045_yemen_ministry_integration_and_accreditation'
                         )
                         RETURNING id::text
                         """
