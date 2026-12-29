@@ -1100,6 +1100,26 @@ export default function SuperAdminDashboard({
         subtitleAr="إدارة قواعد بيانات المنشآت التعليمية المعزولة، مشرفي المنصة، الفوترة، الهوية، الصحة، وسجل التدقيق"
         subtitleEn="Isolated Institutional PostgreSQL DBs, Platform Admins, SaaS Billing, CMS, Health & Audit Logs"
         hideTenantSelectors
+        enableAiCopilot
+        aiSurface="super_admin"
+        aiModuleScope={activeSection}
+        aiUserRoleHint="PLATFORM_SUPER_ADMIN"
+        onNavigateModule={(sec) => {
+          const valid = new Set([
+            "fleet",
+            "platform_users",
+            "billing_plans",
+            "branding_cms",
+            "template_packs",
+            "client_releases",
+            "notifications",
+            "health_backups",
+            "audit_logs",
+          ]);
+          if (valid.has(sec)) {
+            setActiveSection(sec as typeof activeSection);
+          }
+        }}
         rightSlot={
           <button
             type="button"

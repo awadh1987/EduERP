@@ -37,7 +37,7 @@ from app.modules.admin_cms.super_admin_and_cms_router import (
     super_admin_ops_router,
     super_admin_router,
 )
-from app.modules.ai.router import ai_router
+from app.modules.ai.router import ai_router, super_admin_ai_router
 from app.modules.approvals.router import approvals_router
 from app.modules.assets_maintenance.assets_maintenance_router import (
     assets_maintenance_router,
@@ -349,6 +349,7 @@ app.include_router(campus_life_router)
 app.include_router(operations_router)
 app.include_router(analytics_router)
 app.include_router(ai_router)
+app.include_router(super_admin_ai_router)
 app.include_router(approvals_router)
 app.include_router(cloud_sync_router)
 app.include_router(edge_node_lease_router)

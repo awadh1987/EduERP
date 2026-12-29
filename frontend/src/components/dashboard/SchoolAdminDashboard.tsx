@@ -1696,6 +1696,9 @@ export default function SchoolAdminDashboard({
           subtitleAr={`${termsAr.dashboardSubtitle} · ${navLabelFor(currentNav, "ar")}`}
           subtitleEn={`${termsEn.dashboardSubtitle} · ${navLabelFor(currentNav, "en")}`}
           aiModuleScope={activeModule}
+          enableAiCopilot
+          aiSurface="admin"
+          aiInstitutionType={institutionType}
           pendingApprovalsCount={pendingApprovalsCount}
           onOpenApprovals={() => setActiveModule("approvals")}
           activeCampusId={activeCampusId}

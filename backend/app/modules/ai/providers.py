@@ -29,8 +29,9 @@ from app.modules.ai.privacy_and_guardrails import (
     validate_ollama_base_url,
 )
 
-DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.0-flash")
-DEFAULT_GEMINI_COMPLEX_MODEL = os.getenv("GEMINI_COMPLEX_MODEL", "gemini-2.5-pro")
+DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.8-flash")
+DEFAULT_GEMINI_COMPLEX_MODEL = os.getenv("GEMINI_COMPLEX_MODEL", "gemini-4-argon")
+DEFAULT_GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash")
 DEFAULT_GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "text-embedding-004")
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:7b-instruct")
 DEFAULT_OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
@@ -49,8 +50,8 @@ class TenantAIPolicyConfig:
     institution_sector: str = "PRIVATE"
     edge_mode: bool = False
     routing_policy: AIRoutingPolicy | None = None
-    gemini_model: str = DEFAULT_GEMINI_MODEL
-    ollama_model: str = DEFAULT_OLLAMA_MODEL
+    gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_DEFAULT_MODEL", DEFAULT_GEMINI_MODEL))
+    ollama_model: str = field(default_factory=lambda: os.getenv("OLLAMA_DEFAULT_MODEL", DEFAULT_OLLAMA_MODEL))
     ollama_embed_model: str = DEFAULT_OLLAMA_EMBED_MODEL
     daily_request_quota: int = 2500
     daily_token_quota: int = 1_500_000
@@ -80,6 +81,9 @@ class AIRequest:
     response_json_schema: dict[str, Any] | None = None
     image_bytes_b64: str | None = None
     image_mime_type: str | None = None
+    audio_bytes_b64: str | None = None
+    audio_mime_type: str | None = None
+    conversation_history: list[dict[str, str]] = field(default_factory=list)
     model_override: str | None = None
     timeout_ms: int = 15_000
     endpoint_action: str = "copilot_chat"
@@ -246,28 +250,85 @@ class GeminiAdapter(BaseAIProvider):
 
     async def generate(self, req: AIRequest) -> AIResponse:
         started = time.perf_counter()
-        model = req.model_override or self.default_model
+        requested_model = req.model_override or os.getenv("GEMINI_DEFAULT_MODEL", self.default_model)
         api_key = (self.api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+
+        def _strip_json_fences(raw_text: str) -> str:
+            s = (raw_text or "").strip()
+            if s.startswith("```"):
+                lines = s.splitlines()
+                if len(lines) >= 2 and lines[-1].strip() == "```":
+                    return "\n".join(lines[1:-1]).strip()
+            return s
 
         if not self.use_vertexai:
             if not api_key:
                 raise RuntimeError("GEMINI_API_KEY is not configured in server environment.")
+
+            contents_list: list[dict[str, Any]] = []
+            for turn in (req.conversation_history or [])[-8:]:
+                turn_text = str(turn.get("text") or turn.get("content") or "").strip()
+                if not turn_text:
+                    continue
+                role_raw = str(turn.get("role") or "user").strip().lower()
+                gemini_role = "model" if role_raw in {"assistant", "model"} else "user"
+                contents_list.append(
+                    {"role": gemini_role, "parts": [{"text": turn_text[:1200]}]}
+                )
+
             parts: list[dict[str, Any]] = []
             if req.image_bytes_b64 and req.image_mime_type:
                 parts.append(
                     {"inline_data": {"mime_type": req.image_mime_type, "data": req.image_bytes_b64}}
                 )
+            if req.audio_bytes_b64 and req.audio_mime_type:
+                parts.append(
+                    {"inline_data": {"mime_type": req.audio_mime_type, "data": req.audio_bytes_b64}}
+                )
             parts.append({"text": req.prompt})
-            payload: dict[str, Any] = {"contents": [{"role": "user", "parts": parts}]}
+            contents_list.append({"role": "user", "parts": parts})
+
+            payload: dict[str, Any] = {"contents": contents_list}
             if req.system_instruction:
                 payload["systemInstruction"] = {"parts": [{"text": req.system_instruction}]}
             if req.response_json_schema:
                 payload["generationConfig"] = {"responseMimeType": "application/json"}
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+            env_default = os.getenv("GEMINI_DEFAULT_MODEL", DEFAULT_GEMINI_MODEL).strip()
+            env_fallback = os.getenv("GEMINI_FALLBACK_MODEL", DEFAULT_GEMINI_FALLBACK_MODEL).strip()
+            model_candidates: list[str] = []
+            for cand in (requested_model, env_default, env_fallback):
+                if cand and cand not in model_candidates:
+                    model_candidates.append(cand)
+
+            body: dict[str, Any] | None = None
+            used_model = model_candidates[0]
+            last_http_exc: Exception | None = None
             async with httpx.AsyncClient(timeout=max(5.0, req.timeout_ms / 1000.0)) as client:
-                resp = await client.post(url, params={"key": api_key}, json=payload)
-                resp.raise_for_status()
-                body = resp.json()
+                for cand in model_candidates:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand}:generateContent"
+                    try:
+                        resp = await client.post(url, params={"key": api_key}, json=payload)
+                        if resp.status_code in {404, 429} and cand != model_candidates[-1]:
+                            last_http_exc = httpx.HTTPStatusError(
+                                f"Gemini model {cand} returned HTTP {resp.status_code}",
+                                request=resp.request,
+                                response=resp,
+                            )
+                            continue
+                        resp.raise_for_status()
+                        body = resp.json()
+                        used_model = cand
+                        break
+                    except httpx.HTTPStatusError as exc:
+                        last_http_exc = exc
+                        if exc.response.status_code in {404, 429} and cand != model_candidates[-1]:
+                            continue
+                        raise
+            if body is None:
+                assert last_http_exc is not None
+                raise last_http_exc
+
             candidates = body.get("candidates") or []
             text_out = ""
             if candidates:
@@ -276,7 +337,7 @@ class GeminiAdapter(BaseAIProvider):
             parsed_json: dict[str, Any] | list[Any] | None = None
             if req.response_json_schema and text_out:
                 try:
-                    parsed_json = json.loads(text_out)
+                    parsed_json = json.loads(_strip_json_fences(text_out))
                 except json.JSONDecodeError:
                     parsed_json = None
             usage = body.get("usageMetadata") or {}
@@ -286,7 +347,7 @@ class GeminiAdapter(BaseAIProvider):
             return AIResponse(
                 text=text_out,
                 provider=self.provider_name,
-                model=model,
+                model=used_model,
                 latency_ms=latency_ms,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
@@ -297,10 +358,23 @@ class GeminiAdapter(BaseAIProvider):
         from google.genai import types  # type: ignore
 
         contents: list[Any] = []
+        for turn in (req.conversation_history or [])[-8:]:
+            turn_text = str(turn.get("text") or turn.get("content") or "").strip()
+            if not turn_text:
+                continue
+            role_raw = str(turn.get("role") or "user").strip().lower()
+            gemini_role = "model" if role_raw in {"assistant", "model"} else "user"
+            contents.append(types.Content(role=gemini_role, parts=[types.Part.from_text(text=turn_text[:1200])]))
+
+        user_parts: list[Any] = []
         if req.image_bytes_b64 and req.image_mime_type:
             raw_bytes = base64.b64decode(req.image_bytes_b64)
-            contents.append(types.Part.from_bytes(data=raw_bytes, mime_type=req.image_mime_type))
-        contents.append(req.prompt)
+            user_parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=req.image_mime_type))
+        if req.audio_bytes_b64 and req.audio_mime_type:
+            raw_audio = base64.b64decode(req.audio_bytes_b64)
+            user_parts.append(types.Part.from_bytes(data=raw_audio, mime_type=req.audio_mime_type))
+        user_parts.append(types.Part.from_text(text=req.prompt))
+        contents.append(types.Content(role="user", parts=user_parts))
 
         config_kwargs: dict[str, Any] = {}
         if req.system_instruction:
@@ -312,7 +386,7 @@ class GeminiAdapter(BaseAIProvider):
         gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
         response = await asyncio.to_thread(
             client.models.generate_content,
-            model=model,
+            model=requested_model,
             contents=contents,
             config=gen_config,
         )
@@ -320,7 +394,7 @@ class GeminiAdapter(BaseAIProvider):
         parsed_json = None
         if req.response_json_schema and text_out:
             try:
-                parsed_json = json.loads(text_out)
+                parsed_json = json.loads(_strip_json_fences(text_out))
             except json.JSONDecodeError:
                 parsed_json = None
 
@@ -332,7 +406,7 @@ class GeminiAdapter(BaseAIProvider):
         return AIResponse(
             text=text_out,
             provider=self.provider_name,
-            model=model,
+            model=requested_model,
             latency_ms=latency_ms,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
@@ -397,7 +471,10 @@ class OllamaAdapter(BaseAIProvider):
         headers = self._build_headers()
         if self._http_post_fn is not None:
             return await self._http_post_fn(url, headers, payload)
-        async with httpx.AsyncClient(timeout=timeout_sec, transport=self._transport) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout_sec, connect=2.0),
+            transport=self._transport,
+        ) as client:
             resp = await client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
             return resp.json()
@@ -522,6 +599,17 @@ class DualEngineAIRouter:
                     # MANDATORY Pre-Egress PII Redaction prior to ANY external Gemini call
                     prompt_red = redact_pii_before_egress(req.prompt)
                     sys_red = redact_pii_before_egress(req.system_instruction)
+                    hist_red_count = 0
+                    hist_red_cats: list[str] = []
+                    redacted_history: list[dict[str, str]] = []
+                    for turn in (req.conversation_history or [])[-8:]:
+                        t_text = str(turn.get("text") or turn.get("content") or "")
+                        t_red = redact_pii_before_egress(t_text)
+                        hist_red_count += t_red.redaction_count
+                        hist_red_cats.extend(t_red.redacted_categories)
+                        redacted_history.append(
+                            {"role": str(turn.get("role") or "user"), "text": t_red.sanitized_text}
+                        )
                     redacted_req = AIRequest(
                         prompt=prompt_red.sanitized_text,
                         system_instruction=sys_red.sanitized_text,
@@ -529,15 +617,18 @@ class DualEngineAIRouter:
                         response_json_schema=req.response_json_schema,
                         image_bytes_b64=req.image_bytes_b64,
                         image_mime_type=req.image_mime_type,
+                        audio_bytes_b64=req.audio_bytes_b64,
+                        audio_mime_type=req.audio_mime_type,
+                        conversation_history=redacted_history,
                         model_override=req.model_override or policy.gemini_model,
                         timeout_ms=policy.request_timeout_ms,
                         endpoint_action=req.endpoint_action,
                         retrieved_source_ids=list(req.retrieved_source_ids),
                     )
                     res = await self.gemini.generate(redacted_req)
-                    res.pii_redacted_count = prompt_red.redaction_count + sys_red.redaction_count
+                    res.pii_redacted_count = prompt_red.redaction_count + sys_red.redaction_count + hist_red_count
                     res.redacted_categories = sorted(
-                        set(prompt_red.redacted_categories + sys_red.redacted_categories)
+                        set(prompt_red.redacted_categories + sys_red.redacted_categories + hist_red_cats)
                     )
                 else:
                     local_req = AIRequest(
@@ -547,6 +638,9 @@ class DualEngineAIRouter:
                         response_json_schema=req.response_json_schema,
                         image_bytes_b64=req.image_bytes_b64,
                         image_mime_type=req.image_mime_type,
+                        audio_bytes_b64=req.audio_bytes_b64,
+                        audio_mime_type=req.audio_mime_type,
+                        conversation_history=list(req.conversation_history or [])[-8:],
                         model_override=req.model_override or policy.ollama_model,
                         timeout_ms=policy.request_timeout_ms,
                         endpoint_action=req.endpoint_action,

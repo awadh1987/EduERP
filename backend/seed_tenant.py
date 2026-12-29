@@ -323,12 +323,14 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
             "tenant.settings.read",
             "approvals.read",
             "approvals.decide",
+            "ai.copilot.use",
         ],
     ),
     "PRINCIPAL": (
         "Campus Principal / Dean",
         "مدير المدرسة / عميد الكلية",
         [
+            "ai.copilot.use",
             "sis.*",
             "academics.*",
             "remote_exams.*",
@@ -422,6 +424,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Admissions & Registrar",
         "مسؤول القبول والتسجيل",
         [
+            "ai.copilot.use",
             "sis.admissions.*",
             "sis.students.*",
             "sis.enrollments.*",
@@ -475,6 +478,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Finance Manager",
         "المدير المالي",
         [
+            "ai.copilot.use",
             "finance.*",
             "finance.grants.read",
             "finance.grants.write",
@@ -512,6 +516,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Accountant / Bursar",
         "المحاسب / أمين الصندوق",
         [
+            "ai.copilot.use",
             "finance.invoices.*",
             "finance.receipts.*",
             "finance.gl.*",
@@ -546,6 +551,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "HR & Payroll Manager",
         "مدير الموارد البشرية والرواتب",
         [
+            "ai.copilot.use",
             "hr.staff.*",
             "hr.leaves.*",
             "hr.attendance.*",
@@ -581,6 +587,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Teacher / Lecturer",
         "معلم / عضو هيئة تدريس",
         [
+            "ai.copilot.use",
             "academics.timetable.read",
             "academics.curricula.read",
             "academics.structure.read",
@@ -622,6 +629,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Transport & Fleet Officer",
         "مشرف النقل والحافلات",
         [
+            "ai.copilot.use",
             "operations.transport.*",
             "attendance.bus_boarding.*",
             "clearance.signoff",
@@ -633,6 +641,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Librarian & Storekeeper",
         "أمين المكتبة والمخازن",
         [
+            "ai.copilot.use",
             "operations.library.*",
             "operations.inventory.*",
             "library.read",
@@ -646,6 +655,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Parent / Guardian",
         "ولي الأمر",
         [
+            "ai.copilot.use",
             "portal.children.read",
             "attendance.lectures.read",
             "portal.invoices.read",
@@ -680,6 +690,7 @@ DEFAULT_ROLES_AND_PERMISSIONS: dict[str, tuple[str, str, list[str]]] = {
         "Student",
         "طالب",
         [
+            "ai.copilot.use",
             "portal.self.read",
             "attendance.lectures.read",
             "portal.documents.read",

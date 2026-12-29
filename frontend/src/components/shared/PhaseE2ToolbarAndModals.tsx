@@ -47,6 +47,10 @@ interface NextPersistentTopbarProps {
   onNavigateModule?: (moduleId: string) => void;
   aiModuleScope?: string;
   aiMode?: "staff" | "student_tutor";
+  aiSurface?: "admin" | "portal" | "super_admin";
+  aiInstitutionType?: string;
+  aiUserRoleHint?: string;
+  enableAiCopilot?: boolean;
   aiHubLabelEn?: string;
   aiHubLabelAr?: string;
   pendingApprovalsCount?: number;
@@ -69,6 +73,10 @@ export function NextPersistentTopbar({
   onNavigateModule,
   aiModuleScope = "general",
   aiMode = "staff",
+  aiSurface = "admin",
+  aiInstitutionType,
+  aiUserRoleHint,
+  enableAiCopilot,
   aiHubLabelEn,
   aiHubLabelAr,
   pendingApprovalsCount = 0,
@@ -92,6 +100,7 @@ export function NextPersistentTopbar({
 
   const [chatOpen, setChatOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const showAiCopilot = enableAiCopilot ?? !hideTenantSelectors;
   const [profileOpen, setProfileOpen] = useState(false);
   const [meAvatarUrl, setMeAvatarUrl] = useState<string | null>(null);
   const [meDisplayName, setMeDisplayName] = useState<string>("");
@@ -395,7 +404,7 @@ export function NextPersistentTopbar({
 
             <NextThemeSwitcher compact />
 
-            {!hideTenantSelectors && (
+            {showAiCopilot && (
               <button
                 type="button"
                 onClick={() => setAiOpen(true)}
@@ -720,7 +729,7 @@ export function NextPersistentTopbar({
       )}
 
       {/* Floating AI Hub Button — hidden whenever AI Drawer is open so it NEVER overlaps Send/Backdrop */}
-      {!hideTenantSelectors && !aiOpen && (
+      {showAiCopilot && !aiOpen && (
         <button
           type="button"
           onClick={() => setAiOpen(true)}
@@ -736,6 +745,10 @@ export function NextPersistentTopbar({
         onClose={() => setAiOpen(false)}
         activeModule={aiModuleScope}
         mode={aiMode}
+        surface={aiSurface}
+        institutionType={aiInstitutionType}
+        userRoleHint={aiUserRoleHint}
+        onNavigateModule={onNavigateModule}
         hubTitleEn={aiHubLabelEn}
         hubTitleAr={aiHubLabelAr}
       />

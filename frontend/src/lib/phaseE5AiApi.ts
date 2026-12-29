@@ -6,17 +6,61 @@ export type NextAIRoutingPolicy =
   | "EDGE_OLLAMA_ONLY"
   | "HYBRID_FALLBACK";
 
+export interface NextCopilotKpiCard {
+  label: string;
+  value: string;
+  tone?: "info" | "ok" | "warn" | "danger";
+}
+
+export interface NextCopilotTable {
+  title: string;
+  columns: string[];
+  rows: string[][];
+}
+
+export interface NextCopilotSuggestedAction {
+  id: string;
+  kind: "module" | "portal_tab" | "super_admin_section" | "pdf";
+  label: string;
+  target: string;
+}
+
+export interface NextCopilotPendingAction {
+  proposal_id: string;
+  action_kind: string;
+  title: string;
+  summary: string;
+  target_module: string;
+  target_endpoint: string;
+  target_queue?: string;
+  risk_level: "LOW" | "MEDIUM" | "HIGH" | string;
+  requires_confirmation: boolean;
+  auto_posted_to_gl?: boolean;
+  preview_payload: Record<string, unknown>;
+  status?: string;
+}
+
+export interface NextCopilotStarterPrompt {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
 export interface NextAiPolicyResponse {
   tenant_id: string;
   institution_sector: string;
+  institution_type?: string;
   edge_mode: boolean;
   effective_routing_policy: NextAIRoutingPolicy;
   zero_external_egress: boolean;
   enforce_pii_redaction: boolean;
+  live_gemini_configured?: boolean;
   gemini_model: string;
   ollama_model: string;
   daily_request_quota: number;
   daily_token_quota: number;
+  role_scope?: string;
+  starter_prompts?: NextCopilotStarterPrompt[];
 }
 
 export interface NextCopilotQueryResponse {
@@ -35,11 +79,47 @@ export interface NextCopilotQueryResponse {
   }>;
   maker_checker_required: boolean;
   autonomous_commit_blocked?: boolean;
-  prompt_sha256: string;
+  rbac_blocked?: boolean;
+  configuration_required?: boolean;
+  prompt_sha256?: string;
+  session_id?: string;
+  intent_category?: string;
+  intent_code?: string;
+  role_scope?: string;
+  institution_type?: string;
+  kpi_cards?: NextCopilotKpiCard[];
+  structured_tables?: NextCopilotTable[];
+  suggested_actions?: NextCopilotSuggestedAction[];
+  pending_action?: NextCopilotPendingAction | null;
+  starter_prompts?: NextCopilotStarterPrompt[];
+  transcript?: string;
+  cross_tenant_db_accessed?: boolean;
 }
 
-export async function getAiPolicyApi(): Promise<NextAiPolicyResponse> {
-  return clientApiFetch<NextAiPolicyResponse>("/api/v1/ai/policy");
+export interface NextCopilotMultimodalResponse {
+  answer: string;
+  provider?: string;
+  model?: string;
+  routing_policy?: NextAIRoutingPolicy;
+  session_id?: string;
+  role_scope?: string;
+  multimodal_extraction?: {
+    document_type: string;
+    confidence_pct: number;
+    summary_ar: string;
+    summary_en: string;
+    extracted_fields: Record<string, unknown>;
+    warnings: string[];
+    auto_posted_to_gl: boolean;
+    requires_confirmation: boolean;
+  };
+  pending_action?: NextCopilotPendingAction | null;
+  maker_checker_required?: boolean;
+  auto_posted_to_gl?: boolean;
+}
+
+export async function getAiPolicyApi(locale: "ar" | "en" = "ar"): Promise<NextAiPolicyResponse> {
+  return clientApiFetch<NextAiPolicyResponse>(`/api/v1/ai/policy?locale=${locale}`, { locale });
 }
 
 export async function updateAiPolicyApi(payload: {
@@ -59,10 +139,83 @@ export async function queryAiCopilotApi(payload: {
   prompt: string;
   module_scope?: string;
   locale: "ar" | "en";
+  session_id?: string | null;
+  input_mode?: "text" | "voice";
 }): Promise<NextCopilotQueryResponse> {
   return clientApiFetch<NextCopilotQueryResponse>("/api/v1/ai/copilot/query", {
     method: "POST",
+    locale: payload.locale,
     body: JSON.stringify(payload),
+  });
+}
+
+export async function querySuperAdminAiCopilotApi(payload: {
+  prompt: string;
+  locale: "ar" | "en";
+  conversation_history?: Array<{ role: string; text: string }>;
+}): Promise<NextCopilotQueryResponse> {
+  return clientApiFetch<NextCopilotQueryResponse>("/api/v1/super-admin/ai/copilot/query", {
+    method: "POST",
+    locale: payload.locale,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmAiProposalApi(payload: {
+  proposal_id: string;
+  decision: "CONFIRM" | "REJECT";
+  note?: string;
+  edited_payload?: Record<string, unknown>;
+}): Promise<{
+  status: string;
+  proposal_id: string;
+  approval_request_id?: string | null;
+  approval_instance_id?: string | null;
+  audit_logged: boolean;
+}> {
+  return clientApiFetch("/api/v1/ai/copilot/confirm-proposal", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function sendAiVoiceIntentApi(
+  payload:
+    | FormData
+    | {
+        transcript?: string;
+        audio_base64?: string;
+        audio_mime_type?: string;
+        locale: "ar" | "en";
+        module_scope?: string;
+        session_id?: string | null;
+      },
+): Promise<NextCopilotQueryResponse> {
+  if (payload instanceof FormData) {
+    return clientApiFetch<NextCopilotQueryResponse>("/api/v1/ai/copilot/voice-intent", {
+      method: "POST",
+      body: payload,
+    });
+  }
+  return clientApiFetch<NextCopilotQueryResponse>("/api/v1/ai/copilot/voice-intent", {
+    method: "POST",
+    locale: payload.locale,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function sendAiMultimodalAssistApi(
+  payload: FormData,
+): Promise<NextCopilotMultimodalResponse> {
+  return clientApiFetch<NextCopilotMultimodalResponse>("/api/v1/ai/copilot/multimodal-assist", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function deleteAiCopilotSessionApi(sessionId: string): Promise<{ deleted: boolean }> {
+  return clientApiFetch<{ deleted: boolean }>(`/api/v1/ai/copilot/sessions/${sessionId}`, {
+    method: "DELETE",
   });
 }
 

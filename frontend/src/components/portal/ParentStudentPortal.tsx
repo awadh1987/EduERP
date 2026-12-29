@@ -968,6 +968,38 @@ export default function ParentStudentPortal() {
         subtitleAr={`${termsAr.entityTypeLabel} • ${sectorMeta.short_ar}`}
         subtitleEn={`${termsEn.entityTypeLabel} • ${sectorMeta.short_en}`}
         hideTenantSelectors
+        enableAiCopilot
+        aiSurface="portal"
+        aiModuleScope={portalTab}
+        aiInstitutionType={institutionType}
+        aiUserRoleHint={portalMode === "STUDENT_SELF_SERVICE" ? "STUDENT" : "PARENT"}
+        onNavigateModule={(tab) => {
+          const validTabs = new Set([
+            "overview",
+            "care_log",
+            "timetable",
+            "textbooks",
+            "library",
+            "grades",
+            "fees",
+            "documents",
+            "credentials",
+            "cefr",
+            "my_team",
+            "student_affairs",
+            "lms",
+            "teacher",
+            "messages",
+          ]);
+          const aliasMap: Record<string, string> = {
+            academics: "grades",
+            finance: "fees",
+          };
+          const mapped = aliasMap[tab] || tab;
+          if (validTabs.has(mapped)) {
+            setPortalTab(mapped as typeof portalTab);
+          }
+        }}
         rightSlot={
           isStaff ? (
             <Link
