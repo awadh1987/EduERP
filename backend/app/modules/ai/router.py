@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -87,6 +87,11 @@ from app.modules.ai.session_memory import (
     load_session_history,
     store_pending_proposal,
     update_pending_proposal_status,
+)
+from app.modules.ai.tts_service import (
+    TTSEdgeOnlyError,
+    TTSSynthesisError,
+    synthesize_speech,
 )
 
 ai_router = APIRouter(prefix="/api/v1/ai", tags=["AI Copilot & Dual-Engine Assistants"])
@@ -230,6 +235,12 @@ class SuperAdminCopilotPayload(BaseModel):
     conversation_history: list[dict[str, str]] | None = None
 
 
+class CopilotTTSPayload(BaseModel):
+    text: str = Field(..., min_length=1, max_length=6000)
+    dialect: Literal["ar-YE", "ar-SA", "en-US"] | None = None
+    voice_gender: Literal["FEMALE", "MALE"] = "FEMALE"
+
+
 def _policy_from_tenant(tenant: TenantContext) -> TenantAIPolicyConfig:
     env_policy_raw = (os.getenv("AI_DEFAULT_ROUTING_POLICY") or "").strip().upper()
     env_policy: AIRoutingPolicy | None = None
@@ -247,6 +258,58 @@ def _policy_from_tenant(tenant: TenantContext) -> TenantAIPolicyConfig:
 
 def _is_live_gemini_configured() -> bool:
     return bool(os.getenv("GEMINI_API_KEY", "").strip())
+
+
+async def _load_effective_tenant_policy(tenant: TenantContext, db: AsyncSession) -> TenantAIPolicyConfig:
+    cfg = _policy_from_tenant(tenant)
+    try:
+        row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT routing_policy, enforce_pii_redaction, gemini_model, ollama_model,
+                           daily_request_quota, daily_token_quota, request_timeout_ms
+                    FROM ai_tenant_policies
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """
+                )
+            )
+        ).mappings().first()
+        if row:
+            raw_rp = str(row.get("routing_policy") or "").strip().upper()
+            if raw_rp in {p.value for p in AIRoutingPolicy}:
+                cfg.routing_policy = AIRoutingPolicy(raw_rp)
+            if row.get("enforce_pii_redaction") is not None:
+                cfg.enforce_pii_redaction = bool(row["enforce_pii_redaction"])
+            if row.get("gemini_model"):
+                cfg.gemini_model = str(row["gemini_model"])
+            if row.get("ollama_model"):
+                cfg.ollama_model = str(row["ollama_model"])
+            if row.get("daily_request_quota"):
+                cfg.daily_request_quota = int(row["daily_request_quota"])
+            if row.get("daily_token_quota"):
+                cfg.daily_token_quota = int(row["daily_token_quota"])
+            if row.get("request_timeout_ms"):
+                cfg.request_timeout_ms = int(row["request_timeout_ms"])
+    except Exception:
+        pass
+    return cfg
+
+
+def _build_tts_http_response(res: Any) -> Response:
+    return Response(
+        content=res.audio_bytes,
+        media_type=res.mime_type,
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-TTS-Provider": res.provider,
+            "X-TTS-Voice": res.voice,
+            "X-TTS-Cache": res.cache_status,
+            "X-TTS-Dialect": res.dialect,
+            "X-TTS-PII-Redacted": str(res.pii_redacted_count),
+        },
+    )
 
 
 def _safe_uuid_or_new(raw: str | None) -> str:
@@ -1533,8 +1596,74 @@ async def delete_my_copilot_session(
 
 
 # ------------------------------------------------------------------
+# Phase P17.1: Server-Side Bilingual Neural TTS Endpoints
+# ------------------------------------------------------------------
+@ai_router.post("/copilot/tts")
+async def synthesize_copilot_tts(
+    body: CopilotTTSPayload,
+    tenant: TenantContext = Depends(resolve_tenant),
+    current_user: AuthenticatedUser = Depends(_require_copilot_user),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Response:
+    try:
+        assert_ai_module_enabled(tenant.enabled_modules)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+    await enforce_ai_token_quota_for_tenant(tenant.tenant_id, db, requested_tokens=max(1, len(body.text) // 4))
+
+    cfg = await _load_effective_tenant_policy(tenant, db)
+    effective = cfg.effective_routing_policy()
+    try:
+        res = await synthesize_speech(
+            text=body.text,
+            dialect=body.dialect,
+            voice_gender=body.voice_gender,
+            routing_policy=effective,
+            enforce_pii_redaction=cfg.enforce_pii_redaction,
+        )
+    except TTSEdgeOnlyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "EDGE_LOCAL_TTS_ONLY",
+                "message_ar": "سياسة المنشأة (EDGE_OLLAMA_ONLY) تمنع إرسال النصوص لمحركات النطق السحابية. سيتم التبديل للنطق المحلي.",
+                "message_en": "Tenant policy is EDGE_OLLAMA_ONLY; external cloud TTS egress is blocked. Falling back to local browser speech synthesis.",
+            },
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except TTSSynthesisError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    return _build_tts_http_response(res)
+
+
+# ------------------------------------------------------------------
 # Platform Super-Admin Control-Plane AI Copilot
 # ------------------------------------------------------------------
+@super_admin_ai_router.post("/copilot/tts")
+async def super_admin_copilot_tts(
+    body: CopilotTTSPayload,
+    platform_actor: str = Depends(require_platform_super_admin),
+) -> Response:
+    del platform_actor
+    try:
+        res = await synthesize_speech(
+            text=body.text,
+            dialect=body.dialect,
+            voice_gender=body.voice_gender,
+            routing_policy=AIRoutingPolicy.HYBRID_FALLBACK,
+            enforce_pii_redaction=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except TTSSynthesisError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    return _build_tts_http_response(res)
+
+
 @super_admin_ai_router.post("/copilot/query")
 async def super_admin_fleet_copilot(
     body: SuperAdminCopilotPayload,

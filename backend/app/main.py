@@ -167,6 +167,14 @@ app.add_middleware(
     allow_credentials=ALLOW_CREDENTIALS,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "X-TTS-Provider",
+        "X-TTS-Voice",
+        "X-TTS-Cache",
+        "X-TTS-Dialect",
+        "X-TTS-PII-Redacted",
+        "X-Content-Language",
+    ],
 )
 
 

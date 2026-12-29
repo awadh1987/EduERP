@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale } from "@/lib/i18n";
 import {
+  AiTtsFallbackError,
   askSocraticTutorApi,
   confirmAiProposalApi,
   deleteAiCopilotSessionApi,
@@ -12,7 +13,9 @@ import {
   querySuperAdminAiCopilotApi,
   sendAiMultimodalAssistApi,
   sendAiVoiceIntentApi,
+  synthesizeAiCopilotTtsApi,
   type NextAIRoutingPolicy,
+  type NextAiTtsDialect,
   type NextCopilotKpiCard,
   type NextCopilotMultimodalResponse,
   type NextCopilotPendingAction,
@@ -168,6 +171,20 @@ function formatProviderBadge(provider: string | undefined, routingPolicy: string
   return isAr ? "هجين" : "Hybrid";
 }
 
+// Minimal 46-byte silent WAV data URI used to prime/unlock HTMLAudioElement inside user gestures
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+function resolvePlaybackDialect(text: string, selected: NextAiTtsDialect): NextAiTtsDialect {
+  if (/[\u0600-\u06FF]/.test(text)) {
+    return selected === "ar-SA" ? "ar-SA" : "ar-YE";
+  }
+  if (/[A-Za-z]/.test(text)) {
+    return "en-US";
+  }
+  return selected;
+}
+
 function renderToneClasses(tone?: string): string {
   if (tone === "danger") return "border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200";
   if (tone === "warn") return "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-200";
@@ -201,11 +218,22 @@ export function NextAICopilotDrawer({
   const [toast, setToast] = useState<string | null>(null);
   const [proposalStates, setProposalStates] = useState<Record<string, ProposalUiState>>({});
 
-  // Voice & TTS State
-  const [voiceLocale, setVoiceLocale] = useState<"ar-YE" | "ar-SA" | "en-US">(isAr ? "ar-YE" : "en-US");
+  // Voice & Server-Side Neural TTS State
+  const [voiceLocale, setVoiceLocale] = useState<NextAiTtsDialect>(isAr ? "ar-YE" : "en-US");
   const [recording, setRecording] = useState(false);
   const [interimText, setInterimText] = useState("");
   const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [ttsLoadingMsgId, setTtsLoadingMsgId] = useState<string | null>(null);
+  const [ttsPlayingMsgId, setTtsPlayingMsgId] = useState<string | null>(null);
+  const ttsEnabledRef = useRef(false);
+  const voiceLocaleRef = useRef<NextAiTtsDialect>(isAr ? "ar-YE" : "en-US");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUnlockedRef = useRef(false);
+  const ttsUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsPlaySeqRef = useRef(0);
+  const activeTtsMsgIdRef = useRef<string | null>(null);
+  const loadingTtsMsgIdRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -261,8 +289,279 @@ export function NextAICopilotDrawer({
   }, [isAr]);
 
   useEffect(() => {
+    ttsEnabledRef.current = ttsEnabled;
+  }, [ttsEnabled]);
+
+  useEffect(() => {
+    voiceLocaleRef.current = voiceLocale;
+  }, [voiceLocale]);
+
+  useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
+
+  const stopAudioPlayback = useCallback(() => {
+    ttsPlaySeqRef.current += 1;
+    try {
+      ttsAbortRef.current?.abort();
+    } catch {
+      // ignore
+    }
+    ttsAbortRef.current = null;
+    const el = audioRef.current;
+    if (el) {
+      el.onended = null;
+      el.onerror = null;
+      try {
+        el.pause();
+        el.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    activeTtsMsgIdRef.current = null;
+    loadingTtsMsgIdRef.current = null;
+    setTtsLoadingMsgId(null);
+    setTtsPlayingMsgId(null);
+  }, []);
+
+  const clearTtsBlobCache = useCallback(() => {
+    ttsUrlCacheRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    });
+    ttsUrlCacheRef.current.clear();
+  }, []);
+
+  const ensureAudioElement = useCallback((): HTMLAudioElement | null => {
+    if (typeof window === "undefined" || typeof Audio === "undefined") return null;
+    if (!audioRef.current) {
+      const el = new Audio();
+      el.preload = "auto";
+      audioRef.current = el;
+    }
+    return audioRef.current;
+  }, []);
+
+  const primeAudioForAutoplay = useCallback(() => {
+    if (audioUnlockedRef.current) return;
+    const el = ensureAudioElement();
+    if (!el) return;
+    try {
+      el.muted = true;
+      el.src = SILENT_WAV_DATA_URI;
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise
+          .then(() => {
+            el.pause();
+            el.currentTime = 0;
+            el.muted = false;
+            audioUnlockedRef.current = true;
+          })
+          .catch(() => {
+            el.muted = false;
+          });
+      } else {
+        el.muted = false;
+        audioUnlockedRef.current = true;
+      }
+    } catch {
+      el.muted = false;
+    }
+  }, [ensureAudioElement]);
+
+  const fallbackLocalSpeech = useCallback(
+    (messageId: string, textToSpeak: string, dialect: NextAiTtsDialect, seq: number) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        if (ttsPlaySeqRef.current === seq) {
+          setTtsLoadingMsgId(null);
+          setTtsPlayingMsgId(null);
+          loadingTtsMsgIdRef.current = null;
+          activeTtsMsgIdRef.current = null;
+        }
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const cleaned = textToSpeak.replace(/[*#`_|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 1200);
+        const utter = new SpeechSynthesisUtterance(cleaned);
+        utter.lang = dialect;
+        utter.rate = 1.02;
+        utter.onend = () => {
+          if (ttsPlaySeqRef.current === seq) {
+            activeTtsMsgIdRef.current = null;
+            setTtsPlayingMsgId(null);
+          }
+        };
+        utter.onerror = () => {
+          if (ttsPlaySeqRef.current === seq) {
+            activeTtsMsgIdRef.current = null;
+            setTtsPlayingMsgId(null);
+          }
+        };
+        loadingTtsMsgIdRef.current = null;
+        setTtsLoadingMsgId(null);
+        activeTtsMsgIdRef.current = messageId;
+        setTtsPlayingMsgId(messageId);
+        window.speechSynthesis.speak(utter);
+      } catch {
+        if (ttsPlaySeqRef.current === seq) {
+          loadingTtsMsgIdRef.current = null;
+          activeTtsMsgIdRef.current = null;
+          setTtsLoadingMsgId(null);
+          setTtsPlayingMsgId(null);
+        }
+      }
+    },
+    [],
+  );
+
+  const playMessageAudio = useCallback(
+    async (messageId: string, textToSpeak: string, opts?: { auto?: boolean }) => {
+      const cleaned = (textToSpeak || "").trim();
+      if (!cleaned) return;
+      if (opts?.auto && !ttsEnabledRef.current) return;
+
+      // Manual click on currently playing or loading bubble toggles STOP
+      if (
+        !opts?.auto &&
+        (activeTtsMsgIdRef.current === messageId || loadingTtsMsgIdRef.current === messageId)
+      ) {
+        stopAudioPlayback();
+        return;
+      }
+
+      if (!opts?.auto) {
+        primeAudioForAutoplay();
+      }
+
+      stopAudioPlayback();
+      const seq = ttsPlaySeqRef.current;
+      const effectiveDialect = resolvePlaybackDialect(cleaned, voiceLocaleRef.current);
+      const cacheKey = `${messageId}::${effectiveDialect}`;
+
+      let objectUrl = ttsUrlCacheRef.current.get(cacheKey);
+      if (!objectUrl) {
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
+        loadingTtsMsgIdRef.current = messageId;
+        setTtsLoadingMsgId(messageId);
+
+        try {
+          const res = await synthesizeAiCopilotTtsApi({
+            text: cleaned,
+            dialect: effectiveDialect,
+            voice_gender: "FEMALE",
+            surface,
+            locale,
+            signal: controller.signal,
+          });
+          if (ttsPlaySeqRef.current !== seq) return;
+          objectUrl = URL.createObjectURL(res.blob);
+          ttsUrlCacheRef.current.set(cacheKey, objectUrl);
+        } catch (err: unknown) {
+          if (ttsPlaySeqRef.current !== seq) return;
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          if (err instanceof AiTtsFallbackError) {
+            fallbackLocalSpeech(messageId, cleaned, effectiveDialect, seq);
+            return;
+          }
+          loadingTtsMsgIdRef.current = null;
+          setTtsLoadingMsgId(null);
+          if (!opts?.auto) {
+            showToast(
+              err instanceof Error
+                ? err.message
+                : isAr
+                  ? "تعذر تشغيل الصوت حالياً."
+                  : "Could not synthesize voice audio.",
+            );
+          }
+          return;
+        } finally {
+          if (ttsAbortRef.current === controller) {
+            ttsAbortRef.current = null;
+          }
+        }
+      }
+
+      if (ttsPlaySeqRef.current !== seq) return;
+      const el = ensureAudioElement();
+      if (!el) {
+        fallbackLocalSpeech(messageId, cleaned, effectiveDialect, seq);
+        return;
+      }
+
+      el.muted = false;
+      el.src = objectUrl;
+      el.currentTime = 0;
+      el.onended = () => {
+        if (ttsPlaySeqRef.current === seq) {
+          activeTtsMsgIdRef.current = null;
+          setTtsPlayingMsgId(null);
+        }
+      };
+      el.onerror = () => {
+        if (ttsPlaySeqRef.current === seq) {
+          activeTtsMsgIdRef.current = null;
+          setTtsPlayingMsgId(null);
+          if (!opts?.auto) {
+            showToast(isAr ? "تعذر تشغيل ملف الصوت." : "Audio playback failed.");
+          }
+        }
+      };
+
+      loadingTtsMsgIdRef.current = null;
+      setTtsLoadingMsgId(null);
+      activeTtsMsgIdRef.current = messageId;
+      setTtsPlayingMsgId(messageId);
+
+      try {
+        await el.play();
+        audioUnlockedRef.current = true;
+      } catch {
+        if (ttsPlaySeqRef.current === seq) {
+          activeTtsMsgIdRef.current = null;
+          setTtsPlayingMsgId(null);
+          if (!opts?.auto) {
+            showToast(isAr ? "المتصفح منع التشغيل التلقائي — اضغط استماع." : "Browser blocked autoplay — tap Listen.");
+          }
+        }
+      }
+    },
+    [ensureAudioElement, fallbackLocalSpeech, isAr, locale, primeAudioForAutoplay, showToast, stopAudioPlayback, surface],
+  );
+
+  // Stop playback when drawer closes
+  useEffect(() => {
+    if (!isOpen) {
+      stopAudioPlayback();
+    }
+  }, [isOpen, stopAudioPlayback]);
+
+  // Revoke object URLs & clean up audio on unmount
+  useEffect(() => {
+    return () => {
+      stopAudioPlayback();
+      clearTtsBlobCache();
+    };
+  }, [stopAudioPlayback, clearTtsBlobCache]);
+
+  const handleDrawerClose = useCallback(() => {
+    stopAudioPlayback();
+    onClose();
+  }, [onClose, stopAudioPlayback]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -291,22 +590,6 @@ export function NextAICopilotDrawer({
     };
   }, [isOpen, locale, surface, institutionType, isAr]);
 
-  const speakText = useCallback(
-    (textToSpeak: string) => {
-      if (!ttsEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(textToSpeak.replace(/\*\*/g, "").slice(0, 600));
-        utter.lang = isAr ? "ar-SA" : "en-US";
-        utter.rate = 1.02;
-        window.speechSynthesis.speak(utter);
-      } catch {
-        // TTS optional
-      }
-    },
-    [ttsEnabled, isAr],
-  );
-
   const stopRecording = useCallback(() => {
     try {
       recognitionRef.current?.stop();
@@ -331,6 +614,9 @@ export function NextAICopilotDrawer({
     const cleaned = rawText.trim();
     if (!cleaned || loading) return;
 
+    primeAudioForAutoplay();
+    stopAudioPlayback();
+
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -351,10 +637,11 @@ export function NextAICopilotDrawer({
           conversation_history: hist,
         });
         if (res.starter_prompts?.length) setStarters(res.starter_prompts);
+        const replyId = `a-${Date.now()}`;
         setMessages((prev) => [
           ...prev,
           {
-            id: `a-${Date.now()}`,
+            id: replyId,
             role: "assistant",
             text: res.answer,
             kpiCards: res.kpi_cards,
@@ -363,7 +650,9 @@ export function NextAICopilotDrawer({
             meta: `${formatProviderBadge(res.provider, routingPolicy, liveGemini, isAr)} · ${res.model || "control-plane"} · Control Plane`,
           },
         ]);
-        speakText(res.answer);
+        if (ttsEnabledRef.current) {
+          void playMessageAudio(replyId, res.answer, { auto: true });
+        }
       } else if (mode === "student_tutor") {
         const res = await askSocraticTutorApi({
           course_code: activeModule || "MATH",
@@ -371,16 +660,19 @@ export function NextAICopilotDrawer({
           locale,
         });
         const reply = String(res.reply || res.socratic_hint || res.hint || "");
+        const replyId = `a-${Date.now()}`;
         setMessages((prev) => [
           ...prev,
           {
-            id: `a-${Date.now()}`,
+            id: replyId,
             role: "assistant",
             text: reply,
             meta: isAr ? "المرشد السقراطي" : "Socratic Tutor",
           },
         ]);
-        speakText(reply);
+        if (ttsEnabledRef.current) {
+          void playMessageAudio(replyId, reply, { auto: true });
+        }
       } else {
         const res =
           inputMode === "voice"
@@ -408,10 +700,11 @@ export function NextAICopilotDrawer({
           }));
         }
 
+        const replyId = `a-${Date.now()}`;
         setMessages((prev) => [
           ...prev,
           {
-            id: `a-${Date.now()}`,
+            id: replyId,
             role: res.configuration_required ? "system" : "assistant",
             text: res.answer,
             citations: res.citations,
@@ -425,7 +718,9 @@ export function NextAICopilotDrawer({
             meta: `${formatProviderBadge(res.provider, res.routing_policy || routingPolicy, liveGemini, isAr)} · ${res.model || ""} · PII: ${res.pii_redacted_count ?? 0}`,
           },
         ]);
-        speakText(res.answer);
+        if (!res.configuration_required && ttsEnabledRef.current) {
+          void playMessageAudio(replyId, res.answer, { auto: true });
+        }
       }
     } catch (err: unknown) {
       setMessages((prev) => [
@@ -453,6 +748,9 @@ export function NextAICopilotDrawer({
   }
 
   function handleStartVoice() {
+    // Prevent mic from recording AI audio output
+    stopAudioPlayback();
+    primeAudioForAutoplay();
     if (recording) {
       stopRecording();
       return;
@@ -519,11 +817,12 @@ export function NextAICopilotDrawer({
             try {
               const res = await sendAiVoiceIntentApi(fd);
               if (res.session_id) setSessionId(res.session_id);
+              const replyId = `av-${Date.now()}`;
               setMessages((prev) => [
                 ...prev,
                 { id: `uv-${Date.now()}`, role: "user", text: res.transcript || (isAr ? "أمر صوتي" : "Voice command"), inputMode: "voice" },
                 {
-                  id: `av-${Date.now()}`,
+                  id: replyId,
                   role: "assistant",
                   text: res.answer,
                   kpiCards: res.kpi_cards,
@@ -536,7 +835,9 @@ export function NextAICopilotDrawer({
               if (res.pending_action?.proposal_id) {
                 setProposalStates((p) => ({ ...p, [res.pending_action!.proposal_id]: { status: "PENDING_CONFIRMATION" } }));
               }
-              speakText(res.answer);
+              if (ttsEnabledRef.current) {
+                void playMessageAudio(replyId, res.answer, { auto: true });
+              }
             } catch (err: unknown) {
               showToast(err instanceof Error ? err.message : isAr ? "فشل تحليل الصوت" : "Voice transcription failed");
             } finally {
@@ -581,10 +882,11 @@ export function NextAICopilotDrawer({
           [res.pending_action!.proposal_id]: { status: "PENDING_CONFIRMATION" },
         }));
       }
+      const replyId = `aa-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
         {
-          id: `aa-${Date.now()}`,
+          id: replyId,
           role: "assistant",
           text: res.answer,
           multimodal: res.multimodal_extraction || null,
@@ -593,6 +895,9 @@ export function NextAICopilotDrawer({
           meta: `${formatProviderBadge(res.provider, res.routing_policy || routingPolicy, liveGemini, isAr)} · OCR Draft`,
         },
       ]);
+      if (ttsEnabledRef.current) {
+        void playMessageAudio(replyId, res.answer, { auto: true });
+      }
       showToast(isAr ? "تم تجهيز مسودة المرفق للمراجعة (لم تُرحّل محاسبياً)." : "Attachment draft ready for review (not posted to GL).");
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : isAr ? "تعذر قراءة المرفق" : "Could not analyze attachment");
@@ -638,6 +943,8 @@ export function NextAICopilotDrawer({
   }
 
   async function handleNewChat() {
+    stopAudioPlayback();
+    clearTtsBlobCache();
     if (sessionId && surface !== "super_admin") {
       deleteAiCopilotSessionApi(sessionId).catch(() => {});
     }
@@ -656,14 +963,14 @@ export function NextAICopilotDrawer({
     if (onNavigateModule) {
       onNavigateModule(action.target);
       showToast(isAr ? `الانتقال إلى: ${action.label}` : `Navigated to: ${action.label}`);
-      onClose();
+      handleDrawerClose();
     }
   }
 
   const providerLabel = formatProviderBadge(undefined, routingPolicy, liveGemini, isAr);
 
   return (
-    <div dir={dir} className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]" onClick={onClose}>
+    <div dir={dir} className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]" onClick={handleDrawerClose}>
       <aside
         className="flex h-full w-full max-w-lg flex-col border-s border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
@@ -699,10 +1006,16 @@ export function NextAICopilotDrawer({
             <button
               type="button"
               onClick={() => {
-                setTtsEnabled((v) => !v);
-                if (ttsEnabled && typeof window !== "undefined" && "speechSynthesis" in window) {
-                  window.speechSynthesis.cancel();
-                }
+                setTtsEnabled((v) => {
+                  const next = !v;
+                  ttsEnabledRef.current = next;
+                  if (next) {
+                    primeAudioForAutoplay();
+                  } else {
+                    stopAudioPlayback();
+                  }
+                  return next;
+                });
               }}
               title={isAr ? "تفعيل/إيقاف قراءة الرد صوتياً" : "Toggle voice readback (TTS)"}
               className={`rounded-md border px-2 py-1 text-[11px] font-bold ${
@@ -723,7 +1036,7 @@ export function NextAICopilotDrawer({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleDrawerClose}
               className="rounded-md px-2 py-1 text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               ✕
@@ -934,7 +1247,50 @@ export function NextAICopilotDrawer({
                   </div>
                 )}
 
-                {m.meta && <div className="mt-1.5 font-mono text-[10px] opacity-65">{m.meta}</div>}
+                {m.role === "assistant" && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-1.5 dark:border-slate-700/70">
+                    <button
+                      type="button"
+                      onClick={() => void playMessageAudio(m.id, m.text)}
+                      aria-label={
+                        ttsPlayingMsgId === m.id
+                          ? isAr
+                            ? "إيقاف الصوت"
+                            : "Stop"
+                          : isAr
+                            ? "استماع"
+                            : "Listen"
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-bold transition ${
+                        ttsPlayingMsgId === m.id
+                          ? "animate-pulse border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-950/50 dark:text-rose-200"
+                          : ttsLoadingMsgId === m.id
+                            ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-950/50 dark:text-indigo-200"
+                            : "border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-200 dark:hover:bg-emerald-950/40"
+                      }`}
+                    >
+                      {ttsLoadingMsgId === m.id ? (
+                        <>
+                          <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+                          <span>{isAr ? "جاري التحضير..." : "Loading audio..."}</span>
+                        </>
+                      ) : ttsPlayingMsgId === m.id ? (
+                        <>
+                          <span>⏹</span>
+                          <span>{isAr ? "إيقاف الصوت" : "Stop"}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>🔊</span>
+                          <span>{isAr ? "استماع" : "Listen"}</span>
+                        </>
+                      )}
+                    </button>
+                    {m.meta && <span className="font-mono text-[10px] opacity-65">{m.meta}</span>}
+                  </div>
+                )}
+
+                {m.role !== "assistant" && m.meta && <div className="mt-1.5 font-mono text-[10px] opacity-65">{m.meta}</div>}
               </div>
             );
           })}
@@ -983,11 +1339,11 @@ export function NextAICopilotDrawer({
             <select
               aria-label={isAr ? "لغة الصوت" : "Voice locale"}
               value={voiceLocale}
-              onChange={(e) => setVoiceLocale(e.target.value as "ar-YE" | "ar-SA" | "en-US")}
+              onChange={(e) => setVoiceLocale(e.target.value as NextAiTtsDialect)}
               className="rounded-lg border border-slate-300 bg-white px-1.5 py-2 text-[10px] font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
             >
               <option value="ar-YE">YE</option>
-              <option value="ar-SA">AR</option>
+              <option value="ar-SA">SA</option>
               <option value="en-US">EN</option>
             </select>
             <button

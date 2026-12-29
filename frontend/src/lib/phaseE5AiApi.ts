@@ -247,3 +247,107 @@ export async function parseNlReportFiltersApi(query: string): Promise<Record<str
     body: JSON.stringify({ query }),
   });
 }
+
+export type NextAiTtsDialect = "ar-YE" | "ar-SA" | "en-US";
+export type NextAiTtsVoiceGender = "FEMALE" | "MALE";
+
+export interface NextCopilotTtsResult {
+  blob: Blob;
+  mimeType: string;
+  provider: string;
+  voice: string;
+  cache: string;
+  dialect: string;
+}
+
+export class AiTtsFallbackError extends Error {
+  code: "EDGE_LOCAL_TTS_ONLY" | "NETWORK_OFFLINE";
+  status: number;
+
+  constructor(code: "EDGE_LOCAL_TTS_ONLY" | "NETWORK_OFFLINE", status: number, message: string) {
+    super(message);
+    this.name = "AiTtsFallbackError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export async function synthesizeAiCopilotTtsApi(payload: {
+  text: string;
+  dialect?: NextAiTtsDialect;
+  voice_gender?: NextAiTtsVoiceGender;
+  surface?: "admin" | "portal" | "super_admin";
+  locale?: "ar" | "en";
+  signal?: AbortSignal;
+}): Promise<NextCopilotTtsResult> {
+  const endpoint =
+    payload.surface === "super_admin"
+      ? "/api/v1/super-admin/ai/copilot/tts"
+      : "/api/v1/ai/copilot/tts";
+  const locale = payload.locale || "ar";
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: "POST",
+      credentials: "include",
+      signal: payload.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "Accept-Language": locale,
+        "X-Requested-With": "school-erp-web",
+      },
+      body: JSON.stringify({
+        text: payload.text,
+        dialect: payload.dialect,
+        voice_gender: payload.voice_gender || "FEMALE",
+      }),
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    throw new AiTtsFallbackError(
+      "NETWORK_OFFLINE",
+      0,
+      locale === "ar"
+        ? "تعذر الاتصال بخدمة النطق السحابية — سيتم التبديل للنطق المحلي."
+        : "Server TTS unreachable — falling back to local browser speech.",
+    );
+  }
+
+  if (!res.ok) {
+    let message = `TTS request failed (${res.status})`;
+    let detailCode = "";
+    try {
+      const errJson = await res.json();
+      const detail = errJson?.detail;
+      if (typeof detail === "string") {
+        message = detail;
+      } else if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+        detailCode = String(detail.code || "");
+        message =
+          (locale === "ar" ? detail.message_ar : detail.message_en) ||
+          detail.message_en ||
+          detail.message_ar ||
+          message;
+      }
+    } catch {
+      // ignore json parse error
+    }
+    if (res.status === 422 && detailCode === "EDGE_LOCAL_TTS_ONLY") {
+      throw new AiTtsFallbackError("EDGE_LOCAL_TTS_ONLY", 422, message);
+    }
+    throw new Error(message);
+  }
+
+  const blob = await res.blob();
+  return {
+    blob,
+    mimeType: res.headers.get("Content-Type") || blob.type || "audio/mpeg",
+    provider: res.headers.get("X-TTS-Provider") || "",
+    voice: res.headers.get("X-TTS-Voice") || "",
+    cache: res.headers.get("X-TTS-Cache") || "",
+    dialect: res.headers.get("X-TTS-Dialect") || "",
+  };
+}
