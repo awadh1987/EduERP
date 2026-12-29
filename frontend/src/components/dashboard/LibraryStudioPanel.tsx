@@ -272,7 +272,7 @@ export default function LibraryStudioPanel({ campusId }: LibraryStudioPanelProps
         clientApiFetch<LoanRow[]>(`/api/v1/library/circulation/loans?loan_status=${loanFilter}`, { locale }).catch(() => []),
         clientApiFetch<ReservationRow[]>("/api/v1/library/circulation/reservations", { locale }).catch(() => []),
         clientApiFetch<FineRow[]>("/api/v1/library/fines", { locale }).catch(() => []),
-        clientApiFetch<Array<{ id: string; name_en: string; name_ar: string }>>("/api/v1/sis/campuses", { locale }).catch(() => []),
+        clientApiFetch<Array<{ id: string; name_en: string; name_ar: string }>>("/api/v1/campuses", { locale }).catch(() => []),
         clientApiFetch<Array<{ id: string; code: string; name_en: string; name_ar: string }>>("/api/v1/academics/programs", { locale }).catch(() => []),
         clientApiFetch<Array<{ id: string; admission_no: string; full_name_en: string; full_name_ar: string }>>("/api/v1/sis/students?limit=200", { locale }).catch(() => []),
       ]);

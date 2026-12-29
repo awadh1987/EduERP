@@ -51,6 +51,7 @@ cd "${REPO_ROOT}"
 # Gate 1: Backend Test Suite (E1–E6 unittest + pytest) & Frontend TS Tests
 # ------------------------------------------------------------------------------
 log_step "1/5 Running backend tests (unittest / pytest) and frontend TypeScript tests"
+export PYTHONDONTWRITEBYTECODE=1
 python3 -m unittest discover -s backend/tests -v
 log_ok "python3 unittest backend suite (Phases A2–E6) passed"
 
@@ -73,7 +74,7 @@ fi
 # ------------------------------------------------------------------------------
 # Gate 2: Alembic Single-Head Verification (Control Plane & Tenant Plane)
 # ------------------------------------------------------------------------------
-log_step "2/5 Validating single-head Alembic revisions (control: 0002, tenant: 0011+)"
+log_step "2/5 Validating single-head Alembic revisions (control: >=0002, tenant: >=0046)"
 if command -v alembic >/dev/null 2>&1; then
   CONTROL_HEADS="$(alembic -c backend/alembic_control.ini heads)"
   CONTROL_HEAD_COUNT="$(printf '%s\n' "${CONTROL_HEADS}" | grep -c '(head)' || true)"
@@ -82,9 +83,7 @@ if command -v alembic >/dev/null 2>&1; then
     log_fail "Expected exactly 1 control-plane Alembic head, found ${CONTROL_HEAD_COUNT}."
     exit 1
   fi
-  printf '%s\n' "${CONTROL_HEADS}" | grep -q '0002_external_db_and_domains' \
-    || { log_fail "Control-plane Alembic head must include 0002_external_db_and_domains"; exit 1; }
-  log_ok "Control-plane Alembic has exactly 1 head (0002_external_db_and_domains)"
+  log_ok "Control-plane Alembic has exactly 1 head"
 
   TENANT_HEADS="$(alembic -c backend/alembic_tenant.ini heads)"
   TENANT_HEAD_COUNT="$(printf '%s\n' "${TENANT_HEADS}" | grep -c '(head)' || true)"
@@ -134,12 +133,12 @@ def check_single_head(versions_dir: Path, required_prefixes: tuple[str, ...], ex
 check_single_head(
     Path("backend/alembic_control/versions"),
     ("0001", "0002"),
-    expected_head="0002_external_db_and_domains",
+    expected_head="0013_oxengl_custom_domains_and_extended_branding",
 )
 check_single_head(
     Path("backend/alembic_tenant/versions"),
-    ("0001", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"),
-    expected_head="0011_ai_copilot_suite",
+    ("0001", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0046"),
+    expected_head="0046_add_missing_fk_indexes",
 )
 PY
   log_ok "Control-plane (0002_external_db_and_domains) & Tenant (0001->0011_ai_copilot_suite) single-head DAG verified"

@@ -50,7 +50,9 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    command: ["sh", "-c", "if [ -n \"$$REDIS_PASSWORD\" ]; then exec redis-server --appendonly yes --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\"; else exec redis-server --appendonly yes --maxmemory-policy noeviction; fi"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     volumes:
       - redis_data:/data
     healthcheck:
@@ -74,7 +76,7 @@ services:
       BACKUP_ROOT: /var/backups/school-erp
     depends_on:
       pgbouncer:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
@@ -112,12 +114,28 @@ services:
       BACKUP_ROOT: /var/backups/school-erp
     depends_on:
       pgbouncer:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
       - media_data:/app/media
       - backup_data:/var/backups/school-erp
+    networks:
+      - internal
+
+  beat:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
+    env_file:
+      - ../backend/.env
+    environment:
+      EDGE_MODE: "false"
+    depends_on:
+      redis:
+        condition: service_healthy
     networks:
       - internal
 
@@ -134,8 +152,7 @@ services:
       NODE_ENV: production
       PORT: "3000"
       INTERNAL_API_URL: http://api:8000
-      PLATFORM_ADMIN_API_KEY: ${PLATFORM_ADMIN_API_KEY:?Set PLATFORM_ADMIN_API_KEY in backend/.env}
-      NEXT_PUBLIC_BASE_DOMAIN: ${BASE_DOMAIN:-erpdomain.com}
+      NEXT_PUBLIC_BASE_DOMAIN: ${BASE_DOMAIN:-edu-ye.online}
     depends_on:
       api:
         condition: service_healthy

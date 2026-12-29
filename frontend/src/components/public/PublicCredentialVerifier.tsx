@@ -568,7 +568,7 @@ export default function PublicCredentialVerifier() {
                   </div>
                   {/* Highlighted Bottom-Right Verification Box */}
                   <div className="relative flex items-center gap-2 rounded-lg border-2 border-emerald-500 bg-emerald-50 px-2.5 py-1.5 shadow-sm ring-4 ring-emerald-500/20 dark:bg-emerald-950/70">
-                    <div className="text-right">
+                    <div className="text-end">
                       <div className="text-[8px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
                         Verification ID
                       </div>

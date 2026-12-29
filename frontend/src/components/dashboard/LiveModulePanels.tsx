@@ -60,7 +60,7 @@ async function resolveCampusAndYear(
     try {
       const list = await clientApiFetch<Array<{ id: string }>>("/api/v1/campuses", { locale });
       if (Array.isArray(list) && list[0]?.id) cid = String(list[0].id);
-    } catch {}
+    } catch { }
   }
   if (!yid) {
     try {
@@ -69,7 +69,7 @@ async function resolveCampusAndYear(
         const cur = list.find((y) => y.is_current) || list[0];
         yid = String(cur.id);
       }
-    } catch {}
+    } catch { }
   }
   return { cid, yid };
 }
@@ -264,11 +264,24 @@ export function LiveStudentsPanel({ campusId }: GenericModuleProps) {
   }
 
   async function handleBulkWithdrawStudents() {
+    const failed: string[] = [];
     for (const id of sel.selectedIds) {
-      await clientApiFetch(`/api/v1/sis/students/${id}`, { method: "DELETE", locale }).catch(() => {});
+      try {
+        await clientApiFetch(`/api/v1/sis/students/${id}`, { method: "DELETE", locale });
+      } catch (err) {
+        failed.push(err instanceof Error ? err.message : id);
+      }
     }
     sel.clearSelection();
-    setNotice(isAr ? "تمت أرشفة / سحب الطلاب المحددين." : "Selected students withdrawn / archived.");
+    if (failed.length > 0) {
+      setError(
+        isAr
+          ? `فشل سحب ${failed.length} طالب: ${failed[0]}`
+          : `Failed to withdraw ${failed.length} student(s): ${failed[0]}`,
+      );
+    } else {
+      setNotice(isAr ? "تمت أرشفة / سحب الطلاب المحددين." : "Selected students withdrawn / archived.");
+    }
     await load();
   }
 
@@ -960,11 +973,10 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
             key={id}
             type="button"
             onClick={() => setSubTab(id)}
-            className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-              subTab === id
-                ? "bg-indigo-600 text-white shadow-xs"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            }`}
+            className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${subTab === id
+              ? "bg-indigo-600 text-white shadow-xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              }`}
           >
             {label}
           </button>
@@ -974,92 +986,92 @@ export function LiveAcademicGradesPanel({ campusId, yearId }: GenericModuleProps
       {subTab === "subjects" ? (
         <SubjectsStudioPanel />
       ) : (
-      <>
-      <CrudToolbar
-        isAr={isAr}
-        title={terms.academicStructureTitle}
-        totalCount={activeRows.length}
-        search={search}
-        onSearchChange={setSearch}
-        addLabelAr="إضافة جديد"
-        addLabelEn="Add New"
-        onAdd={openAdd}
-        onRefresh={load}
-        bulkModuleKey="academics_structure"
-        bulkCampusId={campusId}
-        bulkYearId={yearId}
-        onBulkComplete={load}
-      />
+        <>
+          <CrudToolbar
+            isAr={isAr}
+            title={terms.academicStructureTitle}
+            totalCount={activeRows.length}
+            search={search}
+            onSearchChange={setSearch}
+            addLabelAr="إضافة جديد"
+            addLabelEn="Add New"
+            onAdd={openAdd}
+            onRefresh={load}
+            bulkModuleKey="academics_structure"
+            bulkCampusId={campusId}
+            bulkYearId={yearId}
+            onBulkComplete={load}
+          />
 
-      {activeRows.length === 0 ? (
-        <CrudEmptyState isAr={isAr} titleAr="لا توجد سجلات بعد" titleEn="No records yet" onAdd={openAdd} />
-      ) : (
-        <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
-          <table className="w-full text-start text-xs">
-            <thead className="border-b bg-slate-50 dark:bg-slate-800">
-              <tr>
-                <th className="px-4 py-3">{isAr ? "الكود / المعرّف" : "Code"}</th>
-                <th className="px-4 py-3">{isAr ? "الاسم" : "Name"}</th>
-                <th className="px-4 py-3">{isAr ? "التفاصيل" : "Details"}</th>
-                <th className="px-4 py-3">{isAr ? "إجراءات" : "Actions"}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y dark:divide-white/5">
-              {activeRows.map((r) => (
-                <tr key={String(r.id)}>
-                  <td className="px-4 py-2.5 font-mono font-bold">{String(r.code || r.stage_code || "—")}</td>
-                  <td className="px-4 py-2.5 font-semibold">{String(isAr ? r.name_ar : r.name_en)}</td>
-                  <td className="px-4 py-2.5 text-slate-500">
-                    {subTab === "programs" && `${String(r.level_type || "")} · ${String(r.stage_code || "")}`}
-                    {subTab === "sections" && `Cap: ${String(r.capacity || 30)}`}
-                    {subTab === "campuses" && String(r.phone || r.address_en || "ACTIVE")}
-                    {subTab === "years" && `${String(r.start_date || "")} → ${String(r.end_date || "")} ${r.is_current ? "(CURRENT)" : ""}`}
-                  </td>
-                  <td className="px-4 py-2.5 flex flex-wrap gap-2">
-                    {subTab === "sections" && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void downloadBulkBinary("/api/v1/documents/batch/print-students", {
-                              locale,
-                              body: { doc_kind: "SECTION_ROSTER", section_id: String(r.id), output_format: "merged_pdf", locale },
-                              fallbackFilename: `roster_${String(r.name_en || "section")}.pdf`,
-                            }).catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
-                          }
-                          className="rounded border border-indigo-200 px-2 py-1 font-semibold text-indigo-700 hover:bg-indigo-50"
-                        >
-                          {isAr ? "كشف الشعبة PDF" : "Roster PDF"}
+          {activeRows.length === 0 ? (
+            <CrudEmptyState isAr={isAr} titleAr="لا توجد سجلات بعد" titleEn="No records yet" onAdd={openAdd} />
+          ) : (
+            <div className="overflow-x-auto rounded-xl border bg-white dark:border-white/10 dark:bg-slate-900">
+              <table className="w-full text-start text-xs">
+                <thead className="border-b bg-slate-50 dark:bg-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">{isAr ? "الكود / المعرّف" : "Code"}</th>
+                    <th className="px-4 py-3">{isAr ? "الاسم" : "Name"}</th>
+                    <th className="px-4 py-3">{isAr ? "التفاصيل" : "Details"}</th>
+                    <th className="px-4 py-3">{isAr ? "إجراءات" : "Actions"}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y dark:divide-white/5">
+                  {activeRows.map((r) => (
+                    <tr key={String(r.id)}>
+                      <td className="px-4 py-2.5 font-mono font-bold">{String(r.code || r.stage_code || "—")}</td>
+                      <td className="px-4 py-2.5 font-semibold">{String(isAr ? r.name_ar : r.name_en)}</td>
+                      <td className="px-4 py-2.5 text-slate-500">
+                        {subTab === "programs" && `${String(r.level_type || "")} · ${String(r.stage_code || "")}`}
+                        {subTab === "sections" && `Cap: ${String(r.capacity || 30)}`}
+                        {subTab === "campuses" && String(r.phone || r.address_en || "ACTIVE")}
+                        {subTab === "years" && `${String(r.start_date || "")} → ${String(r.end_date || "")} ${r.is_current ? "(CURRENT)" : ""}`}
+                      </td>
+                      <td className="px-4 py-2.5 flex flex-wrap gap-2">
+                        {subTab === "sections" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void downloadBulkBinary("/api/v1/documents/batch/print-students", {
+                                  locale,
+                                  body: { doc_kind: "SECTION_ROSTER", section_id: String(r.id), output_format: "merged_pdf", locale },
+                                  fallbackFilename: `roster_${String(r.name_en || "section")}.pdf`,
+                                }).catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
+                              }
+                              className="rounded border border-indigo-200 px-2 py-1 font-semibold text-indigo-700 hover:bg-indigo-50"
+                            >
+                              {isAr ? "كشف الشعبة PDF" : "Roster PDF"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void downloadBulkBinary("/api/v1/documents/batch/print-report-cards", {
+                                  locale,
+                                  body: { section_id: String(r.id), output_format: "merged_pdf", locale },
+                                  fallbackFilename: `report_cards_${String(r.name_en || "section")}.pdf`,
+                                }).catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
+                              }
+                              className="rounded border border-emerald-200 px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-50"
+                            >
+                              {isAr ? "كشوف الدرجات PDF" : "Report Cards"}
+                            </button>
+                          </>
+                        )}
+                        <button type="button" onClick={() => openEdit(r)} className="rounded border px-2.5 py-1 font-semibold hover:bg-slate-50">
+                          {isAr ? "تعديل" : "Edit"}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void downloadBulkBinary("/api/v1/documents/batch/print-report-cards", {
-                              locale,
-                              body: { section_id: String(r.id), output_format: "merged_pdf", locale },
-                              fallbackFilename: `report_cards_${String(r.name_en || "section")}.pdf`,
-                            }).catch((err) => setError(err instanceof Error ? err.message : "Print failed"))
-                          }
-                          className="rounded border border-emerald-200 px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-50"
-                        >
-                          {isAr ? "كشوف الدرجات PDF" : "Report Cards"}
+                        <button type="button" onClick={() => setDeleting({ url: `${deleteBase}/${String(r.id)}`, label: String(isAr ? r.name_ar : r.name_en) })} className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50">
+                          {isAr ? "حذف" : "Delete"}
                         </button>
-                      </>
-                    )}
-                    <button type="button" onClick={() => openEdit(r)} className="rounded border px-2.5 py-1 font-semibold hover:bg-slate-50">
-                      {isAr ? "تعديل" : "Edit"}
-                    </button>
-                    <button type="button" onClick={() => setDeleting({ url: `${deleteBase}/${String(r.id)}`, label: String(isAr ? r.name_ar : r.name_en) })} className="rounded border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50">
-                      {isAr ? "حذف" : "Delete"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      </>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
 
       <CrudModal open={modalOpen} isAr={isAr} title={editing ? (isAr ? "تعديل السجل" : "Edit Record") : isAr ? "إضافة سجل جديد" : "Add New Record"} onClose={() => setModalOpen(false)} onSubmit={handleSave} busy={busy} error={modalErr}>
@@ -2304,7 +2316,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
         if (staffAvatarFile && targetUid) {
           const fd = new FormData();
           fd.append("file", staffAvatarFile);
-          await clientApiFetch(`/api/v1/users/${targetUid}/avatar`, { method: "POST", locale, body: fd }).catch(() => {});
+          await clientApiFetch(`/api/v1/users/${targetUid}/avatar`, { method: "POST", locale, body: fd }).catch(() => { });
         }
         if (updated.invite) {
           setStaffInviteShare({
@@ -2355,7 +2367,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
         if (staffAvatarFile && created.user_id) {
           const fd = new FormData();
           fd.append("file", staffAvatarFile);
-          await clientApiFetch(`/api/v1/users/${created.user_id}/avatar`, { method: "POST", locale, body: fd }).catch(() => {});
+          await clientApiFetch(`/api/v1/users/${created.user_id}/avatar`, { method: "POST", locale, body: fd }).catch(() => { });
         }
         if (created.invite) {
           setStaffInviteShare({
@@ -2644,10 +2656,22 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
               },
             ]}
             onBulkDelete={async () => {
+              const failed: string[] = [];
               for (const id of staffSel.selectedIds) {
-                await clientApiFetch(`/api/v1/hr/staff/${id}`, { method: "DELETE", locale }).catch(() => {});
+                try {
+                  await clientApiFetch(`/api/v1/hr/staff/${id}`, { method: "DELETE", locale });
+                } catch (err) {
+                  failed.push(err instanceof Error ? err.message : id);
+                }
               }
               staffSel.clearSelection();
+              if (failed.length > 0) {
+                setError(
+                  isAr
+                    ? `فشل تعطيل ${failed.length} موظف: ${failed[0]}`
+                    : `Failed to deactivate ${failed.length} staff member(s): ${failed[0]}`,
+                );
+              }
               await load();
             }}
             deleteActionType="deactivate"
@@ -2931,7 +2955,10 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                       return;
                     }
                     setStaffAvatarFile(f);
-                    setStaffAvatarPreview(URL.createObjectURL(f));
+                    setStaffAvatarPreview((prev) => {
+                      if (prev && prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+                      return URL.createObjectURL(f);
+                    });
                   }}
                 />
               </label>
@@ -2969,11 +2996,10 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                       onClick={() =>
                         setStaffForm((prev) => ({ ...prev, designation_ar: rk.ar, designation_en: rk.en }))
                       }
-                      className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
-                        active
-                          ? "border-indigo-600 bg-indigo-600 text-white"
-                          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
-                      }`}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${active
+                        ? "border-indigo-600 bg-indigo-600 text-white"
+                        : "border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                        }`}
                     >
                       {isAr ? rk.ar : rk.en}
                     </button>
@@ -3090,21 +3116,20 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                 {(availableRoles.length > 0
                   ? availableRoles.filter((r) => r.code !== "STUDENT" && r.code !== "PARENT")
                   : [
-                      { code: "TEACHER", name_ar: "معلم / عضو هيئة تدريس", name_en: "Teacher / Faculty" },
-                      { code: "PRINCIPAL", name_ar: "مدير / عميد", name_en: "Principal / Dean" },
-                      { code: "REGISTRAR", name_ar: "قبول وتسجيل", name_en: "Registrar" },
-                      { code: "FINANCE_MANAGER", name_ar: "المدير المالي", name_en: "Finance Manager" },
-                      { code: "ACCOUNTANT", name_ar: "محاسب", name_en: "Accountant" },
-                      { code: "HR_MANAGER", name_ar: "مدير الموارد البشرية", name_en: "HR Manager" },
-                    ]
+                    { code: "TEACHER", name_ar: "معلم / عضو هيئة تدريس", name_en: "Teacher / Faculty" },
+                    { code: "PRINCIPAL", name_ar: "مدير / عميد", name_en: "Principal / Dean" },
+                    { code: "REGISTRAR", name_ar: "قبول وتسجيل", name_en: "Registrar" },
+                    { code: "FINANCE_MANAGER", name_ar: "المدير المالي", name_en: "Finance Manager" },
+                    { code: "ACCOUNTANT", name_ar: "محاسب", name_en: "Accountant" },
+                    { code: "HR_MANAGER", name_ar: "مدير الموارد البشرية", name_en: "HR Manager" },
+                  ]
                 ).map((r) => {
                   const checked = staffForm.role_codes.includes(r.code);
                   return (
                     <label
                       key={r.code}
-                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
-                        checked ? "border-indigo-500 bg-indigo-50/70" : "border-slate-200"
-                      }`}
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 ${checked ? "border-indigo-500 bg-indigo-50/70" : "border-slate-200"
+                        }`}
                     >
                       <input type="checkbox" checked={checked} onChange={() => toggleStaffRole(r.code)} />
                       <span className="font-semibold">{isAr ? r.name_ar : r.name_en}</span>
@@ -3123,9 +3148,8 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                   <button
                     type="button"
                     onClick={() => setStaffForm({ ...staffForm, credential_mode: "none" })}
-                    className={`rounded-lg border px-2.5 py-1.5 font-bold ${
-                      staffForm.credential_mode === "none" ? "border-slate-700 bg-slate-700 text-white" : "bg-white text-slate-700"
-                    }`}
+                    className={`rounded-lg border px-2.5 py-1.5 font-bold ${staffForm.credential_mode === "none" ? "border-slate-700 bg-slate-700 text-white" : "bg-white text-slate-700"
+                      }`}
                   >
                     {isAr ? "الإبقاء على كلمة المرور الحالية" : "Keep Current Password"}
                   </button>
@@ -3133,18 +3157,16 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
                 <button
                   type="button"
                   onClick={() => setStaffForm({ ...staffForm, credential_mode: "invite_link" })}
-                  className={`flex-1 rounded-lg border px-2.5 py-1.5 font-bold ${
-                    staffForm.credential_mode === "invite_link" ? "border-emerald-600 bg-emerald-600 text-white" : "bg-white text-slate-700"
-                  }`}
+                  className={`flex-1 rounded-lg border px-2.5 py-1.5 font-bold ${staffForm.credential_mode === "invite_link" ? "border-emerald-600 bg-emerald-600 text-white" : "bg-white text-slate-700"
+                    }`}
                 >
                   🔗 {isAr ? "توليد رابط تفعيل (واتساب / بريد)" : "Generate Activation Link (WhatsApp / Email)"}
                 </button>
                 <button
                   type="button"
                   onClick={() => setStaffForm({ ...staffForm, credential_mode: "temp_password" })}
-                  className={`flex-1 rounded-lg border px-2.5 py-1.5 font-bold ${
-                    staffForm.credential_mode === "temp_password" ? "border-indigo-600 bg-indigo-600 text-white" : "bg-white text-slate-700"
-                  }`}
+                  className={`flex-1 rounded-lg border px-2.5 py-1.5 font-bold ${staffForm.credential_mode === "temp_password" ? "border-indigo-600 bg-indigo-600 text-white" : "bg-white text-slate-700"
+                    }`}
                 >
                   🔒 {isAr ? "كلمة مرور مؤقتة" : "Temporary Password"}
                 </button>
@@ -3208,7 +3230,7 @@ export function LiveHrPayrollPanel({ campusId }: GenericModuleProps) {
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => void navigator.clipboard.writeText(staffInviteShare.reset_url).catch(() => {})}
+                onClick={() => void navigator.clipboard.writeText(staffInviteShare.reset_url).catch(() => { })}
                 className="flex-1 rounded-xl bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-700"
               >
                 📋 {isAr ? "نسخ الرابط" : "Copy Link"}

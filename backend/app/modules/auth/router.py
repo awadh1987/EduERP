@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import (
     ACCESS_COOKIE_NAME,
+    ACCESS_TOKEN_EXPIRE_MINUTES,
     PASSWORD_RESET_EXPIRE_MINUTES,
     REFRESH_COOKIE_NAME,
     AuthenticatedUser,
@@ -39,6 +40,7 @@ from app.core.security import (
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
+    build_tenant_db_uri,
     decrypt_secret,
     get_tenant_db,
     get_tenant_sessionmaker,
@@ -48,12 +50,19 @@ from app.core.tenancy import (
 )
 from app.modules.auth.password_policy import (
     DEFAULT_THEME_PREFERENCE,
+    DISCOVER_LOGIN_RATE_LIMIT_MAX,
+    DISCOVER_LOGIN_RATE_WINDOW_SECONDS,
     FORGOT_PASSWORD_RATE_LIMIT_MAX,
     FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
+    LOGIN_RATE_LIMIT_MAX,
+    LOGIN_RATE_WINDOW_SECONDS,
     PASSWORD_RESET_TTL_MINUTES,
+    RESET_OTP_RATE_LIMIT_MAX,
+    RESET_OTP_RATE_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
     build_bilingual_reset_notification,
     build_generic_forgot_password_response,
+    check_redis_rate_limit,
     generate_reset_token_and_otp,
     hash_reset_secret,
     validate_strong_password,
@@ -79,6 +88,31 @@ _forgot_password_limiter = SlidingWindowRateLimiter(
     max_requests=FORGOT_PASSWORD_RATE_LIMIT_MAX,
     window_seconds=FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
 )
+_login_limiter = SlidingWindowRateLimiter(
+    max_requests=LOGIN_RATE_LIMIT_MAX,
+    window_seconds=LOGIN_RATE_WINDOW_SECONDS,
+)
+_discover_login_limiter = SlidingWindowRateLimiter(
+    max_requests=DISCOVER_LOGIN_RATE_LIMIT_MAX,
+    window_seconds=DISCOVER_LOGIN_RATE_WINDOW_SECONDS,
+)
+_reset_otp_limiter = SlidingWindowRateLimiter(
+    max_requests=RESET_OTP_RATE_LIMIT_MAX,
+    window_seconds=RESET_OTP_RATE_WINDOW_SECONDS,
+)
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Returns trusted client IP preferring Nginx X-Real-IP over spoofable X-Forwarded-For[0]."""
+    real_ip = (request.headers.get("X-Real-IP") or "").strip()
+    if real_ip:
+        return real_ip
+    if request.client and request.client.host:
+        return request.client.host
+    xff = (request.headers.get("X-Forwarded-For") or "").strip()
+    if xff:
+        return xff.split(",")[-1].strip()
+    return "unknown"
 
 
 # ------------------------------------------------------------------
@@ -266,6 +300,19 @@ async def login(
 ) -> dict[str, Any]:
     """Authenticates a tenant user (email, username, phone, or University Academic ID) and issues JWT tokens."""
     identifier = payload.identifier.strip()
+    client_ip = _extract_client_ip(request)
+    allowed_login, _ = await check_redis_rate_limit(
+        redis_client,
+        f"login:{tenant.tenant_id}:{client_ip}:{identifier.lower()}",
+        LOGIN_RATE_LIMIT_MAX,
+        LOGIN_RATE_WINDOW_SECONDS,
+        fallback_limiter=_login_limiter,
+    )
+    if not allowed_login:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please wait a few minutes before trying again.",
+        )
     row = (
         await db.execute(
             text(
@@ -336,10 +383,7 @@ async def login(
                 },
             )
 
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else None)
-    )
+    client_ip = _extract_client_ip(request)
     await set_pg_audit_actor(db, user.user_id, client_ip=client_ip)
 
     await db.execute(
@@ -426,10 +470,7 @@ async def complete_first_login_password(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else None)
-    )
+    client_ip = _extract_client_ip(request)
     await set_pg_audit_actor(db, current_user.user_id, client_ip=client_ip)
 
     await db.execute(
@@ -469,6 +510,12 @@ async def complete_first_login_password(
 
     updated_user = await load_user_rbac_context(db, user_id=current_user.user_id, tenant_id=tenant.tenant_id)
     assert updated_user is not None
+
+    if updated_user is not None:
+        # SCH-HIGH-006: Revoke prior access JTI and pre-activation refresh tokens.
+        if current_user.token_jti:
+            await revoke_token_jti(tenant.tenant_id, current_user.token_jti, max(ACCESS_TOKEN_EXPIRE_MINUTES * 60, 60))
+        await revoke_all_user_refresh_tokens(tenant.tenant_id, current_user.user_id)
 
     access_token, _ajti, access_ttl = create_access_token(
         tenant_id=tenant.tenant_id,
@@ -516,6 +563,19 @@ async def discover_and_login_from_root(
     """Root-domain tenant discovery login via global_user_directory with cross-subdomain handoff."""
     identifier = payload.identifier.strip()
     ident_lower = identifier.lower()
+    client_ip = _extract_client_ip(request)
+    allowed_disc, _ = await check_redis_rate_limit(
+        redis_client,
+        f"discover_login:{client_ip}",
+        DISCOVER_LOGIN_RATE_LIMIT_MAX,
+        DISCOVER_LOGIN_RATE_WINDOW_SECONDS,
+        fallback_limiter=_discover_login_limiter,
+    )
+    if not allowed_disc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-in discovery attempts. Please wait a few minutes.",
+        )
     base_domain = (settings.BASE_DOMAIN or "edu-ye.online").strip().lower().lstrip(".")
     if base_domain == "erpdomain.com":
         base_domain = "edu-ye.online"
@@ -638,10 +698,7 @@ async def discover_and_login_from_root(
 
     for row in candidate_tenants:
         plain_pwd = decrypt_secret(row["db_password_encrypted"])
-        db_uri = (
-            f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
-            f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
-        )
+        db_uri = build_tenant_db_uri(row["db_user"], plain_pwd, row["db_host"], row["db_port"], row["db_name"])
         t_ctx = TenantContext(
             tenant_id=row["id"],
             slug=row["slug"],
@@ -734,14 +791,20 @@ async def exchange_subdomain_handoff(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Exchanges a single-use 60s handoff token on the target tenant subdomain for HttpOnly cookies."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
     redis_key = f"auth:handoff:{payload.handoff_token.strip()}"
-    raw = await redis_client.get(redis_key)
+    if hasattr(redis_client, "getdel"):
+        raw = await redis_client.getdel(redis_key)
+    else:
+        raw = await redis_client.get(redis_key)
+        if raw:
+            await redis_client.delete(redis_key)
     if not raw:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session handoff token is invalid or expired. Please sign in again.",
         )
-    await redis_client.delete(redis_key)
 
     try:
         record = json.loads(raw)
@@ -941,6 +1004,9 @@ async def logout(
         raw_access = auth_hdr[7:].strip()
     else:
         raw_access = request.cookies.get(ACCESS_COOKIE_NAME)
+        if raw_access or request.cookies.get(REFRESH_COOKIE_NAME):
+            # SCH-HIGH-006: Enforce CSRF validation on cookie-authenticated logout.
+            verify_cookie_csrf(request)
 
     if raw_access:
         try:
@@ -949,7 +1015,7 @@ async def logout(
             jti = str(claims.get("jti") or "")
             if jti:
                 rem = max(int(claims.get("exp", 0)) - int(time.time()), 60)
-                await revoke_token_jti(tid, jti, min(rem, 3600))
+                await revoke_token_jti(tid, jti, rem)
         except HTTPException:
             pass
 
@@ -975,11 +1041,25 @@ async def logout(
 @auth_router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
 async def request_password_reset(
     payload: PasswordResetRequestPayload,
+    request: Request,
     tenant: TenantContext = Depends(resolve_tenant),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Issues a short-lived one-time password reset token and queues bilingual delivery."""
     ident = payload.identifier.strip()
+    client_ip = _extract_client_ip(request)
+    allowed_req, _ = await check_redis_rate_limit(
+        redis_client,
+        f"pwdreset_req:{tenant.tenant_id}:{client_ip}:{ident.lower()}",
+        FORGOT_PASSWORD_RATE_LIMIT_MAX,
+        FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
+        fallback_limiter=_forgot_password_limiter,
+    )
+    if not allowed_req:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many password reset requests. Please wait 15 minutes before trying again.",
+        )
     user_row = (
         await db.execute(
             text(
@@ -1063,30 +1143,46 @@ async def confirm_password_reset(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Consumes one-time reset token and updates user's bcrypt password hash."""
+    client_ip = _extract_client_ip(request)
+    allowed_confirm, _ = await check_redis_rate_limit(
+        redis_client,
+        f"pwdreset_confirm:{tenant.tenant_id}:{client_ip}",
+        RESET_OTP_RATE_LIMIT_MAX,
+        RESET_OTP_RATE_WINDOW_SECONDS,
+        fallback_limiter=_reset_otp_limiter,
+    )
+    if not allowed_confirm:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many password reset verification attempts. Please wait 15 minutes.",
+        )
+    try:
+        validate_strong_password(payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     token_hash = _hash_reset_token(payload.reset_token.strip())
     redis_key = f"pwdreset:{tenant.tenant_id}:{token_hash}"
 
-    raw_state = await redis_client.get(redis_key)
+    if hasattr(redis_client, "getdel"):
+        raw_state = await redis_client.getdel(redis_key)
+    else:
+        raw_state = await redis_client.get(redis_key)
+        if raw_state:
+            deleted = await redis_client.delete(redis_key)
+            if not deleted:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Password reset token was already used.",
+                )
     if not raw_state:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired password reset token.",
         )
 
-    # Atomic single-use consumption
-    deleted = await redis_client.delete(redis_key)
-    if not deleted:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password reset token was already used.",
-        )
-
     state = json.loads(raw_state)
     user_id = str(state["user_id"])
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else None)
-    )
     await set_pg_audit_actor(db, user_id, client_ip=client_ip)
 
     new_hash = hash_password(payload.new_password)
@@ -1094,7 +1190,10 @@ async def confirm_password_reset(
         text(
             """
             UPDATE users
-            SET password_hash = :password_hash, updated_at = NOW()
+            SET password_hash = :password_hash,
+                password_changed_at = NOW(),
+                must_change_password = FALSE,
+                updated_at = NOW()
             WHERE id = CAST(:uid AS uuid) AND is_active = TRUE
             RETURNING id::text
             """
@@ -1104,7 +1203,20 @@ async def confirm_password_reset(
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active user not found.")
 
-    return {"status": "password_updated"}
+    await revoke_all_user_refresh_tokens(tenant.tenant_id, user_id)
+    try:
+        await db.execute(
+            text(
+                """
+                INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, ip_address)
+                VALUES (CAST(:uid AS uuid), 'PASSWORD_RESET_COMPLETED', 'users', :uid, :ip)
+                """
+            ),
+            {"uid": user_id, "ip": client_ip},
+        )
+    except Exception:
+        pass
+    return {"status": "password_updated", "refresh_tokens_invalidated": True}
 
 
 # ------------------------------------------------------------------
@@ -1374,6 +1486,8 @@ async def upload_my_avatar(
     raw_bytes = await file.read()
     plat_claims = await _extract_platform_admin_claims(request)
     if plat_claims:
+        if not (request.headers.get("Authorization") or "").strip().lower().startswith("bearer "):
+            verify_cookie_csrf(request)
         uid = str(plat_claims["sub"])
         async with ControlSessionLocal() as ctrl_db:
             old_avatar = (
@@ -1487,10 +1601,7 @@ async def change_password(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else None)
-    )
+    client_ip = _extract_client_ip(request)
     await set_pg_audit_actor(db, current_user.user_id, client_ip=client_ip)
 
     await db.execute(
@@ -1551,15 +1662,18 @@ async def forgot_password(
     request: Request,
 ) -> dict[str, Any]:
     """Rate-limited, anti-enumeration password reset trigger (supports both tenant & root platform hosts)."""
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else "unknown")
-    )
+    client_ip = _extract_client_ip(request)
     ident = payload.identifier.strip()
     tenant = await _try_resolve_tenant(request)
     scope_id = tenant.tenant_id if tenant else "platform"
-    rate_key = f"{scope_id}:{client_ip}:{ident.lower()}"
-    allowed, _remaining = _forgot_password_limiter.check_and_record(rate_key)
+    rate_key = f"forgot:{scope_id}:{client_ip}:{ident.lower()}"
+    allowed, _remaining = await check_redis_rate_limit(
+        redis_client,
+        rate_key,
+        FORGOT_PASSWORD_RATE_LIMIT_MAX,
+        FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
+        fallback_limiter=_forgot_password_limiter,
+    )
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1654,9 +1768,8 @@ async def forgot_password(
             ).mappings().first()
             if t_row:
                 plain_pwd = decrypt_secret(t_row["db_password_encrypted"])
-                db_uri = (
-                    f"postgresql+asyncpg://{t_row['db_user']}:{plain_pwd}"
-                    f"@{t_row['db_host']}:{t_row['db_port']}/{t_row['db_name']}"
+                db_uri = build_tenant_db_uri(
+                    t_row["db_user"], plain_pwd, t_row["db_host"], t_row["db_port"], t_row["db_name"]
                 )
                 tenant = TenantContext(
                     tenant_id=t_row["id"],
@@ -1935,10 +2048,7 @@ async def reset_password_with_recovery_code(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     """Zero-SMTP instant password reset using Email/Phone/Username + Personal Recovery Key."""
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else "unknown")
-    )
+    client_ip = _extract_client_ip(request)
     return await _execute_recovery_code_reset(
         db=db,
         tenant=tenant,
@@ -1960,7 +2070,22 @@ async def reset_password(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    client_ip = _extract_client_ip(request)
     tenant = await _try_resolve_tenant(request)
+    otp_scope = tenant.tenant_id if tenant else "platform"
+    otp_key_subject = (payload.identifier or payload.reset_token or client_ip).strip().lower()[:80]
+    allowed_otp, _ = await check_redis_rate_limit(
+        redis_client,
+        f"reset_otp:{otp_scope}:{client_ip}:{otp_key_subject}",
+        RESET_OTP_RATE_LIMIT_MAX,
+        RESET_OTP_RATE_WINDOW_SECONDS,
+        fallback_limiter=_reset_otp_limiter,
+    )
+    if not allowed_otp:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many password reset verification attempts. Please wait 15 minutes.",
+        )
     if tenant is None:
         # Root platform password reset via platform_password_reset_tokens
         async with ControlSessionLocal() as ctrl_db:
@@ -2019,10 +2144,6 @@ async def reset_password(
             await revoke_all_user_refresh_tokens("platform", str(token_row["user_id"]))
             return {"status": "password_reset_completed", "refresh_tokens_invalidated": True}
 
-    client_ip = (
-        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        or (request.client.host if request.client else "unknown")
-    )
     maker = get_tenant_sessionmaker(tenant)
     async with maker() as db:
         if payload.recovery_code and payload.identifier:

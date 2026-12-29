@@ -178,11 +178,46 @@ function generateNextUuidV4(): string {
 
 const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+export function sanitizeSafeRedirectUrl(
+  rawUrl: string | null | undefined,
+  options: { allowSameDomainHttps?: boolean; baseDomain?: string } = {},
+): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || trimmed.includes("\\") || /[\r\n]/.test(trimmed)) {
+      return null;
+    }
+    return trimmed;
+  }
+  const allowSameDomain = options.allowSameDomainHttps ?? true;
+  if (!allowSameDomain) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    const base = (options.baseDomain || "edu-ye.online").trim().toLowerCase().replace(/^\.+/, "");
+    const currentHost =
+      typeof window !== "undefined" ? window.location.hostname.toLowerCase() : "";
+    if (
+      host === base ||
+      host.endsWith(`.${base}`) ||
+      (currentHost && host === currentHost)
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function clientApiFetch<T>(
   path: string,
-  options: RequestInit & { locale?: "ar" | "en"; token?: string | null } = {},
+  options: RequestInit & { locale?: "ar" | "en"; token?: string | null; timeoutMs?: number } = {},
 ): Promise<T> {
-  const { locale = "ar", token, headers, ...rest } = options;
+  const { locale = "ar", token, timeoutMs = 15000, headers, signal, ...rest } = options;
   const mergedHeaders = new Headers(headers);
   mergedHeaders.set("Accept-Language", locale);
   if (!mergedHeaders.has("X-Requested-With")) {
@@ -211,9 +246,16 @@ export async function clientApiFetch<T>(
     path.includes("/manifest.webmanifest") ||
     path.includes("/api/v1/auth/discover-login");
 
+  const effectiveSignal =
+    signal ??
+    (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined);
+
   const res = await fetch(path, {
     credentials: rest.credentials ?? "include",
     ...rest,
+    signal: effectiveSignal,
     headers: mergedHeaders,
   });
   if (!res.ok) {

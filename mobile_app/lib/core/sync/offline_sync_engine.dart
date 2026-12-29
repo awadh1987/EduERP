@@ -148,7 +148,10 @@ class OfflineSyncEngine {
       throw StateError('Missing Edge/Client Bearer sync token in secure keystore.');
     }
 
-    final batchIdempotencyKey = _uuid.v4();
+    final sortedIds = pendingEvents.map((e) => e.idempotencyKey).toList()..sort();
+    final batchIdempotencyKey = sortedIds.isNotEmpty
+        ? _uuid.v5(Uuid.NAMESPACE_URL, '${flavor.edgeNodeId}:${sortedIds.join(",")}')
+        : _uuid.v4();
     final response = await _dio.post<Map<String, dynamic>>(
       '${resolved.baseUrl}/sync/push',
       data: jsonEncode({

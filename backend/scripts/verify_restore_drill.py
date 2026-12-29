@@ -412,7 +412,12 @@ def run_live_restore_drill(
     if check_offsite_sync and s3_ok:
         mirror_res = s3_sync.sync_backups_to_offsite(prune_remote=False, dry_run=True)
         s3_details["offsite_mirror_dry_run"] = mirror_res
-        s3_ok = mirror_res.get("status") not in {"failed", "error"}
+        s3_ok = bool(
+            mirror_res.get("enabled", False)
+            and not mirror_res.get("checksum_mismatches")
+            and not mirror_res.get("errors")
+            and mirror_res.get("status") not in {"failed", "error"}
+        )
 
     return evaluate_restore_drill_report(
         mode="live-staging",

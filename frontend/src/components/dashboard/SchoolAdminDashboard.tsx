@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { clientApiFetch, type SchoolLandingData } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
@@ -41,12 +42,12 @@ import TenantUsersAndRolesPanel from "@/components/dashboard/TenantUsersAndRoles
 import TenantSettingsAndDomainsHub from "@/components/dashboard/TenantSettingsAndDomainsHub";
 import EnterpriseOrgManagementPanel from "@/components/dashboard/EnterpriseOrgManagementPanel";
 import InstitutionSetupGuideBanner from "@/components/dashboard/InstitutionSetupGuideBanner";
-import FinanceTuitionHub from "@/components/dashboard/FinanceTuitionHub";
-import FinanceGeneralLedgerHub from "@/components/dashboard/FinanceGeneralLedgerHub";
-import FinanceTreasuryClosingHub from "@/components/dashboard/FinanceTreasuryClosingHub";
-import FinancePayablesHub from "@/components/dashboard/FinancePayablesHub";
-import FinanceAssetsCostCentersHub from "@/components/dashboard/FinanceAssetsCostCentersHub";
-import BudgetVarianceWorkbenchPanel from "@/components/dashboard/BudgetVarianceWorkbenchPanel";
+const FinanceTuitionHub = dynamic(() => import("@/components/dashboard/FinanceTuitionHub"), { ssr: false });
+const FinanceGeneralLedgerHub = dynamic(() => import("@/components/dashboard/FinanceGeneralLedgerHub"), { ssr: false });
+const FinanceTreasuryClosingHub = dynamic(() => import("@/components/dashboard/FinanceTreasuryClosingHub"), { ssr: false });
+const FinancePayablesHub = dynamic(() => import("@/components/dashboard/FinancePayablesHub"), { ssr: false });
+const FinanceAssetsCostCentersHub = dynamic(() => import("@/components/dashboard/FinanceAssetsCostCentersHub"), { ssr: false });
+const BudgetVarianceWorkbenchPanel = dynamic(() => import("@/components/dashboard/BudgetVarianceWorkbenchPanel"), { ssr: false });
 import DocumentVaultPanel, {
   TenantTemplatePacksCard,
 } from "@/components/dashboard/DocumentVaultPanel";
@@ -54,7 +55,7 @@ import SubjectsStudioPanel from "@/components/dashboard/SubjectsStudioPanel";
 import LmsCourseStudioPanel from "@/components/dashboard/LmsCourseStudioPanel";
 import LiveClassroomStudioPanel from "@/components/dashboard/LiveClassroomStudioPanel";
 import VideoMediaStudioPanel from "@/components/dashboard/VideoMediaStudioPanel";
-import ExamsProctoringStudioPanel from "@/components/dashboard/ExamsProctoringStudioPanel";
+const ExamsProctoringStudioPanel = dynamic(() => import("@/components/dashboard/ExamsProctoringStudioPanel"), { ssr: false });
 import GradebookStudioPanel from "@/components/dashboard/GradebookStudioPanel";
 import {
   BulkActionBar,
@@ -1276,6 +1277,7 @@ export default function SchoolAdminDashboard({
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       window.open(url, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       const token = res.headers.get("X-Document-Verification-Token");
       setNotice(
         isAr

@@ -225,14 +225,15 @@ def compile_all_brand_assets() -> dict[str, Path]:
 
     # Remove any default Next.js placeholder icon files in frontend/src/app/
     app_dir = REPO_ROOT / "frontend" / "src" / "app"
-    for stale in (
-        app_dir / "favicon.ico",
-        app_dir / "icon.ico",
-        app_dir / "icon.png",
-        app_dir / "icon.svg",
-    ):
-        if stale.is_file():
-            stale.unlink()
+    if os.getenv("CLEAN_APP_ICONS", "false").lower() == "true":
+        for stale in (
+            app_dir / "favicon.ico",
+            app_dir / "icon.ico",
+            app_dir / "icon.png",
+            app_dir / "icon.svg",
+        ):
+            if stale.is_file():
+                stale.unlink()
 
     _save_multi_ico(badge, [16, 32, 48], pub_dir / "favicon.ico")
     outputs["web_favicon_ico"] = pub_dir / "favicon.ico"
@@ -266,7 +267,7 @@ def compile_all_brand_assets() -> dict[str, Path]:
     # Sync live platform media directory if present on host (used by WeasyPrint & /media/platform/branding/*)
     media_root = Path(os.getenv("MEDIA_ROOT", str(REPO_ROOT / "media")))
     platform_media_dir = media_root / "platform" / "branding"
-    if platform_media_dir.parent.parent.exists() or os.getenv("SYNC_PLATFORM_MEDIA", "true").lower() == "true":
+    if os.getenv("SYNC_PLATFORM_MEDIA", "false").lower() == "true":
         _save_multi_ico(badge, [16, 32, 48], platform_media_dir / "favicon.ico")
         _save_png(badge, 32, platform_media_dir / "favicon-32x32.png")
         _save_png(badge, 180, platform_media_dir / "apple-touch-icon.png")

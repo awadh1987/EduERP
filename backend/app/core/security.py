@@ -11,7 +11,16 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+try:
+    import jwt as _pyjwt  # type: ignore[import-not-found]
+    from jwt import InvalidTokenError as JWTError  # type: ignore[import-not-found]
+
+    jwt = _pyjwt
+    _USING_PYJWT = True
+except ImportError:
+    from jose import JWTError, jwt  # type: ignore[no-redef]
+
+    _USING_PYJWT = False
 from passlib.context import CryptContext
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -545,6 +554,16 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication token has been revoked.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # SCH-HIGH-006: Enforce password-change token invalidation on access tokens as well as refresh tokens.
+    if await is_user_token_invalidated_by_password_change(
+        tenant.tenant_id, str(payload["sub"]), int(payload.get("iat") or 0)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token was invalidated by a password change.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

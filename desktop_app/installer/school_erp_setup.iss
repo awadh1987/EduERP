@@ -28,9 +28,12 @@
 #ifndef SetupIconPath
   #define SetupIconPath "..\shell\assets\icon.ico"
 #endif
+#ifndef AppIdGuid
+  #define AppIdGuid "8E2D4C9A-5B31-4E2A-9D4A-202600000001"
+#endif
 
 [Setup]
-AppId={{8E2D4C9A-5B31-4E2A-9D4A-202600000001}
+AppId={{{#AppIdGuid}}
 AppName={#SchoolNameEn}
 AppVersion={#AppVersion}
 AppPublisher={#SchoolNameEn}
@@ -56,8 +59,8 @@ Name: "arabic"; MessagesFile: "compiler:Languages\Arabic.isl"
 Source: "{#SourceBuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
-; Isolated per-user encrypted SQLCipher vault directory (never shared across OS accounts)
-Name: "{localappdata}\SchoolERP\{#FlavorSlug}\vaults"; Permissions: users-modify
+; Isolated per-user encrypted SQLCipher vault directory (restricted to installing user; no broad users-modify)
+Name: "{localappdata}\SchoolERP\{#FlavorSlug}\vaults"
 
 [Icons]
 Name: "{group}\{#SchoolNameEn}"; Filename: "{app}\{#ExeName}"

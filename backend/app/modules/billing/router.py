@@ -1433,16 +1433,18 @@ async def pay_tenant_saas_invoice(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: AuthenticatedUser = Depends(require_permission("finance.payments.write")),
 ) -> dict[str, Any]:
-    """Idempotent school self-service payment endpoint (always exempt from billing gates)."""
-    validated_key = validate_uuidv4_idempotency_key(idempotency_key, required=True)
-    assert validated_key is not None
-    tenant_rec = await _resolve_billing_tenant_record(request)
-    async with ControlSessionLocal() as ctrl_db:
-        return await _record_idempotent_invoice_payment(
-            ctrl_db,
-            invoice_id=str(invoice_id),
-            tenant_id=tenant_rec["id"],
-            idempotency_key=validated_key,
-            payload=payload,
-            recorded_by=f"tenant_user:{current_user.user_id}",
-        )
+    """Disabled direct self-settlement endpoint (SCH-CRIT-002).
+
+    Tenants may NOT self-mark SaaS invoices as PAID without verified payment-gateway
+    webhook settlement or Platform Super Admin approval.
+    """
+    _ = (invoice_id, payload, request, idempotency_key, current_user)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "Direct tenant invoice self-settlement is disabled. "
+            "Submit payment via POST /api/v1/billing/checkout or "
+            "POST /api/v1/billing/subscription-payments for verified gateway "
+            "or platform admin approval."
+        ),
+    )

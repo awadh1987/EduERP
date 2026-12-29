@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -69,16 +71,111 @@ def _b64url_decode_json(segment: str) -> dict[str, Any]:
     return parsed
 
 
+def _b64url_decode_bytes(segment: str) -> bytes:
+    padded = segment + "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def _verify_jwt_signature(
+    *,
+    header: dict[str, Any],
+    signing_input: bytes,
+    signature_b64: str,
+    signing_secret: str | None = None,
+    public_key_pem: str | None = None,
+) -> None:
+    """Cryptographically verifies an Edge License Lease JWT signature (SCH-CRIT-006).
+
+    Fails closed when algorithm is unsupported, signature is invalid, or no matching
+    verification key is configured. Rejects symmetric HMAC if only a public key is set
+    to prevent algorithm-confusion attacks.
+    """
+    alg = str(header.get("alg") or "").upper()
+    if alg in {"", "NONE"}:
+        raise EdgeLicenseLeaseError("Unsigned JWT ('alg: none') is rejected.")
+    try:
+        provided_sig = _b64url_decode_bytes(signature_b64)
+    except Exception as exc:
+        raise EdgeLicenseLeaseError("Malformed base64url signature in EDGE_LICENSE_LEASE_TOKEN.") from exc
+    if not provided_sig:
+        raise EdgeLicenseLeaseError("Empty signature in EDGE_LICENSE_LEASE_TOKEN.")
+
+    resolved_pub = (public_key_pem if public_key_pem is not None else os.getenv("EDGE_LICENSE_PUBLIC_KEY_PEM", "")).replace("\\n", "\n").strip()
+    resolved_secret = (signing_secret if signing_secret is not None else os.getenv("EDGE_LICENSE_SIGNING_SECRET", "")).strip()
+
+    if alg in {"HS256", "HS384", "HS512"}:
+        if not resolved_secret and signing_secret is None and not resolved_pub:
+            try:
+                from app.core.edge_license import _get_edge_lease_signing_secret
+
+                resolved_secret = _get_edge_lease_signing_secret()
+            except Exception:
+                resolved_secret = ""
+        if not resolved_secret:
+            raise EdgeLicenseLeaseError(
+                "No HMAC signing secret configured to verify HS* EDGE_LICENSE_LEASE_TOKEN signature."
+            )
+        digest_map = {"HS256": hashlib.sha256, "HS384": hashlib.sha384, "HS512": hashlib.sha512}
+        expected_sig = hmac.new(resolved_secret.encode("utf-8"), signing_input, digest_map[alg]).digest()
+        if not hmac.compare_digest(expected_sig, provided_sig):
+            raise EdgeLicenseLeaseError("EDGE_LICENSE_LEASE_TOKEN cryptographic signature verification failed.")
+        return
+
+    if alg in {"EDDSA", "RS256", "ES256"}:
+        if not resolved_pub and public_key_pem is None:
+            try:
+                from app.core.edge_license import get_edge_lease_public_key_pem
+
+                resolved_pub = get_edge_lease_public_key_pem()
+            except Exception:
+                resolved_pub = ""
+        if not resolved_pub:
+            raise EdgeLicenseLeaseError(
+                "No public key PEM configured to verify asymmetric EDGE_LICENSE_LEASE_TOKEN signature."
+            )
+        try:
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
+
+            pub_key = serialization.load_pem_public_key(resolved_pub.encode("utf-8"))
+            if alg == "EDDSA":
+                if not isinstance(pub_key, ed25519.Ed25519PublicKey):
+                    raise EdgeLicenseLeaseError("Public key is not an Ed25519 key.")
+                pub_key.verify(provided_sig, signing_input)
+            elif alg == "RS256":
+                if not isinstance(pub_key, rsa.RSAPublicKey):
+                    raise EdgeLicenseLeaseError("Public key is not an RSA key.")
+                pub_key.verify(provided_sig, signing_input, padding.PKCS1v15(), hashes.SHA256())
+            elif alg == "ES256":
+                if not isinstance(pub_key, ec.EllipticCurvePublicKey):
+                    raise EdgeLicenseLeaseError("Public key is not an EC key.")
+                if len(provided_sig) != 64:
+                    raise EdgeLicenseLeaseError("Invalid ES256 raw R||S signature length.")
+                r = int.from_bytes(provided_sig[:32], "big")
+                s = int.from_bytes(provided_sig[32:], "big")
+                der_sig = utils.encode_dss_signature(r, s)
+                pub_key.verify(der_sig, signing_input, ec.ECDSA(hashes.SHA256()))
+        except EdgeLicenseLeaseError:
+            raise
+        except Exception as exc:
+            raise EdgeLicenseLeaseError("EDGE_LICENSE_LEASE_TOKEN cryptographic signature verification failed.") from exc
+        return
+
+    raise EdgeLicenseLeaseError("Unsupported JWT algorithm in EDGE_LICENSE_LEASE_TOKEN.")
+
+
 def verify_offline_lease_token(
     token: str,
     *,
     expected_tenant_slug: str | None = None,
     now: datetime | None = None,
+    signing_secret: str | None = None,
+    public_key_pem: str | None = None,
 ) -> dict[str, Any]:
-    """Validates `EDGE_LICENSE_LEASE_TOKEN` structure, claims, 14-day cap, and live expiry.
+    """Validates `EDGE_LICENSE_LEASE_TOKEN` cryptographic signature, claims, 14-day cap, and expiry.
 
-    Raises `EdgeLicenseLeaseError` if the lease is missing, malformed, non-ACTIVE,
-    exceeds the 14-day cap, mismatches the configured tenant slug, or has expired.
+    Raises `EdgeLicenseLeaseError` if the lease is missing, unsigned/forged, malformed,
+    non-ACTIVE, exceeds the 14-day cap, mismatches the configured tenant slug, or has expired.
     """
     cleaned = (token or "").strip()
     if not cleaned or cleaned.startswith("CHANGE_ME"):
@@ -96,8 +193,16 @@ def verify_offline_lease_token(
     except Exception as exc:
         raise EdgeLicenseLeaseError("Unable to decode EDGE_LICENSE_LEASE_TOKEN payload.") from exc
 
-    if str(header.get("alg") or "").upper() not in {"HS256", "HS384", "HS512", "RS256", "ES256"}:
+    if str(header.get("alg") or "").upper() not in {"HS256", "HS384", "HS512", "EDDSA", "RS256", "ES256"}:
         raise EdgeLicenseLeaseError("Unsupported JWT algorithm in EDGE_LICENSE_LEASE_TOKEN.")
+
+    _verify_jwt_signature(
+        header=header,
+        signing_input=f"{parts[0]}.{parts[1]}".encode("ascii"),
+        signature_b64=parts[2],
+        signing_secret=signing_secret,
+        public_key_pem=public_key_pem,
+    )
 
     if claims.get("token_type") != "edge_license_lease":
         raise EdgeLicenseLeaseError("Invalid token_type in EDGE_LICENSE_LEASE_TOKEN.")
@@ -394,6 +499,7 @@ async def _apply_cloud_delta_events(
                 )
             ).scalar_one_or_none()
             if inserted is not None and str(payload.get("verification_status") or "VERIFIED") == "VERIFIED":
+                delta_amt = payload.get("base_currency_amount", payload["amount"])
                 await session.execute(
                     text(
                         """
@@ -407,7 +513,7 @@ async def _apply_cloud_delta_events(
                         WHERE id = :iid
                         """
                     ),
-                    {"amt": payload["amount"], "iid": str(payload["invoice_id"])},
+                    {"amt": delta_amt, "iid": str(payload["invoice_id"])},
                 )
         elif entity_table == "inventory_transactions":
             delta = int(payload.get("stock_delta", 0))
@@ -459,7 +565,10 @@ async def _apply_cloud_delta_events(
                     )
                     ON CONFLICT (id) DO UPDATE SET
                         status = EXCLUDED.status,
-                        notes = COALESCE(EXCLUDED.notes, student_attendance.notes)
+                        notes = COALESCE(EXCLUDED.notes, student_attendance.notes),
+                        updated_at = NOW()
+                    WHERE student_attendance.updated_at IS NULL
+                       OR EXCLUDED.updated_at >= student_attendance.updated_at
                     """
                 ),
                 {
@@ -567,6 +676,20 @@ async def sync_once(
         response.raise_for_status()
     response.raise_for_status()
     result: dict[str, Any] = response.json()
+
+    rejected_events = list(result.get("rejected_events") or [])
+    if rejected_events:
+        quarantine_path = Path(os.getenv("EDGE_QUARANTINE_FILE", "/var/lib/school-erp/edge_quarantined_events.jsonl"))
+        try:
+            quarantine_path.parent.mkdir(parents=True, exist_ok=True)
+            with quarantine_path.open("a", encoding="utf-8") as qf:
+                ts_now = datetime.now(timezone.utc).isoformat()
+                for rej in rejected_events:
+                    qf.write(json.dumps({"quarantined_at": ts_now, "event": rej}, ensure_ascii=False) + "\n")
+            os.chmod(quarantine_path, 0o600)
+        except OSError as qexc:
+            logger.error("[EDGE SYNC] Failed to write quarantined events file: %s", qexc)
+        logger.warning("[EDGE SYNC] Quarantined %d rejected event(s) for operator review.", len(rejected_events))
 
     acknowledged_ids = list(
         set(result.get("accepted_event_ids", [])) | set(result.get("duplicate_event_ids", []))

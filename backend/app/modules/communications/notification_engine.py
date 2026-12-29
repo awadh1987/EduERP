@@ -160,52 +160,16 @@ def build_signed_webhook_request(
 
 
 def validate_outbound_http_url(raw_url: str, *, allow_private_lan: bool = False) -> str:
-    """SSRF-safe URL validator blocking loopback, link-local, metadata, and non-HTTPS (unless LAN allowed)."""
-    url = (raw_url or "").strip()
-    parsed = urlparse(url)
-    allowed_schemes = {"https", "http"} if allow_private_lan else {"https"}
-    if parsed.scheme.lower() not in allowed_schemes or not parsed.hostname:
-        raise ValueError(
-            f"Endpoint URL must use {'https:// or http://' if allow_private_lan else 'https://'} with a valid host."
-        )
-    host = parsed.hostname.lower()
-    if host in {"169.254.169.254", "metadata.google.internal", "localhost", "127.0.0.1", "::1", "0.0.0.0"}:
-        raise ValueError("Blocked loopback or cloud metadata endpoint URL.")
-    if not allow_private_lan and (host.endswith(".local") or host.endswith(".internal")):
-        raise ValueError("Blocked internal hostname for notification provider.")
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_loopback or ip.is_multicast or ip.is_unspecified:
-            raise ValueError("Blocked loopback or link-local IP address.")
-        if not allow_private_lan and (ip.is_private or ip.is_reserved):
-            raise ValueError("Blocked private IP address for outbound provider.")
-    except ValueError as exc:
-        if "Blocked" in str(exc):
-            raise
-    return url
+    """SSRF-safe URL validator delegating to centralized DNS-resolving network_security."""
+    from app.core.network_security import validate_outbound_http_url as _validate_url
+
+    return _validate_url(raw_url, allow_private_lan=allow_private_lan, resolve_dns=True)
 
 
 def validate_smtp_hostname(raw_host: str, *, allow_private_lan: bool = False) -> str:
-    host = (raw_host or "").strip()
-    if host.startswith(("http://", "https://")):
-        host = urlparse(host).hostname or ""
-    host = host.lower().strip("[]")
-    if not host or any(ch in host for ch in (" ", "/", "@", "\r", "\n", ":")):
-        raise ValueError("Invalid SMTP hostname.")
-    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "169.254.169.254", "metadata.google.internal"}:
-        raise ValueError("Blocked loopback or cloud metadata SMTP host.")
-    if not allow_private_lan and (host.endswith(".local") or host.endswith(".internal")):
-        raise ValueError("Blocked internal SMTP hostname.")
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-            raise ValueError("Blocked loopback or link-local SMTP IP address.")
-        if not allow_private_lan and (ip.is_private or ip.is_reserved):
-            raise ValueError("Blocked private SMTP IP address.")
-    except ValueError as exc:
-        if "Blocked" in str(exc):
-            raise
-    return host
+    from app.core.network_security import validate_smtp_host as _validate_smtp
+
+    return _validate_smtp(raw_host, allow_private_lan=allow_private_lan, resolve_dns=True)
 
 
 def _normalize_phone_digits(raw: str) -> str:

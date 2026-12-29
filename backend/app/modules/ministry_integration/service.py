@@ -9,6 +9,7 @@ import hmac
 import io
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import socket
@@ -637,8 +638,8 @@ async def write_ministry_audit(
                 "newv": json.dumps(new_values, ensure_ascii=False, default=str),
             },
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Failed to write ministry audit log (action=%s): %s", action, exc)
 
 
 # ------------------------------------------------------------------
@@ -902,8 +903,8 @@ async def compute_caqay_readiness(db: AsyncSession, academic_year_id: str | None
             or 0
         )
         phd_count = max(phd_count, contract_phd)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Optional hr_staff_contracts PhD lookup skipped: %s", exc)
 
     # Facility seats & labs from P10
     room_stats = (
@@ -942,8 +943,8 @@ async def compute_caqay_readiness(db: AsyncSession, academic_year_id: str | None
             ).scalar_one()
             or 0
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Optional facility_fixed_assets lab lookup skipped: %s", exc)
 
     # Curricula & NARS learning outcomes coverage
     total_specs = int(
@@ -1149,8 +1150,8 @@ async def compute_moe_annual_census(db: AsyncSession, academic_year_id: str | No
             ).scalar_one()
             or 0
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Optional campus_store_movements textbook lookup skipped: %s", exc)
 
     return {
         "academic_year_id": ay_id,

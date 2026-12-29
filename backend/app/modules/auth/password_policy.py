@@ -29,6 +29,12 @@ ALLOWED_THEME_PREFERENCES: frozenset[str] = frozenset(
 PASSWORD_RESET_TTL_MINUTES = 15
 FORGOT_PASSWORD_RATE_LIMIT_MAX = 5
 FORGOT_PASSWORD_RATE_WINDOW_SECONDS = 15 * 60
+LOGIN_RATE_LIMIT_MAX = 10
+LOGIN_RATE_WINDOW_SECONDS = 5 * 60
+DISCOVER_LOGIN_RATE_LIMIT_MAX = 10
+DISCOVER_LOGIN_RATE_WINDOW_SECONDS = 5 * 60
+RESET_OTP_RATE_LIMIT_MAX = 5
+RESET_OTP_RATE_WINDOW_SECONDS = 15 * 60
 
 DEFAULT_PASSWORD_MIN_LENGTH = 8
 PLATFORM_ADMIN_PASSWORD_MIN_LENGTH = 10
@@ -236,3 +242,25 @@ class SlidingWindowRateLimiter:
 
     def reset(self) -> None:
         self._hits.clear()
+
+
+async def check_redis_rate_limit(
+    redis_client: Any,
+    key: str,
+    max_requests: int,
+    window_seconds: int,
+    fallback_limiter: SlidingWindowRateLimiter | None = None,
+) -> tuple[bool, int]:
+    """Atomic Redis fixed-window rate limiter with in-process fallback when Redis is unavailable."""
+    namespaced_key = f"rl:{key}"
+    try:
+        count = int(await redis_client.incr(namespaced_key))
+        if count == 1:
+            await redis_client.expire(namespaced_key, int(window_seconds))
+        if count > max_requests:
+            return False, 0
+        return True, max(0, max_requests - count)
+    except Exception:
+        if fallback_limiter is not None:
+            return fallback_limiter.check_and_record(key)
+        return True, max_requests

@@ -112,6 +112,7 @@ services:
       CLOUD_SYNC_URL: ${CLOUD_SYNC_URL:?Set CLOUD_SYNC_URL (e.g. https://school.erpdomain.com/api/v1/sync/push)}
       EDGE_SYNC_TOKEN: ${EDGE_SYNC_TOKEN:?Set EDGE_SYNC_TOKEN in backend/.env}
       EDGE_SYNC_STATE_FILE: /var/lib/eduerp/edge_sync_state.json
+      EDGE_LICENSE_LEASE_FILE: /var/lib/eduerp/LICENSE_LEASE.json
     depends_on:
       postgres-edge:
         condition: service_healthy

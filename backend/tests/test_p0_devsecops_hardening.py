@@ -239,6 +239,14 @@ class TestNginxMediaAndSecretHygiene(unittest.TestCase):
                 if not path.is_file() or path.suffix not in {".py", ".ts", ".tsx"}:
                     continue
                 content = path.read_text(encoding="utf-8", errors="ignore")
+                # Ignore the single centralized URL-encoded URI builder using runtime params
+                if path == BACKEND_ROOT / "app/core/tenancy.py":
+                    content = re.sub(
+                        r"def build_tenant_db_uri\(.*?(?=\n(?:def |async def |class |\Z))",
+                        "",
+                        content,
+                        flags=re.DOTALL,
+                    )
                 if uri_with_password_re.search(content):
                     offenders.append(str(path.relative_to(REPO_ROOT)))
         self.assertEqual(offenders, [], f"Hardcoded DB credentials found in: {offenders}")

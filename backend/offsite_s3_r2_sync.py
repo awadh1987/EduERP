@@ -59,7 +59,8 @@ ALLOW_PRIVATE_S3_ENDPOINT = (
     os.getenv("OFFSITE_S3_ALLOW_PRIVATE_ENDPOINT", "false").lower() == "true"
 )
 
-ALLOWED_BACKUP_SUFFIXES = (".enc", ".sha256", ".json", ".manifest", ".gz", ".dump")
+ALLOWED_BACKUP_SUFFIXES = (".enc", ".sha256", ".json", ".manifest")
+MAX_PRUNE_RATIO = 0.50
 _S3_BUCKET_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{1,61})[a-z0-9]$")
 _SHA256_HEX_RE = re.compile(r"^[a-fA-F0-9]{64}$")
 
@@ -85,33 +86,38 @@ def validate_s3_endpoint_url(
     *,
     allow_private_lan: bool | None = None,
 ) -> str | None:
-    """Validates custom S3/R2 endpoint URLs (HTTPS required; blocks loopback & cloud metadata)."""
+    """Validates custom S3/R2 endpoint URLs (HTTPS required; blocks loopback, metadata & DNS-resolved private IPs)."""
     if not endpoint or not endpoint.strip():
         return None
     url = endpoint.strip()
     allow_lan = ALLOW_PRIVATE_S3_ENDPOINT if allow_private_lan is None else allow_private_lan
-    parsed = urlparse(url)
-    allowed_schemes = {"https", "http"} if allow_lan else {"https"}
-    if parsed.scheme not in allowed_schemes or not parsed.hostname:
-        raise ValueError(f"Invalid S3/R2 endpoint URL scheme or host: {url!r}")
-
-    host = parsed.hostname.lower()
-    if host in {"169.254.169.254", "metadata.google.internal", "localhost", "127.0.0.1", "::1"}:
-        raise ValueError("Blocked loopback or cloud metadata S3 endpoint URL.")
-    if not allow_lan and (host.endswith(".local") or host.endswith(".internal")):
-        raise ValueError("Blocked internal hostname for off-site S3/R2 endpoint.")
-
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_loopback or ip.is_multicast or ip.is_unspecified:
-            raise ValueError("Blocked link-local or loopback IP in S3/R2 endpoint.")
-        if not allow_lan and (ip.is_private or ip.is_reserved):
-            raise ValueError("Blocked private IP address in S3/R2 endpoint.")
-    except ValueError as exc:
-        if "Blocked" in str(exc):
-            raise
+        from app.core.network_security import validate_outbound_http_url as _validate_url
 
-    return url
+        return _validate_url(url, allow_private_lan=allow_lan, resolve_dns=True)
+    except ImportError:
+        import socket
+
+        parsed = urlparse(url)
+        allowed_schemes = {"https", "http"} if allow_lan else {"https"}
+        if parsed.scheme not in allowed_schemes or not parsed.hostname:
+            raise ValueError(f"Invalid S3/R2 endpoint URL scheme or host: {url!r}")
+        host = parsed.hostname.lower()
+        if host in {"169.254.169.254", "metadata.google.internal", "localhost", "127.0.0.1", "::1"}:
+            raise ValueError("Blocked loopback or cloud metadata S3 endpoint URL.")
+        if not allow_lan and (host.endswith(".local") or host.endswith(".internal")):
+            raise ValueError("Blocked internal hostname for off-site S3/R2 endpoint.")
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            for info in infos:
+                ip = ipaddress.ip_address(info[4][0].split("%")[0])
+                if ip.is_link_local or ip.is_loopback or ip.is_multicast or ip.is_unspecified:
+                    raise ValueError("Blocked link-local or loopback IP in S3/R2 endpoint.")
+                if not allow_lan and (ip.is_private or ip.is_reserved):
+                    raise ValueError("Blocked private IP address in S3/R2 endpoint.")
+        except socket.gaierror:
+            pass
+        return url
 
 
 def _sha256_file(path: Path) -> str:
@@ -139,7 +145,10 @@ def verify_encrypted_backup_bundles(backup_root: Path) -> dict[str, Any]:
             "valid": True,
         }
 
-    for enc_path in sorted(root.rglob("*.dump.enc")):
+    enc_candidates = sorted(
+        p for p in (*root.rglob("*.dump.enc"), *root.rglob("*.tar.gz.enc"))
+    )
+    for enc_path in enc_candidates:
         if enc_path.is_symlink() or not enc_path.is_file():
             continue
         resolved = enc_path.resolve()
@@ -425,7 +434,31 @@ def sync_backups_to_offsite(
 
     deleted_remote = 0
     if prune_remote:
-        stale_keys = sorted(remote_keys - local_keys)
+        # SCH-CRIT-009: Refuse destructive pruning when BACKUP_ROOT is empty/unmounted
+        # or when pruning would delete an abnormal share of remote backups.
+        if bundle_report.get("bundles_verified", 0) < 1 or len(local_keys) < 1:
+            logger.error(
+                "[OFFSITE PRUNE ABORTED] Refusing to prune remote backups: "
+                "bundles_verified=%d local_keys=%d (possible empty/unmounted BACKUP_ROOT).",
+                bundle_report.get("bundles_verified", 0),
+                len(local_keys),
+            )
+            stale_keys = []
+        else:
+            stale_keys = sorted(remote_keys - local_keys)
+            if (
+                len(remote_keys) >= 4
+                and (len(stale_keys) / len(remote_keys)) > MAX_PRUNE_RATIO
+                and not cfg.get("allow_mass_prune", False)
+            ):
+                logger.error(
+                    "[OFFSITE PRUNE ABORTED] Stale key ratio %.1f%% (%d/%d) exceeds %.0f%% safety threshold.",
+                    (len(stale_keys) / len(remote_keys)) * 100.0,
+                    len(stale_keys),
+                    len(remote_keys),
+                    MAX_PRUNE_RATIO * 100.0,
+                )
+                stale_keys = []
         for idx in range(0, len(stale_keys), 1000):
             batch_keys = stale_keys[idx : idx + 1000]
             if dry_run:

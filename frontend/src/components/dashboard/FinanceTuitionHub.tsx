@@ -1531,10 +1531,22 @@ export default function FinanceTuitionHub({
               }).catch((err) => setErrorMsg(err instanceof Error ? err.message : "Export failed"))
             }
             onBulkDelete={async () => {
+              const failed: string[] = [];
               for (const id of feeSel.selectedIds) {
-                await clientApiFetch(`/api/v1/finance/tuition/fee-structures/${id}`, { method: "DELETE", locale }).catch(() => {});
+                try {
+                  await clientApiFetch(`/api/v1/finance/tuition/fee-structures/${id}`, { method: "DELETE", locale });
+                } catch (err) {
+                  failed.push(err instanceof Error ? err.message : id);
+                }
               }
               feeSel.clearSelection();
+              if (failed.length > 0) {
+                setErrorMsg(
+                  isAr
+                    ? `فشل حذف ${failed.length} عنصر: ${failed[0]}`
+                    : `Failed to delete ${failed.length} item(s): ${failed[0]}`,
+                );
+              }
               await loadTabData();
             }}
           />

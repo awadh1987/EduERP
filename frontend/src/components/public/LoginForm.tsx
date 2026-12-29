@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { clientApiFetch, sanitizePublicAssetUrl } from "@/lib/api";
+import { clientApiFetch, sanitizePublicAssetUrl, sanitizeSafeRedirectUrl } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
   NextActionButton,
@@ -109,15 +109,21 @@ export default function LoginForm({ isPlatformHost }: { isPlatformHost?: boolean
         });
 
         if (discovery.scope === "platform" && discovery.redirect_url) {
-          window.location.assign(discovery.redirect_url);
+          const safe = sanitizeSafeRedirectUrl(discovery.redirect_url, { allowSameDomainHttps: true });
+          window.location.assign(safe || "/super-admin");
           return;
         }
         if (discovery.handoff_url) {
-          window.location.assign(discovery.handoff_url);
-          return;
+          const safe = sanitizeSafeRedirectUrl(discovery.handoff_url, { allowSameDomainHttps: true });
+          if (safe) {
+            window.location.assign(safe);
+            return;
+          }
+          throw new Error("Blocked untrusted handoff redirect URL.");
         }
         if (discovery.dashboard_url) {
-          window.location.assign(discovery.dashboard_url);
+          const safe = sanitizeSafeRedirectUrl(discovery.dashboard_url, { allowSameDomainHttps: true });
+          window.location.assign(safe || "/dashboard");
           return;
         }
       }

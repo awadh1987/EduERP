@@ -4,9 +4,12 @@ import base64
 import hashlib
 import json
 import os
+import ssl
+from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote_plus
 
 import asyncpg
 from cryptography.fernet import Fernet
@@ -105,6 +108,38 @@ def decrypt_secret(token: str) -> str:
     return _get_fernet().decrypt(token.encode("utf-8")).decode("utf-8")
 
 
+def build_tenant_db_uri(
+    db_user: str,
+    db_password: str,
+    db_host: str,
+    db_port: int | str,
+    db_name: str,
+) -> str:
+    """Builds a URL-encoded PostgreSQL asyncpg URI (SCH-HIGH-001)."""
+    enc_user = quote_plus(str(db_user or ""))
+    enc_pwd = quote_plus(str(db_password or ""))
+    enc_db = quote_plus(str(db_name or ""))
+    return f"postgresql+asyncpg://{enc_user}:{enc_pwd}@{db_host}:{int(db_port)}/{enc_db}"
+
+
+def build_asyncpg_ssl_arg(ssl_mode: str | None, ca_cert_pem: str | None = None) -> Any:
+    """Translates PostgreSQL sslmode into an asyncpg ssl argument with real cert verification (SCH-HIGH-013)."""
+    mode = (ssl_mode or "prefer").strip().lower()
+    if mode in {"disable", "allow", "prefer"}:
+        return None
+    if mode == "require":
+        return "require"
+    if mode in {"verify-ca", "verify-full"}:
+        if ca_cert_pem and ca_cert_pem.strip():
+            ctx = ssl.create_default_context(cadata=ca_cert_pem.strip())
+        else:
+            ctx = ssl.create_default_context()
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = mode == "verify-full"
+        return ctx
+    return None
+
+
 @dataclass(slots=True)
 class TenantContext:
     tenant_id: str
@@ -123,6 +158,9 @@ class TenantContext:
     workspace_policy_json: dict[str, Any] = field(default_factory=dict)
     name_en: str | None = None
     name_ar: str | None = None
+    db_pool_size: int | None = None
+    db_max_overflow: int | None = None
+    db_ca_cert_pem: str | None = None
 
 
 PUBLIC_DIRECTORY_CACHE_KEY = "platform:public:institutions:directory"
@@ -145,21 +183,79 @@ ControlSessionLocal = async_sessionmaker(control_engine, expire_on_commit=False)
 
 redis_client: Redis = Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
-_tenant_engines: dict[str, AsyncEngine] = {}
+TENANT_ENGINE_MAX_CACHED: int = max(5, int(os.getenv("TENANT_ENGINE_MAX_CACHED", "40")))
+_tenant_engines: OrderedDict[str, AsyncEngine] = OrderedDict()
 _tenant_sessionmakers: dict[str, async_sessionmaker[AsyncSession]] = {}
+_tenant_engine_fingerprints: dict[str, str] = {}
+_retired_engines: list[AsyncEngine] = []
+
+
+def _compute_tenant_engine_fingerprint(
+    tenant: TenantContext, pool_size: int, max_overflow: int
+) -> str:
+    raw = json.dumps(
+        [
+            tenant.db_uri,
+            (tenant.db_ssl_mode or "prefer").strip().lower(),
+            pool_size,
+            max_overflow,
+            hashlib.sha256((tenant.db_ca_cert_pem or "").encode("utf-8")).hexdigest(),
+        ]
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _schedule_engine_disposal(engine: AsyncEngine | None) -> None:
+    if engine is None:
+        return
+    try:
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        loop.create_task(engine.dispose())
+    except RuntimeError:
+        _retired_engines.append(engine)
 
 
 def get_tenant_sessionmaker(tenant: TenantContext) -> async_sessionmaker[AsyncSession]:
+    default_pool = max(1, min(20, int(os.getenv("TENANT_DB_POOL_SIZE", "5"))))
+    default_overflow = max(0, min(20, int(os.getenv("TENANT_DB_MAX_OVERFLOW", "10"))))
+    pool_size = (
+        max(1, min(20, int(tenant.db_pool_size)))
+        if tenant.db_pool_size is not None
+        else default_pool
+    )
+    max_overflow = (
+        max(0, min(20, int(tenant.db_max_overflow)))
+        if tenant.db_max_overflow is not None
+        else default_overflow
+    )
+    fp = _compute_tenant_engine_fingerprint(tenant, pool_size, max_overflow)
+
     maker = _tenant_sessionmakers.get(tenant.tenant_id)
-    if maker is not None:
+    if maker is not None and _tenant_engine_fingerprints.get(tenant.tenant_id) == fp:
+        _tenant_engines.move_to_end(tenant.tenant_id)
         return maker
 
-    connect_args: dict[str, Any] = dict(PGBOUNCER_ASYNC_CONNECT_ARGS)
-    if tenant.db_ssl_mode in {"require", "verify-ca", "verify-full"}:
-        connect_args["ssl"] = "require"
+    # Evict stale engine if DB URI / credentials / TLS mode changed across workers (SCH-HIGH-012).
+    if tenant.tenant_id in _tenant_engines:
+        old_engine = _tenant_engines.pop(tenant.tenant_id, None)
+        _tenant_sessionmakers.pop(tenant.tenant_id, None)
+        _tenant_engine_fingerprints.pop(tenant.tenant_id, None)
+        _schedule_engine_disposal(old_engine)
 
-    pool_size = max(1, int(os.getenv("TENANT_DB_POOL_SIZE", "5")))
-    max_overflow = max(0, int(os.getenv("TENANT_DB_MAX_OVERFLOW", "10")))
+    # Bound cached tenant engines via LRU eviction (SCH-HIGH-012).
+    while len(_tenant_engines) >= TENANT_ENGINE_MAX_CACHED:
+        lru_tid, lru_engine = _tenant_engines.popitem(last=False)
+        _tenant_sessionmakers.pop(lru_tid, None)
+        _tenant_engine_fingerprints.pop(lru_tid, None)
+        _schedule_engine_disposal(lru_engine)
+
+    connect_args: dict[str, Any] = dict(PGBOUNCER_ASYNC_CONNECT_ARGS)
+    ssl_arg = build_asyncpg_ssl_arg(tenant.db_ssl_mode, tenant.db_ca_cert_pem)
+    if ssl_arg is not None:
+        connect_args["ssl"] = ssl_arg
+
     engine = create_async_engine(
         tenant.db_uri,
         pool_pre_ping=True,
@@ -170,13 +266,27 @@ def get_tenant_sessionmaker(tenant: TenantContext) -> async_sessionmaker[AsyncSe
     maker = async_sessionmaker(engine, expire_on_commit=False)
     _tenant_engines[tenant.tenant_id] = engine
     _tenant_sessionmakers[tenant.tenant_id] = maker
+    _tenant_engine_fingerprints[tenant.tenant_id] = fp
     return maker
 
 
+def _is_trusted_internal_slug_header(request: Request) -> bool:
+    """Only trust X-Tenant-Slug on loopback SSR calls or non-production environments (SCH-HIGH-008)."""
+    if os.getenv("ALLOW_TENANT_SLUG_HEADER", "").strip().lower() in {"1", "true", "yes"}:
+        return True
+    env = (os.getenv("APP_ENV") or settings.APP_ENV or "development").strip().lower()
+    if env not in {"production", "prod"}:
+        return True
+    # Direct loopback call without X-Forwarded-For (i.e., internal Next.js SSR -> FastAPI)
+    client_host = request.client.host if request.client else ""
+    forwarded_for = (request.headers.get("X-Forwarded-For") or "").strip()
+    return client_host in {"127.0.0.1", "::1"} and not forwarded_for
+
+
 def extract_host_lookup(request: Request) -> tuple[str | None, str | None]:
-    """Returns (slug, custom_domain) resolved from headers or Host."""
+    """Returns (slug, custom_domain) resolved from trusted headers or Host."""
     header_slug = request.headers.get("X-Tenant-Slug")
-    if header_slug:
+    if header_slug and _is_trusted_internal_slug_header(request):
         return header_slug.strip().lower(), None
 
     raw_host = request.headers.get("X-Forwarded-Host") or request.headers.get("host", "")
@@ -235,6 +345,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
                     SELECT id::text, slug, custom_domain, name_en, name_ar,
                            institution_type, institution_sector,
                            status, db_host, db_port, db_name, db_user, db_password_encrypted,
+                           db_ca_cert_encrypted, db_pool_size, db_max_overflow,
                            COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
                            default_locale, currency_code, enabled_modules,
                            COALESCE(workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
@@ -254,6 +365,7 @@ async def resolve_tenant(request: Request) -> TenantContext:
                            t.name_en, t.name_ar,
                            t.institution_type, t.institution_sector,
                            t.status, t.db_host, t.db_port, t.db_name, t.db_user, t.db_password_encrypted,
+                           t.db_ca_cert_encrypted, t.db_pool_size, t.db_max_overflow,
                            COALESCE(t.db_ssl_mode, 'prefer') AS db_ssl_mode,
                            t.default_locale, t.currency_code, t.enabled_modules,
                            COALESCE(t.workspace_policy_json, '{}'::jsonb) AS workspace_policy_json,
@@ -279,16 +391,12 @@ async def resolve_tenant(request: Request) -> TenantContext:
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="School tenant not found.")
 
-        plain_pwd = decrypt_secret(row["db_password_encrypted"])
-        db_uri = (
-            f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
-            f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
-        )
         branding_cfg = dict(row["branding_config"] or {})
         if row["name_ar"] and not branding_cfg.get("brand_name_ar"):
             branding_cfg["brand_name_ar"] = row["name_ar"]
         if row["name_en"] and not branding_cfg.get("brand_name_en"):
             branding_cfg["brand_name_en"] = row["name_en"]
+        # SCH-HIGH-001: Cache ONLY Fernet-encrypted DB password & CA cert in Redis — never plaintext db_uri!
         data = {
             "tenant_id": row["id"],
             "slug": row["slug"],
@@ -298,7 +406,14 @@ async def resolve_tenant(request: Request) -> TenantContext:
             "institution_type": row["institution_type"],
             "institution_sector": row["institution_sector"],
             "status": row["status"],
-            "db_uri": db_uri,
+            "db_host": row["db_host"],
+            "db_port": int(row["db_port"]),
+            "db_name": row["db_name"],
+            "db_user": row["db_user"],
+            "db_password_encrypted": row["db_password_encrypted"],
+            "db_ca_cert_encrypted": row.get("db_ca_cert_encrypted"),
+            "db_pool_size": row.get("db_pool_size"),
+            "db_max_overflow": row.get("db_max_overflow"),
             "db_ssl_mode": row["db_ssl_mode"],
             "default_locale": row["default_locale"],
             "currency_code": row["currency_code"],
@@ -321,10 +436,44 @@ async def resolve_tenant(request: Request) -> TenantContext:
             detail=f"Tenant account is {data['status']}.",
         )
 
-    data.setdefault("workspace_policy_json", {})
-    data.setdefault("name_en", None)
-    data.setdefault("name_ar", None)
-    tenant = TenantContext(**data)
+    # Decrypt DB credentials strictly in-process on both cache hit and miss.
+    if data.get("db_password_encrypted"):
+        plain_pwd = decrypt_secret(str(data["db_password_encrypted"]))
+        db_uri = build_tenant_db_uri(
+            data["db_user"],
+            plain_pwd,
+            data["db_host"],
+            data["db_port"],
+            data["db_name"],
+        )
+        ca_enc = data.get("db_ca_cert_encrypted")
+        ca_pem = decrypt_secret(str(ca_enc)) if ca_enc else None
+    else:
+        # Backward-compat for legacy cached entries expiring within 300s TTL rollover
+        db_uri = str(data.get("db_uri") or "")
+        ca_pem = data.get("db_ca_cert_pem")
+
+    tenant = TenantContext(
+        tenant_id=data["tenant_id"],
+        slug=data["slug"],
+        custom_domain=data.get("custom_domain"),
+        name_en=data.get("name_en"),
+        name_ar=data.get("name_ar"),
+        institution_type=data["institution_type"],
+        institution_sector=data["institution_sector"],
+        status=data["status"],
+        db_uri=db_uri,
+        db_ssl_mode=data["db_ssl_mode"],
+        default_locale=data["default_locale"],
+        currency_code=data["currency_code"],
+        enabled_modules=data["enabled_modules"],
+        branding_config=data["branding_config"],
+        hide_platform_branding=data["hide_platform_branding"],
+        workspace_policy_json=data.get("workspace_policy_json") or {},
+        db_pool_size=data.get("db_pool_size"),
+        db_max_overflow=data.get("db_max_overflow"),
+        db_ca_cert_pem=ca_pem,
+    )
     request.state.tenant = tenant
     return tenant
 
@@ -350,9 +499,10 @@ async def verify_external_db_connection(
     db_user: str,
     db_password: str,
     ssl_mode: str = "require",
+    ca_cert_pem: str | None = None,
 ) -> dict[str, Any]:
     """Tests external PostgreSQL server connectivity and version before onboarding."""
-    ssl_arg = "require" if ssl_mode in {"require", "verify-ca", "verify-full"} else None
+    ssl_arg = build_asyncpg_ssl_arg(ssl_mode, ca_cert_pem)
     conn = await asyncpg.connect(
         host=db_host,
         port=db_port,
@@ -417,8 +567,8 @@ async def invalidate_tenant_cache(
                 for d in dom_rows:
                     if d and str(d).strip():
                         domains.add(str(d).strip().lower())
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to expand custom domains for tenant cache invalidation (tid=%s): %s", tenant_id, exc)
 
     keys: list[str] = [PUBLIC_DIRECTORY_CACHE_KEY]
     if resolved_slug:
@@ -452,15 +602,18 @@ async def invalidate_tenant_cache(
 async def evict_tenant_engine(tenant_id: str) -> None:
     """Disposes and evicts a cached per-tenant async SQLAlchemy engine (e.g., on DB host/cred rotation)."""
     _tenant_sessionmakers.pop(tenant_id, None)
+    _tenant_engine_fingerprints.pop(tenant_id, None)
     engine = _tenant_engines.pop(tenant_id, None)
     if engine is not None:
         await engine.dispose()
 
 
 async def dispose_all_engines() -> None:
-    for engine in _tenant_engines.values():
+    for engine in list(_tenant_engines.values()) + list(_retired_engines):
         await engine.dispose()
     _tenant_engines.clear()
     _tenant_sessionmakers.clear()
+    _tenant_engine_fingerprints.clear()
+    _retired_engines.clear()
     await control_engine.dispose()
     await redis_client.aclose()

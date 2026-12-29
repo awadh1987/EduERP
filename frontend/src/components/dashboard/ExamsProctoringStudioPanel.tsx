@@ -1052,7 +1052,7 @@ export default function ExamsProctoringStudioPanel({
                 }`}
               >
                 {isAr ? ar : en}{" "}
-                <span className="ml-1 rounded-full bg-slate-900/15 px-1.5 py-0.5 text-[10px]">{count}</span>
+                <span className="ms-1 rounded-full bg-slate-900/15 px-1.5 py-0.5 text-[10px]">{count}</span>
               </button>
             ))}
           </div>
@@ -2283,7 +2283,17 @@ export default function ExamsProctoringStudioPanel({
       ============================================================ */}
       {/* Flag Timeline Drawer */}
       {drawerStudent && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50" onClick={() => setDrawerStudent(null)}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={isAr ? "سجل أحداث المراقبة" : "Proctoring Event Timeline"}
+          tabIndex={-1}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setDrawerStudent(null);
+          }}
+          className="fixed inset-0 z-50 flex justify-end bg-slate-950/50"
+          onClick={() => setDrawerStudent(null)}
+        >
           <div
             className="h-full w-full max-w-md overflow-y-auto bg-white p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}

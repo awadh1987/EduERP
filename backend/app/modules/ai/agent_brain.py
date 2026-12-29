@@ -1796,7 +1796,7 @@ async def _invoke_gemini_react_loop(
             for cand in model_candidates:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand}:generateContent"
                 try:
-                    resp = await client.post(url, params={"key": api_key}, json=payload)
+                    resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
                     if resp.status_code in {404, 429, 503} and cand != model_candidates[-1]:
                         last_exc = httpx.HTTPStatusError(
                             f"Gemini {cand} HTTP {resp.status_code}",

@@ -249,16 +249,24 @@ async def _execute_license_purchase(
     tenant: TenantContext,
     manager_user_id: str,
     payload: TeamLicensePurchaseIn,
+    public_checkout: bool = False,
 ) -> dict[str, Any]:
     if not _EMAIL_RE.match(payload.billing_email.strip()):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid billing_email format.")
 
     tier = calculate_volume_tier_price(payload.purchased_seats)
-    unit_price = quantize_money(
-        payload.price_per_seat if payload.price_per_seat is not None else tier["price_per_seat"]
-    )
+    if public_checkout:
+        # SCH-CRIT-003: Never trust client-supplied pricing or VAT on public self-service checkout.
+        unit_price = quantize_money(tier["price_per_seat"])
+        vat_rate = Decimal("0.00")
+        initial_status = "PENDING_PAYMENT"
+    else:
+        unit_price = quantize_money(
+            payload.price_per_seat if payload.price_per_seat is not None else tier["price_per_seat"]
+        )
+        vat_rate = Decimal(str(payload.vat_rate_percent or Decimal("0.00"))) / Decimal("100")
+        initial_status = "ACTIVE"
     subtotal = quantize_money(unit_price * Decimal(payload.purchased_seats))
-    vat_rate = Decimal(str(payload.vat_rate_percent or Decimal("0.00"))) / Decimal("100")
     vat_amount = quantize_money(subtotal * vat_rate)
     total_amount = quantize_money(subtotal + vat_amount)
     currency = (payload.currency_code or tenant.currency_code or "USD").strip().upper()
@@ -293,7 +301,7 @@ async def _execute_license_purchase(
                     :b_email, :b_addr, CAST(:mgr AS uuid),
                     :seats, CAST(:unit AS numeric), CAST(:sub AS numeric),
                     CAST(:vat AS numeric), CAST(:tot AS numeric), :cur,
-                    :lifetime, :inv_no, 'ACTIVE'
+                    :lifetime, :inv_no, :initial_status
                 )
                 RETURNING id::text AS id, license_code, organization_name, tax_vat_number,
                           billing_email, billing_address,
@@ -323,41 +331,46 @@ async def _execute_license_purchase(
                 "cur": currency,
                 "lifetime": payload.lifetime_access,
                 "inv_no": invoice_number,
+                "initial_status": initial_status,
             },
         )
     ).mappings().one()
 
     lic_dict = dict(inserted)
-    gl_entry = await post_team_license_journal_entry(
-        db,
-        tenant=tenant,
-        license_id=UUID(lic_dict["id"]),
-        license_code=license_code,
-        invoice_number=invoice_number,
-        organization_name=lic_dict["organization_name"],
-        subtotal_amount=subtotal,
-        vat_amount=vat_amount,
-        total_amount=total_amount,
-        currency_code=currency,
-        created_by=manager_user_id,
-        idempotency_key=f"team-license-purchase:{lic_dict['id']}",
-    )
-    if gl_entry is not None:
-        await db.execute(
-            text(
-                """
-                UPDATE corporate_team_licenses
-                SET journal_entry_id = CAST(:jeid AS uuid), updated_at = NOW()
-                WHERE id = CAST(:lid AS uuid)
-                """
-            ),
-            {"jeid": gl_entry["journal_entry_id"], "lid": lic_dict["id"]},
+    gl_entry: dict[str, Any] | None = None
+    if not public_checkout:
+        # Defer GL journal recognition until verified payment settlement for public checkouts.
+        gl_entry = await post_team_license_journal_entry(
+            db,
+            tenant=tenant,
+            license_id=UUID(lic_dict["id"]),
+            license_code=license_code,
+            invoice_number=invoice_number,
+            organization_name=lic_dict["organization_name"],
+            subtotal_amount=subtotal,
+            vat_amount=vat_amount,
+            total_amount=total_amount,
+            currency_code=currency,
+            created_by=manager_user_id,
+            idempotency_key=f"team-license-purchase:{lic_dict['id']}",
         )
-        lic_dict["journal_entry_id"] = gl_entry["journal_entry_id"]
+        if gl_entry is not None:
+            await db.execute(
+                text(
+                    """
+                    UPDATE corporate_team_licenses
+                    SET journal_entry_id = CAST(:jeid AS uuid), updated_at = NOW()
+                    WHERE id = CAST(:lid AS uuid)
+                    """
+                ),
+                {"jeid": gl_entry["journal_entry_id"], "lid": lic_dict["id"]},
+            )
+            lic_dict["journal_entry_id"] = gl_entry["journal_entry_id"]
 
     return {
         "license": lic_dict,
         "journal_entry": gl_entry,
+        "payment_required": public_checkout,
         "pricing_tier": {
             "tier_code": tier["tier_code"],
             "label_en": tier["label_en"],
@@ -515,6 +528,7 @@ async def public_teams_checkout(
         tenant=tenant,
         manager_user_id=manager_user_id,
         payload=payload,
+        public_checkout=True,
     )
     await db.commit()
 
@@ -548,7 +562,7 @@ async def public_teams_checkout(
         httponly=True,
         secure=secure_cookie,
         samesite="lax",
-        path="/",
+        path="/api/v1/auth",
     )
 
     return {

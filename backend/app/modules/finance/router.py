@@ -143,19 +143,13 @@ def _sanitize_hex_color(value: str | None, fallback: str) -> str:
 
 
 def _is_safe_public_url(raw_url: str) -> bool:
-    parsed = urlparse(raw_url)
-    if parsed.scheme != "https" or not parsed.hostname:
-        return False
-    host = parsed.hostname.lower()
-    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local") or host.endswith(".internal"):
-        return False
+    from app.core.network_security import validate_outbound_http_url
+
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-            return False
+        validate_outbound_http_url(raw_url, allow_private_lan=False, resolve_dns=True)
+        return True
     except ValueError:
-        pass
-    return True
+        return False
 
 
 def _resolve_branding_asset_for_pdf(raw_url: str | None) -> str | None:

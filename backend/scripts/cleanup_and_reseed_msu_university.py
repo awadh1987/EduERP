@@ -67,9 +67,11 @@ async def cleanup_and_reseed_msu() -> dict[str, object]:
             f"Safety abort: tenant 'msu' institution_type is {row['institution_type']!r}, not COLLEGE_UNIVERSITY."
         )
 
+    from urllib.parse import quote_plus as _qp
+
     plain_pwd = decrypt_secret(row["db_password_encrypted"])
     tenant_db_url = (
-        f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
+        f"postgresql+asyncpg://{_qp(str(row['db_user']))}:{_qp(plain_pwd)}"
         f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
     )
     brand_cfg = dict(row["branding_config"] or {})

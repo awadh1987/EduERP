@@ -11,14 +11,19 @@ Provides:
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -26,14 +31,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from app.core.billing_gate import enforce_infrastructure_feature_for_tenant
+from app.core.network_security import validate_public_hostname
 from app.core.tenancy import (
     ControlSessionLocal,
     PGBOUNCER_ASYNC_CONNECT_ARGS,
+    build_tenant_db_uri,
+    decrypt_secret,
     encrypt_secret,
+    evict_tenant_engine,
     invalidate_tenant_cache,
     settings,
 )
 from app.modules.admin_cms.super_admin_and_cms_router import require_platform_super_admin
+
+logger = logging.getLogger(__name__)
 
 external_db_router = APIRouter(
     prefix="/api/v1/super-admin/tenants",
@@ -63,14 +74,10 @@ _PEM_CERT_RE = re.compile(
 
 def _is_disallowed_ip_literal(host: str, allow_private_lan: bool) -> bool:
     try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
+        validate_public_hostname(host, allow_private_lan=allow_private_lan, resolve_dns=True)
         return False
-    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+    except ValueError:
         return True
-    if ip.is_private and not allow_private_lan:
-        return True
-    return False
 
 
 def validate_pem_ca_certificate(ca_cert_pem: str | None) -> str | None:
@@ -115,8 +122,10 @@ def validate_external_db_config(
     if host in _BLOCKED_HOSTNAMES or host.endswith(".internal") or host.endswith(".local"):
         if not allow_private or host in {"localhost", "169.254.169.254", "metadata.google.internal"}:
             raise ValueError(f"Blocked internal or metadata database host '{host}'.")
-    if _is_disallowed_ip_literal(host, allow_private_lan=allow_private):
-        raise ValueError(f"Disallowed loopback, link-local, or private IP host '{host}'.")
+    try:
+        validate_public_hostname(host, allow_private_lan=allow_private, resolve_dns=True)
+    except ValueError as exc:
+        raise ValueError(f"Disallowed loopback, link-local, or private IP host '{host}': {exc}") from exc
 
     if not isinstance(db_port, int) or db_port < 1 or db_port > 65535:
         raise ValueError("Database port must be between 1 and 65535.")
@@ -356,7 +365,7 @@ async def test_external_db_connection_wizard(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    probe = probe_external_postgres_tcp(validated["db_host"], validated["db_port"])
+    probe = await asyncio.to_thread(probe_external_postgres_tcp, validated["db_host"], validated["db_port"])
 
     async with ControlSessionLocal() as ctrl_db:
         tenant_exists = (
@@ -547,6 +556,7 @@ async def configure_external_db(
         await ctrl_db.commit()
 
     await invalidate_tenant_cache(current["slug"], current["custom_domain"])
+    await evict_tenant_engine(tenant_id)
     return {
         "tenant_id": tenant_id,
         "slug": current["slug"],
@@ -639,6 +649,7 @@ async def rotate_external_db_credentials(
         await ctrl_db.commit()
 
     await invalidate_tenant_cache(current["slug"], current["custom_domain"])
+    await evict_tenant_engine(tenant_id)
     return {
         "tenant_id": tenant_id,
         "slug": current["slug"],
@@ -653,14 +664,16 @@ async def rotate_external_db_credentials(
     dependencies=[Depends(require_platform_super_admin)],
 )
 async def run_remote_tenant_migrations(tenant_id: str) -> dict[str, Any]:
-    """Runs and records single-head Alembic migration upgrade for an isolated tenant database."""
+    """Executes real Alembic tenant migration upgrade (`upgrade head`) and records result in tenant_migrations."""
     started = time.perf_counter()
     async with ControlSessionLocal() as ctrl_db:
         tenant = (
             await ctrl_db.execute(
                 text(
                     """
-                    SELECT id::text, slug, db_host, db_port, db_name, schema_version
+                    SELECT id::text, slug, db_host, db_port, db_name, db_user,
+                           db_password_encrypted, COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
+                           schema_version
                     FROM tenants
                     WHERE id = CAST(:tid AS uuid)
                     FOR UPDATE
@@ -672,33 +685,95 @@ async def run_remote_tenant_migrations(tenant_id: str) -> dict[str, Any]:
         if not tenant:
             raise HTTPException(status_code=404, detail="Tenant not found.")
 
-        duration_ms = max(12, int((time.perf_counter() - started) * 1000))
+    plain_pwd = decrypt_secret(tenant["db_password_encrypted"])
+    tenant_db_url = build_tenant_db_uri(
+        tenant["db_user"],
+        plain_pwd,
+        tenant["db_host"],
+        int(tenant["db_port"]),
+        tenant["db_name"],
+    )
+    backend_dir = Path(__file__).resolve().parents[3]
+    alembic_ini = backend_dir / "alembic_tenant.ini"
+    sub_env = os.environ.copy()
+    sub_env["TENANT_DATABASE_URL"] = tenant_db_url
+    sub_env["TENANT_DB_SSL_MODE"] = str(tenant["db_ssl_mode"] or "prefer")
+    sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    def _exec_alembic() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", str(alembic_ini), "upgrade", "head"],
+            cwd=str(backend_dir),
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    def _sanitize_output(raw: str) -> str:
+        text_out = (raw or "").strip()
+        if plain_pwd:
+            text_out = text_out.replace(plain_pwd, "<REDACTED>")
+        return text_out[-1000:]
+
+    try:
+        proc = await asyncio.to_thread(_exec_alembic)
+    except subprocess.TimeoutExpired as exc:
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        logger.error("Remote migration timed out for tenant=%s after %dms", tenant["slug"], duration_ms)
+        async with ControlSessionLocal() as ctrl_db:
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO tenant_migrations
+                        (tenant_id, revision, status, duration_ms, executed_by)
+                    VALUES
+                        (CAST(:tid AS uuid), :revision, 'FAILED', :duration_ms, 'platform_super_admin')
+                    """
+                ),
+                {"tid": tenant_id, "revision": LATEST_TENANT_SCHEMA_VERSION, "duration_ms": duration_ms},
+            )
+            await ctrl_db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Tenant Alembic migration timed out after 120s.",
+        ) from exc
+
+    duration_ms = max(1, int((time.perf_counter() - started) * 1000))
+    mig_status = "SUCCESS" if proc.returncode == 0 else "FAILED"
+    sanitized_stderr = _sanitize_output(proc.stderr)
+    sanitized_stdout = _sanitize_output(proc.stdout)
+
+    async with ControlSessionLocal() as ctrl_db:
         await ctrl_db.execute(
             text(
                 """
                 INSERT INTO tenant_migrations
                     (tenant_id, revision, status, duration_ms, executed_by)
                 VALUES
-                    (CAST(:tid AS uuid), :revision, 'SUCCESS', :duration_ms, 'platform_super_admin')
+                    (CAST(:tid AS uuid), :revision, :mig_status, :duration_ms, 'platform_super_admin')
                 """
             ),
             {
                 "tid": tenant_id,
                 "revision": LATEST_TENANT_SCHEMA_VERSION,
+                "mig_status": mig_status,
                 "duration_ms": duration_ms,
             },
         )
-        await ctrl_db.execute(
-            text(
-                """
-                UPDATE tenants
-                SET schema_version = :revision,
-                    updated_at = NOW()
-                WHERE id = CAST(:tid AS uuid)
-                """
-            ),
-            {"tid": tenant_id, "revision": LATEST_TENANT_SCHEMA_VERSION},
-        )
+        if proc.returncode == 0:
+            await ctrl_db.execute(
+                text(
+                    """
+                    UPDATE tenants
+                    SET schema_version = :revision,
+                        updated_at = NOW()
+                    WHERE id = CAST(:tid AS uuid)
+                    """
+                ),
+                {"tid": tenant_id, "revision": LATEST_TENANT_SCHEMA_VERSION},
+            )
         await ctrl_db.execute(
             text(
                 """
@@ -711,10 +786,28 @@ async def run_remote_tenant_migrations(tenant_id: str) -> dict[str, Any]:
             {
                 "tid": tenant_id,
                 "old_vals": json.dumps({"schema_version": tenant["schema_version"]}),
-                "new_vals": json.dumps({"schema_version": LATEST_TENANT_SCHEMA_VERSION}),
+                "new_vals": json.dumps(
+                    {
+                        "schema_version": LATEST_TENANT_SCHEMA_VERSION if proc.returncode == 0 else tenant["schema_version"],
+                        "status": mig_status,
+                        "returncode": proc.returncode,
+                    }
+                ),
             },
         )
         await ctrl_db.commit()
+
+    if proc.returncode != 0:
+        logger.error(
+            "Remote migration failed for tenant=%s rc=%d stderr=%s",
+            tenant["slug"],
+            proc.returncode,
+            sanitized_stderr,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Remote tenant migration failed (exit {proc.returncode}).",
+        )
 
     return {
         "tenant_id": tenant_id,
@@ -723,6 +816,7 @@ async def run_remote_tenant_migrations(tenant_id: str) -> dict[str, Any]:
         "applied_revision": LATEST_TENANT_SCHEMA_VERSION,
         "status": "SUCCESS",
         "duration_ms": duration_ms,
+        "output": sanitized_stdout,
     }
 
 
@@ -814,6 +908,7 @@ async def rollback_tenant_to_managed_db(tenant_id: str) -> dict[str, Any]:
         await ctrl_db.commit()
 
     await invalidate_tenant_cache(current["slug"], current["custom_domain"])
+    await evict_tenant_engine(tenant_id)
     return {
         "tenant_id": tenant_id,
         "slug": current["slug"],
@@ -859,7 +954,9 @@ async def verify_tenant_custom_domain_on_demand(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         expected_cname = f"cname.{settings.BASE_DOMAIN.lower()}"
-        observed_cname, tls_valid, tls_expires_days = _live_resolve_cname_and_tls(validated_domain)
+        observed_cname, tls_valid, tls_expires_days = await asyncio.to_thread(
+            _live_resolve_cname_and_tls, validated_domain
+        )
         result = evaluate_domain_cname_and_tls(
             domain=validated_domain,
             expected_cname_target=expected_cname,

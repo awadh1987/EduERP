@@ -498,9 +498,12 @@ async def verify_platform_bank_slip_endpoint(
 @saas_billing_checkout_router.get("/payment-methods")
 async def list_tenant_visible_platform_payment_methods(
     request: Request,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.read")),
 ) -> list[dict[str, Any]]:
-    """Returns enabled platform payment methods (ZERO secrets) so tenant admins can settle SaaS subscriptions."""
-    await _resolve_billing_tenant(request)
+    """Returns enabled platform payment methods (ZERO secrets) so authenticated tenant admins can settle SaaS subscriptions."""
+    tenant_rec = await _resolve_billing_tenant(request)
+    if tenant_rec["id"] != current_user.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant billing access forbidden.")
     async with ControlSessionLocal() as ctrl_db:
         return await list_active_platform_payment_methods_for_tenants(ctrl_db)
 
@@ -508,9 +511,12 @@ async def list_tenant_visible_platform_payment_methods(
 @saas_billing_checkout_router.get("/subscription-payments")
 async def list_tenant_subscription_payments(
     request: Request,
+    current_user: AuthenticatedUser = Depends(require_permission("finance.invoices.read")),
 ) -> list[dict[str, Any]]:
     """Lists this tenant's submitted SaaS subscription payments and verification statuses."""
     tenant_rec = await _resolve_billing_tenant(request)
+    if tenant_rec["id"] != current_user.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant billing access forbidden.")
     async with ControlSessionLocal() as ctrl_db:
         rows = (
             await ctrl_db.execute(
@@ -568,9 +574,12 @@ async def submit_tenant_subscription_payment_endpoint(
     notes: str | None = Form(default=None),
     proof_file: UploadFile | None = File(default=None),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.payments.write")),
 ) -> dict[str, Any]:
     """Submits a SaaS subscription wallet/bank remittance with optional magic-byte-validated receipt upload."""
     tenant_rec = await _resolve_billing_tenant(request)
+    if tenant_rec["id"] != current_user.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant billing access forbidden.")
     proof_bytes: bytes | None = None
     proof_filename: str | None = None
     if proof_file is not None and proof_file.filename:
@@ -592,7 +601,7 @@ async def submit_tenant_subscription_payment_endpoint(
             proof_bytes=proof_bytes,
             proof_filename=proof_filename,
             idempotency_key=idempotency_key,
-            recorded_by=f"tenant:{tenant_rec['slug']}",
+            recorded_by=f"tenant_user:{current_user.user_id}",
         )
 
 
@@ -601,9 +610,12 @@ async def create_saas_billing_checkout(
     request: Request,
     payload: SaasBillingCheckoutRequest,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    current_user: AuthenticatedUser = Depends(require_permission("finance.payments.write")),
 ) -> dict[str, Any]:
     """Initiates SaaS invoice online payment or confined bank-transfer slip submission (never blocked by billing gate)."""
     tenant_rec = await _resolve_billing_tenant(request)
+    if tenant_rec["id"] != current_user.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant billing access forbidden.")
     slip_bytes = _decode_optional_base64_slip(payload.slip_content_base64)
     async with ControlSessionLocal() as ctrl_db:
         return await initiate_saas_invoice_checkout(
@@ -621,7 +633,7 @@ async def create_saas_billing_checkout(
             slip_bytes=slip_bytes,
             slip_filename=payload.slip_filename,
             bank_reference=payload.bank_reference,
-            recorded_by=f"tenant:{tenant_rec['slug']}",
+            recorded_by=f"tenant_user:{current_user.user_id}",
         )
 
 

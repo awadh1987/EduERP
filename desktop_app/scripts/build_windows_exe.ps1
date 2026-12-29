@@ -38,6 +38,9 @@ try {
 }
 
 $BuildReleaseDir = Join-Path $MobileAppDir "build\windows\x64\runner\Release"
+if (-not (Test-Path $BuildReleaseDir)) {
+  throw "Flutter Windows Release output not found at '$BuildReleaseDir'. Ensure flutter desktop support is enabled."
+}
 $InnoScript = Join-Path $DesktopDir "installer\school_erp_setup.iss"
 
 Write-Host "==> Packaging Windows installer (.exe) via Inno Setup"

@@ -1578,6 +1578,7 @@ async def synthesize_copilot_tts(
             voice_gender=body.voice_gender,
             routing_policy=effective,
             enforce_pii_redaction=cfg.enforce_pii_redaction,
+            tenant_id=tenant.tenant_id,
         )
     except TTSEdgeOnlyError as exc:
         raise HTTPException(
@@ -1612,6 +1613,7 @@ async def super_admin_copilot_tts(
             voice_gender=body.voice_gender,
             routing_policy=AIRoutingPolicy.HYBRID_FALLBACK,
             enforce_pii_redaction=True,
+            tenant_id="platform",
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

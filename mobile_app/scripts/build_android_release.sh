@@ -28,6 +28,14 @@ if [[ "${ALLOW_UNSIGNED_CI:-false}" != "true" ]]; then
   : "${ANDROID_KEYSTORE_PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD via secret store}"
   : "${ANDROID_KEY_ALIAS:?Set ANDROID_KEY_ALIAS via secret store}"
   : "${ANDROID_KEY_PASSWORD:?Set ANDROID_KEY_PASSWORD via secret store}"
+  if [[ ! -f "${ANDROID_KEYSTORE_PATH}" ]]; then
+    echo "[ERROR] Release keystore file not found: ${ANDROID_KEYSTORE_PATH}" >&2
+    exit 1
+  fi
+  if [[ ! -f "${APP_DIR}/android/key.properties" ]]; then
+    echo "[ERROR] Missing ${APP_DIR}/android/key.properties — refusing debug-signed release APK." >&2
+    exit 1
+  fi
 fi
 
 mkdir -p "${DIST_DIR}"

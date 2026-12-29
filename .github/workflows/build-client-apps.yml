@@ -28,7 +28,7 @@ on:
       - "release-clients-v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android-apk:
@@ -45,7 +45,7 @@ jobs:
 
       - name: Compile official Royal-Indigo brand assets
         run: |
-          python3 -m pip install --quiet pillow
+          python3 -m pip install --quiet pillow==11.1.0
           python3 scripts/compile_brand_assets.py
 
       - name: Setup Java 17
@@ -77,24 +77,33 @@ jobs:
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "flavor=${FLAVOR}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Android APK for edu-ye.online (${{ steps.meta.outputs.flavor }})
+      - name: Build Android APK for edu-ye.online
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BUILD_FLAVOR: ${{ steps.meta.outputs.flavor }}
+          BUILD_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
-            export ALLOW_UNSIGNED_CI="false"
-            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${ANDROID_KEYSTORE_PATH}"
-          else
-            export ALLOW_UNSIGNED_CI="true"
-          fi
           cd mobile_app
           if [[ ! -f android/build.gradle && ! -f android/build.gradle.kts ]]; then
             flutter create --platforms=android --org online.eduye .
             python3 ../scripts/compile_brand_assets.py
+          fi
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${ANDROID_KEYSTORE_PATH}"
+            cat > android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=${ANDROID_KEYSTORE_PATH}
+          EOF
+            chmod 600 android/key.properties
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret configured; refusing unsigned production release."
+            exit 1
           fi
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [[ -f "${MANIFEST}" ]]; then
@@ -102,10 +111,10 @@ jobs:
           fi
           flutter pub get
           flutter build apk --release \
-            --dart-define-from-file="flavors/${{ steps.meta.outputs.flavor }}.json" \
-            --build-name="${{ steps.meta.outputs.version }}"
+            --dart-define-from-file="flavors/${BUILD_FLAVOR}.json" \
+            --build-name="${BUILD_VERSION}"
           mkdir -p dist/release
-          OUT_APK="dist/release/EduCloudERP-${{ steps.meta.outputs.flavor }}-v${{ steps.meta.outputs.version }}.apk"
+          OUT_APK="dist/release/EduCloudERP-${BUILD_FLAVOR}-v${BUILD_VERSION}.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "${OUT_APK}"
           (cd dist/release && sha256sum "$(basename "${OUT_APK}")" > "$(basename "${OUT_APK}").sha256")
           cat "${OUT_APK}.sha256"
@@ -131,7 +140,7 @@ jobs:
       - name: Compile official Royal-Indigo Windows ICO & crest assets
         shell: pwsh
         run: |
-          python -m pip install --quiet pillow
+          python -m pip install --quiet pillow==11.1.0
           python scripts/compile_brand_assets.py
 
       - name: Setup Node.js 20
@@ -144,9 +153,11 @@ jobs:
         shell: pwsh
         env:
           INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
+          GH_REF_TYPE: ${{ github.ref_type }}
+          GH_REF_NAME: ${{ github.ref_name }}
         run: |
-          if ("${{ github.ref_type }}" -eq "tag") {
-            $ver = "${{ github.ref_name }}".Replace("release-clients-v", "")
+          if ($env:GH_REF_TYPE -eq "tag") {
+            $ver = $env:GH_REF_NAME.Replace("release-clients-v", "")
           } else {
             $ver = if ($env:INPUT_RELEASE_VERSION) { $env:INPUT_RELEASE_VERSION } else { "2.9.0" }
           }
@@ -158,8 +169,9 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          BUILD_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          npm version "${{ steps.meta.outputs.version }}" --no-git-tag-version --allow-same-version
+          npm version "$env:BUILD_VERSION" --no-git-tag-version --allow-same-version
           npm install
           npm run build:win
           $distDir = Resolve-Path "..\dist\windows-shell"
@@ -182,6 +194,8 @@ jobs:
     needs: [build-android-apk, build-windows-exe]
     if: startsWith(github.ref, 'refs/tags/release-clients-v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4

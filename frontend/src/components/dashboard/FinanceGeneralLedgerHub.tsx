@@ -231,7 +231,7 @@ export default function FinanceGeneralLedgerHub({
 
   useEffect(() => {
     Promise.all([
-      clientApiFetch<CampusOpt[]>("/api/v1/sis/campuses", { locale }).catch(() => []),
+      clientApiFetch<CampusOpt[]>("/api/v1/campuses", { locale }).catch(() => []),
       clientApiFetch<CostCenterOpt[]>("/api/v1/finance/cost-centers", { locale }).catch(() => []),
     ]).then(([cList, ccList]) => {
       if (Array.isArray(cList)) setCampuses(cList);

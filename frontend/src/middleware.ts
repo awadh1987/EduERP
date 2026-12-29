@@ -21,10 +21,18 @@ function getBaseDomain(): string {
     .replace(/^\.+/, "");
 }
 
+function getInternalApiUrl(): string {
+  return (
+    process.env.INTERNAL_API_URL ||
+    process.env.INTERNAL_API_BASE_URL ||
+    "http://127.0.0.1:8120"
+  ).replace(/\/+$/, "");
+}
+
 function getCleanHost(request: NextRequest): string {
   const raw =
-    request.headers.get("x-forwarded-host") ||
     request.headers.get("host") ||
+    request.headers.get("x-forwarded-host") ||
     request.nextUrl.host ||
     "";
   return raw.split(",")[0].trim().toLowerCase().split(":")[0];
@@ -53,49 +61,102 @@ function extractSubdomainSlug(cleanHost: string, baseDomain: string): string | n
   return null;
 }
 
-interface DecodedJwtClaims {
+interface VerifiedSession {
+  tenant_id?: string;
   tenant_slug?: string;
-  scope?: string;
-  is_platform_admin?: boolean;
   roles?: string[];
-  exp?: number;
 }
 
-function decodeJwtPayload(token: string | undefined): DecodedJwtClaims | null {
-  if (!token) return null;
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
+async function verifySessionWithBackend(
+  request: NextRequest,
+  opts: { subSlug: string | null; cleanHost: string; isApex: boolean; isLocal: boolean },
+): Promise<VerifiedSession | null> {
+  const accessCookie = request.cookies.get("erp_access_token")?.value;
+  if (!accessCookie) {
+    return null;
+  }
+
+  // SCH-HIGH-007: Verify cryptographic JWT signature, revocation, password-change invalidation,
+  // and tenant binding against the authoritative FastAPI backend (fail-closed).
+  const reqHeaders = new Headers();
+  reqHeaders.set("Cookie", `erp_access_token=${accessCookie}`);
+  if (opts.subSlug && !opts.isLocal) {
+    reqHeaders.set("X-Tenant-Slug", opts.subSlug);
+  } else if (!opts.isApex && !opts.isLocal && opts.cleanHost) {
+    reqHeaders.set("Host", opts.cleanHost);
+  }
+
   try {
-    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-    const json = atob(padded);
-    const parsed = JSON.parse(json) as DecodedJwtClaims;
-    if (typeof parsed.exp === "number" && parsed.exp * 1000 < Date.now()) {
+    const res = await fetch(`${getInternalApiUrl()}/api/v1/auth/me`, {
+      method: "GET",
+      headers: reqHeaders,
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) {
       return null;
     }
-    return parsed;
+    const data = (await res.json()) as VerifiedSession;
+    return data && typeof data === "object" ? data : null;
   } catch {
     return null;
   }
 }
 
-export function middleware(request: NextRequest) {
+function buildSanitizedNext(request: NextRequest, subSlug: string | null, isLocal: boolean): NextResponse {
+  // SCH-HIGH-008: Always strip client-supplied x-tenant-slug before optionally setting verified subdomain slug.
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.delete("x-tenant-slug");
+  if (subSlug && !isLocal) {
+    requestHeaders.set("x-tenant-slug", subSlug);
+  }
+  return NextResponse.next({
+    request: {
+      headers: requestHeaders,
+    },
+  });
+}
+
+export async function middleware(request: NextRequest) {
   const baseDomain = getBaseDomain();
   const cleanHost = getCleanHost(request);
   const { pathname, search } = request.nextUrl;
   const isLocal = cleanHost === "localhost" || cleanHost === "127.0.0.1";
   const isApex = cleanHost === baseDomain || cleanHost === `www.${baseDomain}`;
+  const subSlug = extractSubdomainSlug(cleanHost, baseDomain);
+  const isCustomTenantHost = !isApex && !isLocal && !subSlug;
 
-  const accessCookie = request.cookies.get("erp_access_token")?.value;
-  const claims = decodeJwtPayload(accessCookie);
+  const isApexTenantRoute =
+    isApex &&
+    (pathname === "/dashboard" ||
+      pathname.startsWith("/dashboard/") ||
+      pathname === "/portal" ||
+      pathname.startsWith("/portal/"));
+  const isSuperAdminRoute = pathname === "/super-admin" || pathname.startsWith("/super-admin/");
+  const isTenantProtectedRoute =
+    (subSlug !== null || isCustomTenantHost) &&
+    (pathname === "/dashboard" ||
+      pathname.startsWith("/dashboard/") ||
+      pathname === "/portal" ||
+      pathname.startsWith("/portal/") ||
+      pathname === "/profile" ||
+      pathname.startsWith("/profile/"));
+
+  // Only invoke backend session verification on protected routes
+  let session: VerifiedSession | null = null;
+  if (isApexTenantRoute || isSuperAdminRoute || isTenantProtectedRoute) {
+    session = await verifySessionWithBackend(request, { subSlug, cleanHost, isApex, isLocal });
+  }
+
   const isPlatformAdmin =
-    claims?.is_platform_admin === true ||
-    claims?.scope === "platform" ||
-    (Array.isArray(claims?.roles) && claims.roles.includes("PLATFORM_SUPER_ADMIN"));
+    session?.tenant_id === "platform" &&
+    Array.isArray(session?.roles) &&
+    session.roles.includes("PLATFORM_SUPER_ADMIN");
 
   // 1. Strict Root-Domain Isolation: school /dashboard and /portal MUST NEVER render on edu-ye.online
-  if (isApex && (pathname === "/dashboard" || pathname.startsWith("/dashboard/") || pathname === "/portal" || pathname.startsWith("/portal/"))) {
-    const claimSlug = typeof claims?.tenant_slug === "string" ? claims.tenant_slug.trim().toLowerCase() : "";
+  if (isApexTenantRoute) {
+    const claimSlug =
+      typeof session?.tenant_slug === "string" ? session.tenant_slug.trim().toLowerCase() : "";
     if (claimSlug && TENANT_SLUG_RE.test(claimSlug) && !RESERVED_SLUGS.has(claimSlug)) {
       return NextResponse.redirect(
         new URL(`https://${claimSlug}.${baseDomain}${pathname}${search}`),
@@ -113,9 +174,7 @@ export function middleware(request: NextRequest) {
   const externalOrigin = isLocal ? request.nextUrl.origin : `https://${cleanHost}`;
 
   // 2. Protect /super-admin on root host and redirect away on tenant subdomains / custom domains
-  const subSlug = extractSubdomainSlug(cleanHost, baseDomain);
-  const isCustomTenantHost = !isApex && !isLocal && !subSlug;
-  if (pathname === "/super-admin" || pathname.startsWith("/super-admin/")) {
+  if (isSuperAdminRoute) {
     if (subSlug || isCustomTenantHost) {
       return NextResponse.redirect(new URL(`https://${baseDomain}${pathname}${search}`), 307);
     }
@@ -127,43 +186,25 @@ export function middleware(request: NextRequest) {
   }
 
   // 3. Protect tenant /dashboard, /portal, and /profile routes on subdomains & verified custom domains
-  if (
-    (subSlug || isCustomTenantHost) &&
-    (pathname === "/dashboard" ||
-      pathname.startsWith("/dashboard/") ||
-      pathname === "/portal" ||
-      pathname.startsWith("/portal/") ||
-      pathname === "/profile" ||
-      pathname.startsWith("/profile/"))
-  ) {
-    const claimSlug = typeof claims?.tenant_slug === "string" ? claims.tenant_slug.trim().toLowerCase() : "";
-    if (!claims || (subSlug && claimSlug && claimSlug !== subSlug)) {
+  if (isTenantProtectedRoute) {
+    if (!session || session.tenant_id === "platform") {
+      const loginUrl = new URL("/login", externalOrigin);
+      loginUrl.searchParams.set("next", pathname);
+      return NextResponse.redirect(loginUrl, 307);
+    }
+    const claimSlug =
+      typeof session.tenant_slug === "string" ? session.tenant_slug.trim().toLowerCase() : "";
+    if (subSlug && claimSlug && claimSlug !== subSlug) {
       const loginUrl = new URL("/login", externalOrigin);
       loginUrl.searchParams.set("next", pathname);
       return NextResponse.redirect(loginUrl, 307);
     }
   }
 
-  // 4. Propagate resolved subdomain slug header downstream to App Router Server Components
-  if (subSlug && !isLocal) {
-    const requestHeaders = new Headers(request.headers);
-    requestHeaders.set("x-tenant-slug", subSlug);
-    return NextResponse.next({
-      request: {
-        headers: requestHeaders,
-      },
-    });
-  }
-
-  return NextResponse.next();
+  // 4. Strip/sanitize x-tenant-slug downstream to ALL App Router Server Components
+  return buildSanitizedNext(request, subSlug, isLocal);
 }
 
 export const config = {
-  matcher: [
-    "/dashboard/:path*",
-    "/portal/:path*",
-    "/super-admin/:path*",
-    "/login",
-    "/profile/:path*",
-  ],
+  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|media/).*)"],
 };

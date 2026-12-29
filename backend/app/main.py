@@ -155,6 +155,11 @@ async def lifespan(_app: FastAPI):
     await dispose_all_engines()
 
 
+_EXPOSE_DOCS = (
+    os.getenv("APP_ENV", settings.APP_ENV).strip().lower() not in {"production", "prod"}
+    or os.getenv("ENABLE_OPENAPI_DOCS", "false").strip().lower() in {"1", "true", "yes"}
+)
+
 app = FastAPI(
     title="EduERP Multi-Tenant School & University Platform",
     version="1.0.0",
@@ -162,6 +167,9 @@ app = FastAPI(
         "Database-per-tenant Education ERP API serving Control Plane governance "
         "and isolated school/university data planes with Arabic RTL & English LTR support."
     ),
+    docs_url="/docs" if _EXPOSE_DOCS else None,
+    redoc_url="/redoc" if _EXPOSE_DOCS else None,
+    openapi_url="/openapi.json" if _EXPOSE_DOCS else None,
     lifespan=lifespan,
 )
 
@@ -197,17 +205,81 @@ async def enforce_saas_billing_gates_middleware(request: Request, call_next):
     return await billing_gate_http_middleware(request, call_next)
 
 
-# Serve local media directory when running in dev or Campus Edge mode
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
+
+PUBLIC_MEDIA_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "branding",
+        "landing",
+        "avatars",
+        "releases",
+        "cms",
+        "curricula",
+        "cefr_audio",
+        "lms_audio",
+    }
+)
+PRIVATE_MEDIA_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "dossiers",
+        "receipts",
+        "slips",
+        "payment_proofs",
+        "payment-proofs",
+        "vault",
+        "exam_answers",
+        "exams",
+        "submissions",
+        "report_cards",
+        "transcripts",
+        "documents",
+        "admissions",
+        "private",
+        "backups",
+        "exports",
+    }
+)
+
+
+class ConfinedPublicMediaStaticFiles(StaticFiles):
+    """Serves strictly allowlisted public media categories with sandbox CSP headers (SCH-CRIT-005)."""
+
+    async def get_response(self, path: str, scope) -> Response:
+        normalized = (path or "").replace("\\", "/").lstrip("/")
+        if "\x00" in normalized:
+            raise StarletteHTTPException(status_code=403, detail="Forbidden media path.")
+        parts = [p for p in normalized.split("/") if p]
+        if any(p == ".." or p.startswith(".") for p in parts):
+            raise StarletteHTTPException(status_code=403, detail="Forbidden media path.")
+
+        # Expect /{scope}/{category}/... (e.g. alwaha/branding/logo.png or platform/releases/app.exe)
+        if len(parts) < 2:
+            raise StarletteHTTPException(status_code=403, detail="Forbidden media path.")
+        category = parts[1].lower()
+        if category in PRIVATE_MEDIA_CATEGORIES or category not in PUBLIC_MEDIA_CATEGORIES:
+            raise StarletteHTTPException(
+                status_code=403,
+                detail="Access to private media requires authenticated download.",
+            )
+
+        resp = await super().get_response(path, scope)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none';"
+        return resp
+
+
+# Serve strictly public media categories when running in dev or Campus Edge mode
 if MEDIA_ROOT.exists() or os.getenv("MOUNT_LOCAL_MEDIA", "true").lower() == "true":
     MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
-    app.mount("/media", StaticFiles(directory=str(MEDIA_ROOT)), name="media")
+    app.mount("/media", ConfinedPublicMediaStaticFiles(directory=str(MEDIA_ROOT)), name="media")
 
 
 # ------------------------------------------------------------------
 # Core Platform Health & Pre-Login Tenant Bootstrap
 # ------------------------------------------------------------------
-@app.get("/health", tags=["System"])
-@app.get("/healthz", tags=["System"])
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
+@app.api_route("/healthz", methods=["GET", "HEAD"], tags=["System"])
 async def health_check() -> dict[str, Any]:
     return {
         "status": "ok",

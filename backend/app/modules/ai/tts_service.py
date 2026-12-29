@@ -333,9 +333,10 @@ async def _synthesize_gemini_tts(text: str, voice_gender: str, timeout_sec: floa
     return audio_bytes, mime_type, "gemini-tts", voice_name
 
 
-def build_tts_cache_key(voice_id: str, normalized_text: str) -> str:
+def build_tts_cache_key(voice_id: str, normalized_text: str, tenant_id: str = "global") -> str:
+    safe_tenant = (tenant_id or "global").strip().lower()
     digest = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
-    return f"ai:tts:v1:{voice_id}:{digest}"
+    return f"ai:tts:v1:{safe_tenant}:{voice_id}:{digest}"
 
 
 async def synthesize_speech(
@@ -345,6 +346,7 @@ async def synthesize_speech(
     voice_gender: str = "FEMALE",
     routing_policy: AIRoutingPolicy | str | None = None,
     enforce_pii_redaction: bool = True,
+    tenant_id: str = "global",
 ) -> TTSResult:
     """Synthesizes bilingual neural audio with air-gap enforcement, PII redaction, Redis cache & cascade."""
     policy_str = str(getattr(routing_policy, "value", routing_policy) or "").strip().upper()
@@ -363,7 +365,7 @@ async def synthesize_speech(
     resolved_dialect = resolve_tts_dialect(prepared.text, dialect=dialect)
     resolved_gender = "MALE" if (voice_gender or "").strip().upper() == "MALE" else "FEMALE"
     voice_id = EDGE_TTS_VOICES[(resolved_dialect, resolved_gender)]
-    cache_key = build_tts_cache_key(voice_id, prepared.text)
+    cache_key = build_tts_cache_key(voice_id, prepared.text, tenant_id=tenant_id)
 
     # Redis Binary Audio Cache (base64 JSON envelope because redis_client uses decode_responses=True)
     try:

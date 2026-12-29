@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     BASE_DOMAIN: str = "erpdomain.com"
     EDGE_MODE: bool = False
     EDGE_TENANT_DB_URL: str | None = None
-    ONBOARDING_REQUIRE_OTP: bool = False
+    ONBOARDING_REQUIRE_OTP: bool = True
     # Optional Platform-Wide SMTP Fallback (used if tenant_smtp_settings is not enabled)
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587

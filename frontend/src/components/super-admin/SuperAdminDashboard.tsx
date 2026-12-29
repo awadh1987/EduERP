@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { clientApiFetch } from "@/lib/api";
+import { clientApiFetch, sanitizeSafeRedirectUrl } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import { DraftStatusBar, usePersistedFormDraft } from "@/lib/useFormDraft";
 import {
@@ -518,21 +518,21 @@ export default function SuperAdminDashboard({
           body: JSON.stringify(
             resetToCanonical
               ? {
-                  institution_type: policyDrawerForm.institution_type,
-                  institution_sector: policyDrawerForm.institution_sector,
-                  reset_to_canonical: true,
-                }
+                institution_type: policyDrawerForm.institution_type,
+                institution_sector: policyDrawerForm.institution_sector,
+                reset_to_canonical: true,
+              }
               : {
-                  institution_type: policyDrawerForm.institution_type,
-                  institution_sector: policyDrawerForm.institution_sector,
-                  accounting_mode: policyDrawerForm.accounting_mode,
-                  equity_module_mode: policyDrawerForm.equity_module_mode,
-                  budget_enforcement: policyDrawerForm.budget_enforcement,
-                  tuition_billing_mode: policyDrawerForm.tuition_billing_mode,
-                  portal_mode: policyDrawerForm.portal_mode,
-                  allow_late_fees: policyDrawerForm.allow_late_fees,
-                  enabled_modules: policyDrawerForm.enabled_modules,
-                },
+                institution_type: policyDrawerForm.institution_type,
+                institution_sector: policyDrawerForm.institution_sector,
+                accounting_mode: policyDrawerForm.accounting_mode,
+                equity_module_mode: policyDrawerForm.equity_module_mode,
+                budget_enforcement: policyDrawerForm.budget_enforcement,
+                tuition_billing_mode: policyDrawerForm.tuition_billing_mode,
+                portal_mode: policyDrawerForm.portal_mode,
+                allow_late_fees: policyDrawerForm.allow_late_fees,
+                enabled_modules: policyDrawerForm.enabled_modules,
+              },
           ),
         },
       );
@@ -617,11 +617,11 @@ export default function SuperAdminDashboard({
           prev.map((s) =>
             s.slug === slug
               ? {
-                  ...s,
-                  logo_light_url: uploadedUrl,
-                  effective_logo_url: uploadedUrl,
-                  has_custom_logo: true,
-                }
+                ...s,
+                logo_light_url: uploadedUrl,
+                effective_logo_url: uploadedUrl,
+                has_custom_logo: true,
+              }
               : s,
           ),
         );
@@ -953,7 +953,11 @@ export default function SuperAdminDashboard({
         `/api/v1/super-admin/tenants/${encodeURIComponent(school.slug)}/impersonate`,
         { method: "POST", locale },
       );
-      window.open(res.handoff_url, "_blank", "noopener,noreferrer");
+      const safeHandoff = sanitizeSafeRedirectUrl(res.handoff_url, { allowSameDomainHttps: true });
+      if (!safeHandoff) {
+        throw new Error("Blocked untrusted impersonation handoff URL.");
+      }
+      window.open(safeHandoff, "_blank", "noopener,noreferrer");
       setOpsBanner(
         isAr
           ? `تم فتح لوحة ${school.slug} بحساب (${res.target_email}).`
@@ -985,13 +989,13 @@ export default function SuperAdminDashboard({
           storage_quota_mb: Number(form.storage_quota_mb),
           external_db: useExternalDb
             ? {
-                db_host: form.ext_db_host.trim(),
-                db_port: Number(form.ext_db_port),
-                db_name: form.ext_db_name.trim(),
-                db_user: form.ext_db_user.trim(),
-                db_password: form.ext_db_password,
-                db_ssl_mode: form.ext_db_ssl_mode,
-              }
+              db_host: form.ext_db_host.trim(),
+              db_port: Number(form.ext_db_port),
+              db_name: form.ext_db_name.trim(),
+              db_user: form.ext_db_user.trim(),
+              db_password: form.ext_db_password,
+              db_ssl_mode: form.ext_db_ssl_mode,
+            }
             : null,
         }),
       });
@@ -1002,7 +1006,7 @@ export default function SuperAdminDashboard({
         await clientApiFetch(
           `/api/v1/super-admin/tenants/${encodeURIComponent(createdSlug)}/branding/assets/logo-light`,
           { method: "POST", locale, body: fd },
-        ).catch(() => {});
+        ).catch(() => { });
       }
       await refreshTenants();
       provisionDraft.clearDraft(initialProvisionForm);
@@ -1154,11 +1158,10 @@ export default function SuperAdminDashboard({
               key={id}
               type="button"
               onClick={() => setActiveSection(id)}
-              className={`rounded-lg px-4 py-2 text-xs font-bold ${
-                activeSection === id
-                  ? "bg-slate-900 text-white dark:bg-indigo-600"
-                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300"
-              }`}
+              className={`rounded-lg px-4 py-2 text-xs font-bold ${activeSection === id
+                ? "bg-slate-900 text-white dark:bg-indigo-600"
+                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300"
+                }`}
             >
               {isAr ? ar : en}
             </button>
@@ -1258,11 +1261,10 @@ export default function SuperAdminDashboard({
                         </td>
                         <td className="px-4 py-3">
                           <span
-                            className={`rounded-full px-2.5 py-0.5 font-bold ${
-                              u.is_active
-                                ? "bg-emerald-50 text-emerald-700"
-                                : "bg-slate-100 text-slate-500"
-                            }`}
+                            className={`rounded-full px-2.5 py-0.5 font-bold ${u.is_active
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-slate-100 text-slate-500"
+                              }`}
                           >
                             {u.is_active ? (isAr ? "نشط" : "ACTIVE") : isAr ? "معطّل" : "INACTIVE"}
                           </span>
@@ -1470,9 +1472,8 @@ export default function SuperAdminDashboard({
                     key={pill.code}
                     type="button"
                     onClick={() => setTenantTypeFilter(active ? "" : pill.code)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-bold transition ${
-                      active ? pill.activeCls : pill.idleCls
-                    }`}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-bold transition ${active ? pill.activeCls : pill.idleCls
+                      }`}
                   >
                     <span>{pill.icon}</span>
                     <span>{isAr ? pill.ar : pill.en}</span>
@@ -1488,11 +1489,10 @@ export default function SuperAdminDashboard({
                 <button
                   type="button"
                   onClick={() => setTenantSectorFilter("")}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
-                    tenantSectorFilter === ""
-                      ? "bg-slate-900 text-white dark:bg-indigo-600"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                  }`}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${tenantSectorFilter === ""
+                    ? "bg-slate-900 text-white dark:bg-indigo-600"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
                 >
                   {isAr ? "الكل" : "All"}
                 </button>
@@ -1501,15 +1501,14 @@ export default function SuperAdminDashboard({
                     key={sec.code}
                     type="button"
                     onClick={() => setTenantSectorFilter(tenantSectorFilter === sec.code ? "" : sec.code)}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
-                      tenantSectorFilter === sec.code
-                        ? sec.code === "PUBLIC"
-                          ? "bg-teal-600 text-white"
-                          : sec.code === "NON_PROFIT"
-                            ? "bg-amber-600 text-white"
-                            : "bg-indigo-600 text-white"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                    }`}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${tenantSectorFilter === sec.code
+                      ? sec.code === "PUBLIC"
+                        ? "bg-teal-600 text-white"
+                        : sec.code === "NON_PROFIT"
+                          ? "bg-amber-600 text-white"
+                          : "bg-indigo-600 text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                      }`}
                   >
                     {isAr ? sec.short_ar : sec.short_en}
                   </button>
@@ -1646,170 +1645,168 @@ export default function SuperAdminDashboard({
                         (s) => s.code === normalizeSectorType(school.institution_sector),
                       );
                       return (
-                      <tr key={school.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${tenantSel.isSelected(school.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
-                        <td className="px-3 py-3.5">
-                          <input
-                            id={`sa-tenant-select-${school.id}`}
-                            name={`sa_tenant_select_${school.id}`}
-                            type="checkbox"
-                            aria-label={isAr ? `تحديد ${school.name_ar}` : `Select ${school.name_en}`}
-                            checked={tenantSel.isSelected(school.id)}
-                            onChange={() => tenantSel.toggleOne(school.id)}
-                          />
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <div className="flex items-center gap-3">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1 shadow-2xs dark:border-white/15">
-                              <img
-                                src={resolveSchoolLogo(school)}
-                                alt={isAr ? school.name_ar : school.name_en}
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  const img = e.currentTarget;
-                                  if (!img.dataset.fallback) {
-                                    img.dataset.fallback = "1";
-                                    img.src = "/brand/eduerp-logo-128.png";
-                                  }
-                                }}
-                                className="h-full w-full object-contain"
-                              />
+                        <tr key={school.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${tenantSel.isSelected(school.id) ? "bg-blue-50/50 dark:bg-blue-950/20" : ""}`}>
+                          <td className="px-3 py-3.5">
+                            <input
+                              id={`sa-tenant-select-${school.id}`}
+                              name={`sa_tenant_select_${school.id}`}
+                              type="checkbox"
+                              aria-label={isAr ? `تحديد ${school.name_ar}` : `Select ${school.name_en}`}
+                              checked={tenantSel.isSelected(school.id)}
+                              onChange={() => tenantSel.toggleOne(school.id)}
+                            />
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="flex items-center gap-3">
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1 shadow-2xs dark:border-white/15">
+                                <img
+                                  src={resolveSchoolLogo(school)}
+                                  alt={isAr ? school.name_ar : school.name_en}
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    const img = e.currentTarget;
+                                    if (!img.dataset.fallback) {
+                                      img.dataset.fallback = "1";
+                                      img.src = "/brand/eduerp-logo-128.png";
+                                    }
+                                  }}
+                                  className="h-full w-full object-contain"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-semibold">{isAr ? school.name_ar : school.name_en}</div>
+                                <div className="text-xs text-slate-500">{isAr ? school.name_en : school.name_ar}</div>
+                              </div>
                             </div>
-                            <div className="min-w-0">
-                              <div className="font-semibold">{isAr ? school.name_ar : school.name_en}</div>
-                              <div className="text-xs text-slate-500">{isAr ? school.name_en : school.name_ar}</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-5 py-3.5 font-mono text-xs">
-                          <a href={`https://${school.slug}.${baseDomain}`} target="_blank" rel="noreferrer" className="text-indigo-700 hover:underline">
-                            {school.slug}.{baseDomain}
-                          </a>
-                          {school.custom_domain && (
-                            <div className="font-semibold text-blue-800">{school.custom_domain}</div>
-                          )}
-                          <div className="mt-1 flex flex-wrap gap-2 font-sans">
-                            <button type="button" onClick={() => handleImpersonate(school)} className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400">
-                              {isAr ? `${portalMeta.portalButtonAr} ↗` : `${portalMeta.icon} ${portalMeta.portalButtonEn} ↗`}
-                            </button>
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-xs">
+                            <a href={`https://${school.slug}.${baseDomain}`} target="_blank" rel="noreferrer" className="text-indigo-700 hover:underline">
+                              {school.slug}.{baseDomain}
+                            </a>
                             {school.custom_domain && (
-                              <button type="button" onClick={() => handleVerifyDomain(school)} className="text-[11px] font-semibold text-indigo-700 hover:underline">
-                                {isAr ? "فحص DNS / TLS" : "Verify DNS / TLS"}
-                              </button>
+                              <div className="font-semibold text-blue-800">{school.custom_domain}</div>
                             )}
-                          </div>
-                        </td>
-                        <td className="px-5 py-3.5 text-xs">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                                school.institution_sector === "PUBLIC"
+                            <div className="mt-1 flex flex-wrap gap-2 font-sans">
+                              <button type="button" onClick={() => handleImpersonate(school)} className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400">
+                                {isAr ? `${portalMeta.portalButtonAr} ↗` : `${portalMeta.icon} ${portalMeta.portalButtonEn} ↗`}
+                              </button>
+                              {school.custom_domain && (
+                                <button type="button" onClick={() => handleVerifyDomain(school)} className="text-[11px] font-semibold text-indigo-700 hover:underline">
+                                  {isAr ? "فحص DNS / TLS" : "Verify DNS / TLS"}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${school.institution_sector === "PUBLIC"
                                   ? "bg-teal-100 text-teal-800"
                                   : school.institution_sector === "NON_PROFIT"
                                     ? "bg-amber-100 text-amber-800"
                                     : "bg-indigo-100 text-indigo-800"
-                              }`}
-                            >
-                              {sectorMeta ? (isAr ? sectorMeta.short_ar : sectorMeta.short_en) : school.institution_sector}
+                                  }`}
+                              >
+                                {sectorMeta ? (isAr ? sectorMeta.short_ar : sectorMeta.short_en) : school.institution_sector}
+                              </span>
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${portalMeta.badgeClass}`}>
+                                {portalMeta.icon} {isAr ? portalMeta.badgeAr : portalMeta.badgeEn}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-[11px] text-slate-400">
+                              {school.storage_quota_mb} MB · {school.currency_code || "USD"}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-xs">
+                            <div>{school.db_name}</div>
+                            <div className="text-slate-400">@{school.db_host}</div>
+                            <div className="mt-1 flex flex-wrap gap-2 font-sans">
+                              <button type="button" onClick={() => handleVerifyIsolation(school)} className="text-[11px] font-semibold text-indigo-700 hover:underline">
+                                {isAr ? "فحص العزل" : "Verify Isolation"}
+                              </button>
+                              <button type="button" onClick={() => handleRemoteMigrate(school)} className="text-[11px] font-semibold text-slate-700 hover:underline">
+                                {isAr ? "ترقية المخطط" : "Migrate"}
+                              </button>
+                              <button type="button" onClick={() => handleRollbackManaged(school)} className="text-[11px] font-semibold text-rose-700 hover:underline">
+                                {isAr ? "تراجع للمدارة" : "Rollback"}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5 text-xs font-semibold">
+                            <span className={school.status === "ACTIVE" ? "text-emerald-700" : "text-rose-700"}>
+                              {school.status}
                             </span>
-                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${portalMeta.badgeClass}`}>
-                              {portalMeta.icon} {isAr ? portalMeta.badgeAr : portalMeta.badgeEn}
-                            </span>
-                          </div>
-                          <div className="mt-1 text-[11px] text-slate-400">
-                            {school.storage_quota_mb} MB · {school.currency_code || "USD"}
-                          </div>
-                        </td>
-                        <td className="px-5 py-3.5 font-mono text-xs">
-                          <div>{school.db_name}</div>
-                          <div className="text-slate-400">@{school.db_host}</div>
-                          <div className="mt-1 flex flex-wrap gap-2 font-sans">
-                            <button type="button" onClick={() => handleVerifyIsolation(school)} className="text-[11px] font-semibold text-indigo-700 hover:underline">
-                              {isAr ? "فحص العزل" : "Verify Isolation"}
-                            </button>
-                            <button type="button" onClick={() => handleRemoteMigrate(school)} className="text-[11px] font-semibold text-slate-700 hover:underline">
-                              {isAr ? "ترقية المخطط" : "Migrate"}
-                            </button>
-                            <button type="button" onClick={() => handleRollbackManaged(school)} className="text-[11px] font-semibold text-rose-700 hover:underline">
-                              {isAr ? "تراجع للمدارة" : "Rollback"}
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-5 py-3.5 text-xs font-semibold">
-                          <span className={school.status === "ACTIVE" ? "text-emerald-700" : "text-rose-700"}>
-                            {school.status}
-                          </span>
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleEdgeKitEntitlement(school)}
-                              title={
-                                isAr
-                                  ? "تفعيل رخصة خادم الحرم المحلي · Campus Edge Entitlement"
-                                  : "Campus Edge Entitlement · تفعيل رخصة خادم الحرم المحلي"
-                              }
-                              className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
-                                school.edge_kit_entitled
-                                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
-                                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-white/15 dark:bg-slate-800 dark:text-slate-300"
-                              }`}
-                            >
-                              {school.edge_kit_entitled
-                                ? isAr
-                                  ? "🖥️ رخصة Edge مفعّلة ✓"
-                                  : "🖥️ Campus Edge ON ✓"
-                                : isAr
-                                  ? "🔒 تفعيل رخصة خادم الحرم المحلي"
-                                  : "🔒 Campus Edge Entitlement"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void openPolicyDrawer(school)}
-                              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
-                            >
-                              {isAr ? "السياسة والوحدات" : "Policy & Modules"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditTenant(school)}
-                              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                            >
-                              {isAr ? "تعديل" : "Edit"}
-                            </button>
-                            <NextActionButton
-                              variant="secondary"
-                              disabled={school.status === "ARCHIVED"}
-                              onAction={() =>
-                                runWithOverlay(() => toggleStatus(school.slug, school.status), {
-                                  messageEn: "Updating institution status...",
-                                  messageAr: "جاري تحديث حالة المؤسسة...",
-                                })
-                              }
-                            >
-                              {school.status === "ACTIVE"
-                                ? isAr
-                                  ? "إيقاف مؤقت"
-                                  : "Suspend"
-                                : isAr
-                                  ? "تفعيل"
-                                  : "Activate"}
-                            </NextActionButton>
-                            {school.status !== "ARCHIVED" && (
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setArchiveError(null);
-                                  setArchivingTenant(school);
-                                }}
-                                className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                                onClick={() => void handleToggleEdgeKitEntitlement(school)}
+                                title={
+                                  isAr
+                                    ? "تفعيل رخصة خادم الحرم المحلي · Campus Edge Entitlement"
+                                    : "Campus Edge Entitlement · تفعيل رخصة خادم الحرم المحلي"
+                                }
+                                className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${school.edge_kit_entitled
+                                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+                                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-white/15 dark:bg-slate-800 dark:text-slate-300"
+                                  }`}
                               >
-                                {isAr ? "أرشفة" : "Archive"}
+                                {school.edge_kit_entitled
+                                  ? isAr
+                                    ? "🖥️ رخصة Edge مفعّلة ✓"
+                                    : "🖥️ Campus Edge ON ✓"
+                                  : isAr
+                                    ? "🔒 تفعيل رخصة خادم الحرم المحلي"
+                                    : "🔒 Campus Edge Entitlement"}
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+                              <button
+                                type="button"
+                                onClick={() => void openPolicyDrawer(school)}
+                                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                              >
+                                {isAr ? "السياسة والوحدات" : "Policy & Modules"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditTenant(school)}
+                                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                              >
+                                {isAr ? "تعديل" : "Edit"}
+                              </button>
+                              <NextActionButton
+                                variant="secondary"
+                                disabled={school.status === "ARCHIVED"}
+                                onAction={() =>
+                                  runWithOverlay(() => toggleStatus(school.slug, school.status), {
+                                    messageEn: "Updating institution status...",
+                                    messageAr: "جاري تحديث حالة المؤسسة...",
+                                  })
+                                }
+                              >
+                                {school.status === "ACTIVE"
+                                  ? isAr
+                                    ? "إيقاف مؤقت"
+                                    : "Suspend"
+                                  : isAr
+                                    ? "تفعيل"
+                                    : "Activate"}
+                              </NextActionButton>
+                              {school.status !== "ARCHIVED" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setArchiveError(null);
+                                    setArchivingTenant(school);
+                                  }}
+                                  className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                                >
+                                  {isAr ? "أرشفة" : "Archive"}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
                       );
                     })}
                   </tbody>
@@ -2206,19 +2203,17 @@ export default function SuperAdminDashboard({
                                 },
                               })
                             }
-                            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-start transition ${
-                              isOn
-                                ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-emerald-500/10"
-                                : "border-slate-200 bg-white dark:border-white/10 dark:bg-slate-950"
-                            }`}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-start transition ${isOn
+                              ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-emerald-500/10"
+                              : "border-slate-200 bg-white dark:border-white/10 dark:bg-slate-950"
+                              }`}
                           >
                             <span className="font-semibold text-slate-800 dark:text-slate-200">
                               {isAr ? mod.label_ar : mod.label_en}
                             </span>
                             <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                                isOn ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-600"
-                              }`}
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${isOn ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-600"
+                                }`}
                             >
                               {isOn ? "ON" : "OFF"}
                             </span>
@@ -2500,11 +2495,10 @@ export default function SuperAdminDashboard({
               ).map((rule) => (
                 <span
                   key={rule.en}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
-                    rule.ok
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
-                      : "border-slate-200 bg-slate-100 text-slate-500 dark:border-white/10 dark:bg-slate-800 dark:text-slate-400"
-                  }`}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${rule.ok
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+                    : "border-slate-200 bg-slate-100 text-slate-500 dark:border-white/10 dark:bg-slate-800 dark:text-slate-400"
+                    }`}
                 >
                   <span>{rule.ok ? "✓" : "•"}</span>
                   <span>{isAr ? rule.ar : rule.en}</span>

@@ -42,6 +42,7 @@ from app.core.state_machines import validate_outbox_transition
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
+    build_tenant_db_uri,
     decrypt_secret,
     get_tenant_sessionmaker,
     settings,
@@ -89,6 +90,9 @@ celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,
     task_track_started=True,
+    task_soft_time_limit=120,
+    task_time_limit=180,
+    worker_max_tasks_per_child=200,
     beat_schedule={
         "dispatch-notification-outbox-every-30s": {
             "task": "app.worker.process_all_tenants_notification_outbox",
@@ -145,56 +149,17 @@ def _run_async(coro):
 # Outbound URL SSRF Validation & Backoff Helpers
 # ------------------------------------------------------------------
 def _validate_outbound_url(raw_url: str, *, allow_private_lan: bool = False) -> str:
-    """Validates provider HTTP endpoints to prevent SSRF and metadata-endpoint access."""
-    url = (raw_url or "").strip()
-    parsed = urlparse(url)
-    allowed_schemes = {"https", "http"} if allow_private_lan else {"https"}
-    if parsed.scheme not in allowed_schemes or not parsed.hostname:
-        raise ValueError(f"Disallowed provider URL scheme or missing host: {parsed.scheme!r}")
+    """Validates provider HTTP endpoints to prevent SSRF including DNS-to-internal-IP targets."""
+    from app.core.network_security import validate_outbound_http_url
 
-    host = parsed.hostname.lower()
-    # Always block cloud instance metadata addresses and localhost
-    if host in {"169.254.169.254", "metadata.google.internal", "localhost", "127.0.0.1", "::1"}:
-        raise ValueError("Blocked access to loopback or cloud metadata endpoint.")
-    if not allow_private_lan and (host.endswith(".local") or host.endswith(".internal")):
-        raise ValueError("Blocked internal hostname for cloud notification channel.")
-
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_loopback or ip.is_multicast or ip.is_unspecified:
-            raise ValueError("Blocked link-local or loopback IP address.")
-        if not allow_private_lan and (ip.is_private or ip.is_reserved):
-            raise ValueError("Blocked private IP address for outbound provider request.")
-    except ValueError as exc:
-        # Non-IP hostname is valid unless our explicit ValueError was raised above
-        if "Blocked" in str(exc):
-            raise
-
-    return url
+    return validate_outbound_http_url(raw_url, allow_private_lan=allow_private_lan, resolve_dns=True)
 
 
 def _validate_smtp_host(raw_host: str, *, allow_private_lan: bool = False) -> str:
-    """Validates SMTP hostnames to block loopback and cloud metadata targets."""
-    host = (raw_host or "").strip()
-    if host.startswith(("http://", "https://")):
-        host = urlparse(host).hostname or ""
-    host = host.lower().strip("[]")
-    if not host or any(ch in host for ch in (" ", "/", "@", "\r", "\n")):
-        raise ValueError("Invalid SMTP host configuration.")
-    if host in {"169.254.169.254", "metadata.google.internal", "localhost", "127.0.0.1", "::1"}:
-        raise ValueError("Blocked loopback or cloud metadata SMTP host.")
-    if not allow_private_lan and (host.endswith(".local") or host.endswith(".internal")):
-        raise ValueError("Blocked internal SMTP hostname.")
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_loopback or ip.is_multicast or ip.is_unspecified:
-            raise ValueError("Blocked link-local or loopback SMTP IP address.")
-        if not allow_private_lan and (ip.is_private or ip.is_reserved):
-            raise ValueError("Blocked private SMTP IP address.")
-    except ValueError as exc:
-        if "Blocked" in str(exc):
-            raise
-    return host
+    """Validates SMTP hostnames to block loopback, metadata, and DNS-resolved private targets."""
+    from app.core.network_security import validate_smtp_host
+
+    return validate_smtp_host(raw_host, allow_private_lan=allow_private_lan, resolve_dns=True)
 
 
 def compute_retry_backoff_seconds(retry_count: int) -> int:
@@ -283,10 +248,7 @@ async def _load_active_tenants(slug_filter: str | None = None) -> list[TenantCon
     tenants: list[TenantContext] = []
     for row in rows:
         plain_pwd = decrypt_secret(row["db_password_encrypted"])
-        db_uri = (
-            f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
-            f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
-        )
+        db_uri = build_tenant_db_uri(row["db_user"], plain_pwd, row["db_host"], row["db_port"], row["db_name"])
         tenants.append(
             TenantContext(
                 tenant_id=row["id"],
@@ -628,6 +590,8 @@ async def _process_tenant_outbox_async(
     failed = 0
     dead_lettered = 0
 
+    # Phase 1 (short DB tx): claim batch with FOR UPDATE SKIP LOCKED and set a 5-min lease
+    # so DB locks and pool connections are released BEFORE any external HTTP/SMTP I/O.
     async with session_maker() as db:
         channel_rows = (
             await db.execute(
@@ -652,23 +616,26 @@ async def _process_tenant_outbox_async(
             if eff_wa:
                 channels_by_type["WHATSAPP"] = eff_wa
 
-        queued_rows = (
-            await db.execute(
-                text(
-                    """
-                    SELECT id, channel, recipient, subject, body, status, retry_count,
-                           attachments_json, metadata_json
-                    FROM notification_outbox
-                    WHERE status = 'QUEUED'
-                      AND scheduled_at <= NOW()
-                    ORDER BY scheduled_at ASC, created_at ASC
-                    LIMIT :batch_size
-                    FOR UPDATE SKIP LOCKED
-                    """
-                ),
-                {"batch_size": max(1, min(500, batch_size))},
-            )
-        ).mappings().all()
+        queued_rows = [
+            dict(r)
+            for r in (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id, channel, recipient, subject, body, status, retry_count,
+                               attachments_json, metadata_json
+                        FROM notification_outbox
+                        WHERE status = 'QUEUED'
+                          AND scheduled_at <= NOW()
+                        ORDER BY scheduled_at ASC, created_at ASC
+                        LIMIT :batch_size
+                        FOR UPDATE SKIP LOCKED
+                        """
+                    ),
+                    {"batch_size": max(1, min(500, batch_size))},
+                )
+            ).mappings().all()
+        ]
 
         if not queued_rows:
             return {
@@ -680,89 +647,121 @@ async def _process_tenant_outbox_async(
                 "dead_lettered": 0,
             }
 
-        async with httpx.AsyncClient(follow_redirects=False) as client:
-            for item in queued_rows:
-                ch_type = str(item["channel"]).upper()
-                ch_cfg = channels_by_type.get(ch_type)
-                try:
-                    if not ch_cfg:
-                        raise RuntimeError(
-                            f"No active communication_channels provider configured for {ch_type}."
-                        )
-                    provider_msg_id = await dispatch_provider_notification(client, ch_cfg, dict(item))
-                    next_sent = validate_outbox_transition(item["status"], "SENT")
-                    await db.execute(
-                        text(
-                            """
-                            UPDATE notification_outbox
-                            SET status = :st,
-                                provider_message_id = :pmid,
-                                error_message = NULL,
-                                sent_at = NOW()
-                            WHERE id = :id
-                            """
-                        ),
-                        {"id": item["id"], "st": next_sent, "pmid": provider_msg_id[:255]},
+        claimed_ids = [item["id"] for item in queued_rows]
+        lease_until = datetime.now(timezone.utc) + timedelta(minutes=5)
+        await db.execute(
+            text(
+                """
+                UPDATE notification_outbox
+                SET scheduled_at = :lease_until
+                WHERE id = ANY(:ids) AND status = 'QUEUED'
+                """
+            ),
+            {"lease_until": lease_until, "ids": claimed_ids},
+        )
+        await db.commit()
+
+    # Phase 2 (no DB transaction held): perform external HTTP/SMTP deliveries
+    outcomes: list[tuple[Any, str, dict[str, Any]]] = []
+    async with httpx.AsyncClient(follow_redirects=False) as client:
+        for item in queued_rows:
+            ch_type = str(item["channel"]).upper()
+            ch_cfg = channels_by_type.get(ch_type)
+            try:
+                if not ch_cfg:
+                    raise RuntimeError(
+                        f"No active communication_channels provider configured for {ch_type}."
                     )
-                    sent += 1
-                except Exception as exc:
-                    transition = classify_outbox_failure(int(item["retry_count"] or 0), exc)
-                    validated_fail_status = validate_outbox_transition(
-                        item["status"], transition["next_status"]
+                provider_msg_id = await dispatch_provider_notification(client, ch_cfg, item)
+                next_sent = validate_outbox_transition(item["status"], "SENT")
+                outcomes.append((item["id"], "SENT", {"st": next_sent, "pmid": provider_msg_id[:255]}))
+                sent += 1
+            except Exception as exc:
+                transition = classify_outbox_failure(int(item["retry_count"] or 0), exc)
+                validated_fail_status = validate_outbox_transition(
+                    item["status"], transition["next_status"]
+                )
+                if transition["dead_lettered"]:
+                    validate_outbox_transition(item["status"], "DEAD_LETTER")
+                    logger.error(
+                        "[OUTBOX DEAD_LETTER] tenant=%s outbox_id=%s channel=%s attempts=%d err=%s",
+                        tenant.slug,
+                        item["id"],
+                        ch_type,
+                        transition["next_retry"],
+                        transition["error_message"],
                     )
-                    if transition["dead_lettered"]:
-                        validate_outbox_transition(item["status"], "DEAD_LETTER")
-                        await db.execute(
-                            text(
-                                """
-                                UPDATE notification_outbox
-                                SET status = 'DEAD_LETTER',
-                                    retry_count = :rc,
-                                    error_message = :err
-                                WHERE id = :id
-                                """
-                            ),
-                            {
-                                "id": item["id"],
-                                "rc": transition["next_retry"],
-                                "err": transition["error_message"],
-                            },
-                        )
-                        logger.error(
-                            "[OUTBOX DEAD_LETTER] tenant=%s outbox_id=%s channel=%s attempts=%d err=%s",
-                            tenant.slug,
+                    outcomes.append(
+                        (
                             item["id"],
-                            ch_type,
-                            transition["next_retry"],
-                            transition["error_message"],
+                            "DEAD_LETTER",
+                            {"rc": transition["next_retry"], "err": transition["error_message"]},
                         )
-                        failed += 1
-                        dead_lettered += 1
-                    else:
-                        next_at = datetime.now(timezone.utc) + timedelta(
-                            seconds=transition["retry_delay_seconds"]
-                        )
-                        await db.execute(
-                            text(
-                                """
-                                UPDATE notification_outbox
-                                SET status = :st,
-                                    retry_count = :rc,
-                                    error_message = :err,
-                                    scheduled_at = :next_at
-                                WHERE id = :id
-                                """
-                            ),
+                    )
+                    failed += 1
+                    dead_lettered += 1
+                else:
+                    next_at = datetime.now(timezone.utc) + timedelta(
+                        seconds=transition["retry_delay_seconds"]
+                    )
+                    outcomes.append(
+                        (
+                            item["id"],
+                            "RETRY",
                             {
-                                "id": item["id"],
                                 "st": validated_fail_status,
                                 "rc": transition["next_retry"],
                                 "err": transition["error_message"],
                                 "next_at": next_at,
                             },
                         )
-                        retried += 1
+                    )
+                    retried += 1
 
+    # Phase 3 (short DB tx): persist delivery outcomes
+    async with session_maker() as db:
+        for oid, kind, params in outcomes:
+            if kind == "SENT":
+                await db.execute(
+                    text(
+                        """
+                        UPDATE notification_outbox
+                        SET status = :st,
+                            provider_message_id = :pmid,
+                            error_message = NULL,
+                            sent_at = NOW()
+                        WHERE id = :id
+                        """
+                    ),
+                    {"id": oid, **params},
+                )
+            elif kind == "DEAD_LETTER":
+                await db.execute(
+                    text(
+                        """
+                        UPDATE notification_outbox
+                        SET status = 'DEAD_LETTER',
+                            retry_count = :rc,
+                            error_message = :err
+                        WHERE id = :id
+                        """
+                    ),
+                    {"id": oid, **params},
+                )
+            else:
+                await db.execute(
+                    text(
+                        """
+                        UPDATE notification_outbox
+                        SET status = :st,
+                            retry_count = :rc,
+                            error_message = :err,
+                            scheduled_at = :next_at
+                        WHERE id = :id
+                        """
+                    ),
+                    {"id": oid, **params},
+                )
         await db.commit()
 
     return {
@@ -1938,46 +1937,68 @@ async def _meter_and_dun_tenant_async(
         )
 
         if renewal is not None:
-            await ctrl_db.execute(
-                text(
-                    """
-                    INSERT INTO saas_invoices (
-                        invoice_number, tenant_id, subscription_id, plan_id, coupon_id,
-                        invoice_type, status, currency_code,
-                        billing_period_start, billing_period_end, due_date,
-                        subtotal_amount, discount_amount, tax_rate_percent, vat_amount, total_amount,
-                        line_items_json, seller_vat_number, qr_verification_digest, qr_payload_base64
-                    )
-                    VALUES (
-                        :inv_no, CAST(:tid AS uuid), CAST(:sid AS uuid), CAST(:pid AS uuid), CAST(:cid AS uuid),
-                        'RENEWAL', 'ISSUED', :cur,
-                        :p_start, :p_end, :due_date,
-                        :sub, :disc, :tax_rate, :vat, :tot,
-                        CAST(:items AS jsonb), :seller_vat, :qr_digest, :qr_b64
-                    )
-                    """
-                ),
-                {
-                    "inv_no": renewal["invoice_number"],
-                    "tid": tenant.tenant_id,
-                    "sid": sub_row["sub_id"],
-                    "pid": sub_row["plan_id"],
-                    "cid": sub_row["coupon_id"],
-                    "cur": renewal["currency_code"],
-                    "p_start": renewal["billing_period_start"],
-                    "p_end": renewal["billing_period_end"],
-                    "due_date": renewal["due_date"],
-                    "sub": renewal["subtotal_amount"],
-                    "disc": renewal["discount_amount"],
-                    "tax_rate": renewal["tax_rate_percent"],
-                    "vat": renewal["vat_amount"],
-                    "tot": renewal["total_amount"],
-                    "items": json.dumps(renewal["line_items_json"]),
-                    "seller_vat": DEFAULT_PLATFORM_VAT_NO,
-                    "qr_digest": renewal["qr_verification_digest"],
-                    "qr_b64": renewal["qr_payload_base64"],
-                },
-            )
+            existing_renewal = (
+                await ctrl_db.execute(
+                    text(
+                        """
+                        SELECT id::text
+                        FROM saas_invoices
+                        WHERE tenant_id = CAST(:tid AS uuid)
+                          AND invoice_type = 'RENEWAL'
+                          AND billing_period_start = :p_start
+                          AND billing_period_end = :p_end
+                          AND status NOT IN ('VOID', 'VOIDED', 'CANCELLED')
+                        LIMIT 1
+                        """
+                    ),
+                    {
+                        "tid": tenant.tenant_id,
+                        "p_start": renewal["billing_period_start"],
+                        "p_end": renewal["billing_period_end"],
+                    },
+                )
+            ).scalar_one_or_none()
+            if not existing_renewal:
+                await ctrl_db.execute(
+                    text(
+                        """
+                        INSERT INTO saas_invoices (
+                            invoice_number, tenant_id, subscription_id, plan_id, coupon_id,
+                            invoice_type, status, currency_code,
+                            billing_period_start, billing_period_end, due_date,
+                            subtotal_amount, discount_amount, tax_rate_percent, vat_amount, total_amount,
+                            line_items_json, seller_vat_number, qr_verification_digest, qr_payload_base64
+                        )
+                        VALUES (
+                            :inv_no, CAST(:tid AS uuid), CAST(:sid AS uuid), CAST(:pid AS uuid), CAST(:cid AS uuid),
+                            'RENEWAL', 'ISSUED', :cur,
+                            :p_start, :p_end, :due_date,
+                            :sub, :disc, :tax_rate, :vat, :tot,
+                            CAST(:items AS jsonb), :seller_vat, :qr_digest, :qr_b64
+                        )
+                        """
+                    ),
+                    {
+                        "inv_no": renewal["invoice_number"],
+                        "tid": tenant.tenant_id,
+                        "sid": sub_row["sub_id"],
+                        "pid": sub_row["plan_id"],
+                        "cid": sub_row["coupon_id"],
+                        "cur": renewal["currency_code"],
+                        "p_start": renewal["billing_period_start"],
+                        "p_end": renewal["billing_period_end"],
+                        "due_date": renewal["due_date"],
+                        "sub": renewal["subtotal_amount"],
+                        "disc": renewal["discount_amount"],
+                        "tax_rate": renewal["tax_rate_percent"],
+                        "vat": renewal["vat_amount"],
+                        "tot": renewal["total_amount"],
+                        "items": json.dumps(renewal["line_items_json"]),
+                        "seller_vat": DEFAULT_PLATFORM_VAT_NO,
+                        "qr_digest": renewal["qr_verification_digest"],
+                        "qr_b64": renewal["qr_payload_base64"],
+                    },
+                )
 
         if dunning["changed"]:
             await ctrl_db.execute(

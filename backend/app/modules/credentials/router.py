@@ -18,6 +18,7 @@ from app.core.security import AuthenticatedUser, get_current_user, has_permissio
 import app.core.tenancy as tenancy_mod
 from app.core.tenancy import (
     TenantContext,
+    build_tenant_db_uri,
     decrypt_secret,
     get_tenant_db,
     get_tenant_sessionmaker,
@@ -140,10 +141,7 @@ async def _load_tenant_context_by_slug(slug: str) -> TenantContext | None:
     if not row:
         return None
     plain_pwd = decrypt_secret(row["db_password_encrypted"])
-    db_uri = (
-        f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
-        f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
-    )
+    db_uri = build_tenant_db_uri(row["db_user"], plain_pwd, row["db_host"], row["db_port"], row["db_name"])
     return TenantContext(
         tenant_id=row["id"],
         slug=row["slug"],

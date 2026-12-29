@@ -27,6 +27,7 @@ from app.core.security import (
 )
 from app.core.tenancy import (
     TenantContext,
+    build_tenant_db_uri,
     decrypt_secret,
     encrypt_secret,
     get_tenant_db,
@@ -2780,7 +2781,7 @@ async def super_admin_ministry_overview(
         }
         try:
             pwd = decrypt_secret(t["db_password_encrypted"])
-            db_uri = f"postgresql+asyncpg://{t['db_user']}:{pwd}@{t['db_host']}:{t['db_port']}/{t['db_name']}"
+            db_uri = build_tenant_db_uri(t["db_user"], pwd, t["db_host"], t["db_port"], t["db_name"])
             tctx = TenantContext(
                 tenant_id=t["id"],
                 slug=t["slug"],

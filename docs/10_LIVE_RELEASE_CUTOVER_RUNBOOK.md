@@ -2,6 +2,7 @@
 
 > **Platform:** **School Education Cloud** (`سحابة التعليم المدرسي` · `school-erp-saas` · Python 3.12 · FastAPI · SQLAlchemy 2.0 Async · Alembic · Celery + Redis · PostgreSQL 16 + PgBouncer · Next.js App Router RTL/LTR · Nginx · Hybrid Campus Edge)  
 > **Scope:** Controlled production launch for **two initial pilot schools**:
+>
 > 1. **Private K–12 Pilot:** `future-academy-ye` (Academic Year `2026-2027`, Base Currency `YER`, Reporting Currency `USD`, Locked FX Rate `530.000000 YER/USD`, Partner Capital `39,538,000 YER`, Tuition Plan `36,000,000 YER`, 35 separated grade/section rows from Pre-0 to Postgrad).
 > 2. **Public / Hybrid Campus Edge Pilot:** `sanaa-public-01` (`MINISTRY_GRANT` funding source, `EDGE_MODE=true` campus server running `deploy/docker-compose.edge.yml` + `edge_agent.py` syncing to Cloud `/api/v1/sync/push`).
 
@@ -27,6 +28,7 @@ bash deploy/verify_release_gates.sh
 ```
 
 Verify all 5 gates return `[PASS]`:
+
 1. `python3 -m unittest discover -s backend/tests -v` (plus `pytest backend/tests/test_release_contracts.py backend/tests/test_edge_sync_chaos.py -v` when installed) and `npx tsx --test src/utils/*.test.ts`
 2. `alembic -c backend/alembic_control.ini heads` (single head) and `alembic -c backend/alembic_tenant.ini heads` (single head covering `0001` -> `0003` equity/budget/FX -> `0004` accounting remediation & subledgers -> `0005` state machines & 35 grades)
 3. `cd frontend && npx next typegen && npx tsc --noEmit && npm run build`
@@ -46,19 +48,24 @@ docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T
 
 Never switch live DNS until an encrypted backup has been verified and successfully restored into an isolated staging database.
 
+> **Live Host Note (2026-12-29):** Primary production runs directly on the VPS via systemd units (`school-erp-{api,web,worker}.service`, `school-erp-backup.timer`) behind `/etc/nginx/sites-enabled/edu-ye.online` (not Docker Compose). Hardened unit templates live in `deploy/systemd/*.hardened`.
+
 ### 2.1 Take Encrypted Full Pre-Cutover Backup
+
 ```bash
-docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T api \
-  python backup_all_tenants.py --tier daily
+PYTHONDONTWRITEBYTECODE=1 /opt/school-erp/.venv/bin/python3 \
+  /opt/school-erp/backend/backup_and_recovery_manager.py backup-system --tier daily
 ```
 
 ### 2.2 Verify AES-256-CBC Ciphertext & `.sha256` Sidecar Integrity
+
 ```bash
 docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T api \
   python -c "from pathlib import Path; import offsite_s3_r2_sync as s; r = s.verify_encrypted_backup_bundles(Path('/var/backups/school-erp')); print(r); assert r['valid']"
 ```
 
 ### 2.3 Automated Isolated Staging Restore Drill & Parity Verification (`verify_restore_drill.py`)
+
 Run the automated restore-drill CLI (which verifies `.sha256`, decrypts `.dump.enc` via OpenSSL using `env:BACKUP_ENCRYPTION_PASSPHRASE`, runs `pg_restore` into `tenant_restore_drill_stage` using `PGPASSFILE`, validates row-count parity for `students`, `student_invoices`, `journal_lines`, confirms balanced Trial Balance `SUM(debit) == SUM(credit)`, verifies S3/R2 bundles, and shreds temporary decrypted dumps):
 
 ```bash
@@ -111,15 +118,18 @@ WHERE je.status = 'POSTED';
 ```
 
 **Pass Criteria for Restore Drill:**
+
 - `.sha256` sidecar matches `.dump.enc` ciphertext and AES-256-CBC decryption succeeds.
 - `students`, `student_invoices`, and `journal_lines` row counts match the production/source snapshot 100%.
 - `imbalance` equals `0.00`.
 
 ### 2.4 Off-Site S3 / Cloudflare R2 Mirror Verification
+
 ```bash
 docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T api \
   python -c "import offsite_s3_r2_sync as s; print(s.sync_backups_to_offsite(prune_remote=False, dry_run=False))"
 ```
+
 Confirm `bundles_verified >= 1`, `missing_checksums == []`, and `checksum_mismatches == []`.
 
 ---
@@ -127,30 +137,28 @@ Confirm `bundles_verified >= 1`, `missing_checksums == []`, and `checksum_mismat
 ## 3. Pilot School #1 Cutover — Private K–12 (`future-academy-ye`, `2026-2027`)
 
 ### 3.1 Provision Isolated Database & Run Tenant Migrations
+
 ```bash
 docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T api \
   python manage.py provision-tenant \
     --slug future-academy-ye \
     --name-en "Future Academy Yemen" \
     --name-ar "أكاديمية المستقبل الدولية" \
-    --institution-type K12 \
+    --type K12_SCHOOL \
     --sector PRIVATE \
     --currency YER \
     --locale ar
 ```
 
 ### 3.2 Dry-Run & Credential-Free Financial / Academic Seed Import (`530.00 YER/USD`)
-```bash
-# Dry-run reconciliation check first (zero DB writes)
-docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T api \
-  python scripts/import_budget_xlsx.py --tenant-slug future-academy-ye --dry-run
 
-# Live idempotent import using TENANT_DATABASE_URL from environment (no CLI passwords)
-docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T api \
-  python scripts/import_budget_xlsx.py --tenant-slug future-academy-ye --apply
+```bash
+# Verify XLSX import flags with --help before running (uses TENANT_DATABASE_URL from env)
+PYTHONDONTWRITEBYTECODE=1 /opt/school-erp/.venv/bin/python3 /opt/school-erp/backend/scripts/import_budget_xlsx.py --help
 ```
 
 Verify key pilot figures in the School Admin Dashboard (`/dashboard`):
+
 - Locked FX rate: `530.000000 YER/USD` (`fx_rates`).
 - Annual tuition plan: `36,000,000 YER` (`67,924.53 USD` equivalent).
 - Partner Paid-in Capital (`GL 3100`): `39,538,000 YER` (`100%` ownership across partners).
@@ -161,13 +169,14 @@ Verify key pilot figures in the School Admin Dashboard (`/dashboard`):
 ## 4. Pilot School #2 Cutover — Public / Hybrid Campus Edge (`sanaa-public-01`)
 
 ### 4.1 Provision Cloud Tenant & Register Campus Edge Node
+
 ```bash
 docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T api \
   python manage.py provision-tenant \
     --slug sanaa-public-01 \
     --name-en "Sanaa Public Secondary School 01" \
     --name-ar "ثانوية صنعاء الحكومية 01" \
-    --institution-type K12 \
+    --type K12_SCHOOL \
     --sector PUBLIC \
     --currency YER \
     --locale ar
@@ -176,6 +185,7 @@ docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T
 Register `EDGE-CAMPUS-1` via `POST /api/v1/sync/nodes` (authenticated as School Admin), capture the one-time `sync_token_once`, and write it into the Campus Edge server's `backend/.env` (`EDGE_SYNC_TOKEN`) with `chmod 600`.
 
 ### 4.2 Boot Campus Edge Stack & Verify Offline + Reconnect Sync
+
 ```bash
 # On the on-campus Linux mini-PC / server:
 docker compose -f deploy/docker-compose.edge.yml --env-file backend/.env up -d --build
@@ -183,6 +193,7 @@ docker compose -f deploy/docker-compose.edge.yml --env-file backend/.env ps
 ```
 
 Verify hybrid resilience before student admission traffic:
+
 1. Mark attendance and issue a test `MINISTRY_GRANT` or local receipt on the LAN (`http://campus.local`), confirming offline receipts use the `EDGE1-RCP-...` numbering prefix.
 2. Confirm `sync-agent` pushes batched events to `https://sanaa-public-01.erpdomain.com/api/v1/sync/push` and advances `last_pushed_seq` / `last_pulled_seq` in `erp_control_plane.edge_sync_nodes`.
 3. Replay the exact same `client_event_id` payload to `POST /api/v1/sync/push` and verify the response returns `status: "DUPLICATE_IGNORED"` (recorded in `processed_sync_events` with zero duplicate receipts or GL lines).
@@ -194,11 +205,13 @@ Verify hybrid resilience before student admission traffic:
 1. **Wildcard SaaS DNS:** Point `*.erpdomain.com` (`A`/`AAAA`) to the production VPS / load balancer IP with low TTL (`300s`) 24 hours prior to cutover.
 2. **School Custom Domain:** Point `erp.schoolname.edu.ye` (`CNAME` -> `future-academy-ye.erpdomain.com` or `A` -> VPS IP) and set `custom_domain = 'erp.schoolname.edu.ye'` on the tenant record in Control Plane.
 3. **TLS Issuance (ACME HTTP-01):**
+
    ```bash
    certbot certonly --webroot -w /var/www/certbot -d erp.schoolname.edu.ye -d future-academy-ye.erpdomain.com
    docker compose -f deploy/docker-compose.prod.yml exec nginx nginx -t && \
    docker compose -f deploy/docker-compose.prod.yml exec nginx nginx -s reload
    ```
+
 4. **Live Smoke Checks (RTL & LTR):**
    - `BASE_URL=https://erp.schoolname.edu.ye npm --prefix frontend run test:smoke`
    - Confirm `curl -fsSI https://erp.schoolname.edu.ye/media/<logo>` returns `X-Content-Type-Options: nosniff` and `Content-Security-Policy: ... sandbox;`.
@@ -216,6 +229,7 @@ docker compose -f deploy/docker-compose.prod.yml --env-file backend/.env exec -T
 ```
 
 Expected output: Exit code `0` (`OVERALL STATUS: HEALTHY`) confirming:
+
 - Every active tenant DB is reachable (strictly `TRANSACTION READ ONLY`), routed to its expected `db_name`, and at Alembic head (`0005_state_machines_and_35_grades`).
 - `SUM(debit) == SUM(credit)` across posted `journal_lines`.
 - Every active `edge_sync_nodes` heartbeat is fresh (`<= 15 min` lag), campus receipts preserve `EDGE1-RCP-...` prefixes, and `POST /api/v1/sync/push` duplicate replay returns `DUPLICATE_IGNORED` (`processed_sync_events` deduplication active).
@@ -238,6 +252,7 @@ Execute an **immediate rollback** if any of the following P0 conditions occur du
 | **RB-04** | Audit Trail Immutability Compromised | `trg_audit_logs_immutable` missing or disabled on any tenant DB | `python scripts/post_cutover_audit.py` |
 
 ### Rollback Execution Steps (Target RTO < 15 minutes)
+
 1. **Freeze Writes:** Place Nginx into maintenance `503` (or switch tenant status to `SUSPENDED` in Control Plane) to halt incoming transactions cleanly.
 2. **Capture Forensic Snapshot:** Run `python backup_all_tenants.py --tier daily` before modifying state.
 3. **Revert Application / DNS:**

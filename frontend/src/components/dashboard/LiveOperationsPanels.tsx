@@ -244,10 +244,22 @@ export function LiveTransportPanel({ campusId }: OpsModuleProps) {
           },
         ]}
         onBulkDelete={async () => {
+          const failed: string[] = [];
           for (const id of routeSel.selectedIds) {
-            await clientApiFetch(`/api/v1/operations/transport/routes/${id}`, { method: "DELETE", locale }).catch(() => {});
+            try {
+              await clientApiFetch(`/api/v1/operations/transport/routes/${id}`, { method: "DELETE", locale });
+            } catch (err) {
+              failed.push(err instanceof Error ? err.message : id);
+            }
           }
           routeSel.clearSelection();
+          if (failed.length > 0) {
+            setError(
+              isAr
+                ? `فشل حذف ${failed.length} مسار: ${failed[0]}`
+                : `Failed to delete ${failed.length} route(s): ${failed[0]}`,
+            );
+          }
           await load();
         }}
       />
@@ -661,10 +673,22 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
                 .finally(() => setOpsBulkBusy(false));
             }}
             onBulkDelete={async () => {
+              const failed: string[] = [];
               for (const id of invSel.selectedIds) {
-                await clientApiFetch(`/api/v1/operations/inventory/items/${id}`, { method: "DELETE", locale }).catch(() => {});
+                try {
+                  await clientApiFetch(`/api/v1/operations/inventory/items/${id}`, { method: "DELETE", locale });
+                } catch (err) {
+                  failed.push(err instanceof Error ? err.message : id);
+                }
               }
               invSel.clearSelection();
+              if (failed.length > 0) {
+                setError(
+                  isAr
+                    ? `فشل حذف ${failed.length} صنف: ${failed[0]}`
+                    : `Failed to delete ${failed.length} item(s): ${failed[0]}`,
+                );
+              }
               await load();
             }}
           />
@@ -859,10 +883,22 @@ export function LiveLibraryInventoryPanel({ campusId }: OpsModuleProps) {
                 .finally(() => setOpsBulkBusy(false));
             }}
             onBulkDelete={async () => {
+              const failed: string[] = [];
               for (const id of booksSel.selectedIds) {
-                await clientApiFetch(`/api/v1/library/items/${id}`, { method: "DELETE", locale }).catch(() => {});
+                try {
+                  await clientApiFetch(`/api/v1/library/items/${id}`, { method: "DELETE", locale });
+                } catch (err) {
+                  failed.push(err instanceof Error ? err.message : id);
+                }
               }
               booksSel.clearSelection();
+              if (failed.length > 0) {
+                setError(
+                  isAr
+                    ? `فشل حذف ${failed.length} كتاب: ${failed[0]}`
+                    : `Failed to delete ${failed.length} book(s): ${failed[0]}`,
+                );
+              }
               await load();
             }}
           />

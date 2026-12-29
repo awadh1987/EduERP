@@ -528,14 +528,14 @@ async def _audit_live_tenants(
 
                 edge_rcp_rows = await conn.fetch(
                     """
-                    SELECT receipt_number
+                    SELECT receipt_no
                     FROM payment_receipts
-                    WHERE receipt_number LIKE 'EDGE%'
+                    WHERE receipt_no LIKE 'EDGE%'
                     ORDER BY created_at DESC
                     LIMIT 50
                     """
                 )
-                edge_rcp_nums = [str(r["receipt_number"]) for r in edge_rcp_rows]
+                edge_rcp_nums = [str(r["receipt_no"]) for r in edge_rcp_rows]
                 edge_receipt_prefix_ok, _ = validate_edge_receipt_prefix(edge_rcp_nums)
                 edge_receipts_sample_count = len(edge_rcp_nums)
 

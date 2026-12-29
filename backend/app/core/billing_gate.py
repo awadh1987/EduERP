@@ -688,8 +688,8 @@ async def load_tenant_entitlements(
             if parsed == "__NONE__":
                 return None
             return SubscriptionEntitlements(**parsed)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Billing entitlements Redis read failed for key=%s: %s", cache_key, exc)
 
     async with ControlSessionLocal() as ctrl_db:
         if tenant_id:
@@ -699,7 +699,11 @@ async def load_tenant_entitlements(
             where_clause = "t.slug = :lookup"
             lookup_val = slug.strip().lower()
         else:
-            where_clause = "LOWER(t.custom_domain) = :lookup"
+            where_clause = (
+                "(LOWER(t.custom_domain) = :lookup OR EXISTS ("
+                "SELECT 1 FROM tenant_custom_domains tcd "
+                "WHERE tcd.tenant_id = t.id AND LOWER(tcd.domain) = :lookup AND tcd.dns_status = 'VERIFIED'))"
+            )
             lookup_val = (custom_domain or "").strip().lower()
 
         row = (
@@ -752,8 +756,8 @@ async def load_tenant_entitlements(
     if not row:
         try:
             await redis_client.setex(cache_key, BILLING_CACHE_TTL_SECONDS, json.dumps("__NONE__"))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Billing entitlements negative-cache write failed for key=%s: %s", cache_key, exc)
         return None
 
     ent = resolve_effective_entitlements(
@@ -805,8 +809,8 @@ async def load_tenant_entitlements(
                 BILLING_CACHE_TTL_SECONDS,
                 serialized,
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Billing entitlements Redis cache write failed for tenant=%s: %s", row["tenant_id"], exc)
 
     return ent
 
@@ -935,7 +939,15 @@ async def billing_gate_http_middleware(request: Request, call_next):
     try:
         entitlements = await load_tenant_entitlements(slug=slug, custom_domain=custom_domain)
     except Exception as exc:
-        logger.warning("Billing gate entitlement lookup skipped due to transient error: %s", exc)
+        logger.warning("Billing gate entitlement lookup failed: %s", exc)
+        is_prod = getattr(settings, "APP_ENV", "production").strip().lower() in {"production", "staging"}
+        if is_prod and method in {"POST", "PUT", "PATCH", "DELETE"}:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "Billing entitlement verification is temporarily unavailable. Write operation blocked.",
+                },
+            )
         return await call_next(request)
 
     if entitlements is None:

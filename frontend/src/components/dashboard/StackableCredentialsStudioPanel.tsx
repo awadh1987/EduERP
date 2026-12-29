@@ -760,7 +760,7 @@ export default function StackableCredentialsStudioPanel() {
               </p>
             </div>
 
-            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+            <div className="max-h-72 space-y-2 overflow-y-auto pe-1">
               {courses.map((c) => {
                 const picked = courseSelection.find((x) => x.lms_course_id === c.id);
                 return (

@@ -260,7 +260,7 @@ export default function InventoryTextbooksPanel({ campusId }: InventoryTextbooks
         clientApiFetch<StockMovementRow[]>(`/api/v1/operations/inventory/movements?movement_type=${movFilterType}`, { locale }).catch(() => []),
         clientApiFetch<TextbookKitRow[]>("/api/v1/operations/textbook-kits", { locale }).catch(() => []),
         clientApiFetch<DistributionRow[]>("/api/v1/operations/textbook-kits/distributions", { locale }).catch(() => []),
-        clientApiFetch<Array<{ id: string; name_en: string; name_ar: string }>>("/api/v1/sis/campuses", { locale }).catch(() => []),
+        clientApiFetch<Array<{ id: string; name_en: string; name_ar: string }>>("/api/v1/campuses", { locale }).catch(() => []),
         clientApiFetch<Array<{ id: string; code: string; name_en: string; name_ar: string }>>("/api/v1/academics/programs", { locale }).catch(() => []),
         clientApiFetch<Array<{ id: string; code: string; name_en: string; name_ar: string }>>("/api/v1/academics/subjects", { locale }).catch(() => []),
         clientApiFetch<Array<{ id: string; code: string; name_en: string; name_ar: string; is_current?: boolean }>>("/api/v1/academics/years", { locale }).catch(() => []),

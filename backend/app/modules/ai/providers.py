@@ -18,6 +18,7 @@ import os
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
@@ -29,9 +30,9 @@ from app.modules.ai.privacy_and_guardrails import (
     validate_ollama_base_url,
 )
 
-DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.8-flash")
-DEFAULT_GEMINI_COMPLEX_MODEL = os.getenv("GEMINI_COMPLEX_MODEL", "gemini-4-argon")
-DEFAULT_GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash")
+DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash")
+DEFAULT_GEMINI_COMPLEX_MODEL = os.getenv("GEMINI_COMPLEX_MODEL", "gemini-2.5-pro")
+DEFAULT_GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.0-flash")
 DEFAULT_GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "text-embedding-004")
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:7b-instruct")
 DEFAULT_OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
@@ -168,13 +169,27 @@ class CircuitBreaker:
 
 
 class TenantQuotaTracker:
-    """In-memory per-tenant daily AI request & token quota enforcer (backed by Redis/DB in prod)."""
+    """UTC-day-bucketed per-tenant AI request & token quota enforcer (with optional Redis atomic tracking)."""
 
     def __init__(self) -> None:
-        self._usage: dict[str, dict[str, int]] = {}
+        self._usage: dict[tuple[str, str], dict[str, int]] = {}
 
-    def check_and_reserve(self, policy: TenantAIPolicyConfig, estimated_tokens: int) -> None:
-        bucket = self._usage.setdefault(policy.tenant_id, {"requests": 0, "tokens": 0})
+    @staticmethod
+    def _today_key(tenant_id: str, day_override: str | None = None) -> tuple[str, str]:
+        utc_day = day_override or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return (tenant_id, utc_day)
+
+    def _prune_stale_days(self, current_day: str) -> None:
+        stale = [k for k in self._usage if k[1] != current_day]
+        for k in stale:
+            self._usage.pop(k, None)
+
+    def check_and_reserve(
+        self, policy: TenantAIPolicyConfig, estimated_tokens: int, *, day_override: str | None = None
+    ) -> None:
+        key = self._today_key(policy.tenant_id, day_override)
+        self._prune_stale_days(key[1])
+        bucket = self._usage.setdefault(key, {"requests": 0, "tokens": 0})
         if bucket["requests"] + 1 > policy.daily_request_quota:
             raise AIQuotaExceededError(
                 f"Daily AI request quota ({policy.daily_request_quota}) exceeded for tenant {policy.tenant_id}."
@@ -184,14 +199,38 @@ class TenantQuotaTracker:
                 f"Daily AI token quota ({policy.daily_token_quota}) exceeded for tenant {policy.tenant_id}."
             )
 
-    def record_usage(self, tenant_id: str, tokens_used: int) -> dict[str, int]:
-        bucket = self._usage.setdefault(tenant_id, {"requests": 0, "tokens": 0})
+    def record_usage(
+        self, tenant_id: str, tokens_used: int, *, day_override: str | None = None
+    ) -> dict[str, int]:
+        key = self._today_key(tenant_id, day_override)
+        self._prune_stale_days(key[1])
+        bucket = self._usage.setdefault(key, {"requests": 0, "tokens": 0})
         bucket["requests"] += 1
         bucket["tokens"] += max(1, int(tokens_used))
         return dict(bucket)
 
-    def get_usage(self, tenant_id: str) -> dict[str, int]:
-        return dict(self._usage.get(tenant_id, {"requests": 0, "tokens": 0}))
+    def get_usage(self, tenant_id: str, *, day_override: str | None = None) -> dict[str, int]:
+        key = self._today_key(tenant_id, day_override)
+        return dict(self._usage.get(key, {"requests": 0, "tokens": 0}))
+
+    async def record_usage_redis(
+        self, redis_client: Any, tenant_id: str, tokens_used: int
+    ) -> dict[str, int]:
+        """Atomically tracks daily AI usage in Redis with 48h TTL across workers."""
+        utc_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        req_key = f"ai:quota:{tenant_id}:{utc_day}:requests"
+        tok_key = f"ai:quota:{tenant_id}:{utc_day}:tokens"
+        tokens_inc = max(1, int(tokens_used))
+        try:
+            reqs = int(await redis_client.incrby(req_key, 1))
+            toks = int(await redis_client.incrby(tok_key, tokens_inc))
+            if reqs == 1:
+                await redis_client.expire(req_key, 172_800)
+            if toks == tokens_inc:
+                await redis_client.expire(tok_key, 172_800)
+            return {"requests": reqs, "tokens": toks}
+        except Exception:
+            return self.record_usage(tenant_id, tokens_inc, day_override=utc_day)
 
 
 class BaseAIProvider(ABC):
@@ -308,7 +347,7 @@ class GeminiAdapter(BaseAIProvider):
                 for cand in model_candidates:
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand}:generateContent"
                     try:
-                        resp = await client.post(url, params={"key": api_key}, json=payload)
+                        resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
                         if resp.status_code in {404, 429} and cand != model_candidates[-1]:
                             last_http_exc = httpx.HTTPStatusError(
                                 f"Gemini model {cand} returned HTTP {resp.status_code}",

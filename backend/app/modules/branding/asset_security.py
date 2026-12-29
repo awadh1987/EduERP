@@ -39,6 +39,11 @@ _DANGEROUS_SVG_TAGS = frozenset(
         "base",
         "form",
         "input",
+        "style",
+        "animate",
+        "set",
+        "animatemotion",
+        "animatetransform",
     }
 )
 _EXTERNAL_URL_RE = re.compile(

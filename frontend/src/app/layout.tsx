@@ -43,19 +43,22 @@ function isRootPlatformHost(host: string): boolean {
 }
 
 function resolveTenantSlugFromHost(host: string, explicitSlug: string | null): string | null {
-  if (explicitSlug && explicitSlug.trim()) {
-    return explicitSlug.trim().toLowerCase();
-  }
   const clean = (host || "").toLowerCase().split(":")[0];
   const base = getBaseDomain();
-  if (!clean || isRootPlatformHost(clean)) {
+  const isLocalHost = clean === "localhost" || clean === "127.0.0.1";
+  const isApex = clean === base || clean === `www.${base}`;
+  // SCH-HIGH-008: Never allow x-tenant-slug header to spoof a tenant on apex platform hosts.
+  if (isApex) {
     return null;
   }
-  if (clean.endsWith(`.${base}`)) {
+  if (clean && clean.endsWith(`.${base}`)) {
     const sub = clean.slice(0, -(base.length + 1));
     if (sub && !sub.includes(".")) {
       return sub;
     }
+  }
+  if (isLocalHost && explicitSlug && explicitSlug.trim()) {
+    return explicitSlug.trim().toLowerCase();
   }
   return null;
 }
@@ -65,6 +68,7 @@ export async function fetchPlatformBranding(): Promise<SchoolBranding> {
   try {
     const res = await fetch(`${apiInternalUrl}/api/v1/platform/bootstrap`, {
       cache: "no-store",
+      signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
       const payload = await res.json();
@@ -123,6 +127,7 @@ export async function resolveTenantBootstrapStatus(
     const res = await fetch(`${apiInternalUrl}/api/v1/tenant/bootstrap`, {
       headers: reqHeaders,
       cache: "no-store",
+      signal: AbortSignal.timeout(8000),
     });
     if (res.status === 404) {
       return { status: "not_found", slug: tenantSlug };
@@ -161,6 +166,7 @@ export async function fetchTenantBranding(): Promise<SchoolBranding> {
     const res = await fetch(`${apiInternalUrl}/api/v1/branding/public`, {
       headers: reqHeaders,
       cache: "no-store",
+      signal: AbortSignal.timeout(8000),
     });
     if (res.status === 404) {
       return fetchPlatformBranding();
@@ -369,8 +375,8 @@ export async function generateMetadata(): Promise<Metadata> {
     arDesc && enDesc
       ? `${arDesc} — ${enDesc}`.slice(0, 260)
       : arDesc ||
-        enDesc ||
-        `${brand.brand_name_ar} — ${termsAr.portalTitle} | ${brand.brand_name_en} ${termsEn.portalTitle}`;
+      enDesc ||
+      `${brand.brand_name_ar} — ${termsAr.portalTitle} | ${brand.brand_name_en} ${termsEn.portalTitle}`;
 
   const slug = brand.slug && brand.slug !== "alnoor-academy" ? brand.slug : tenantSlug;
   let ogImagePath = slug ? `/media/${slug}/branding/og-image.jpg` : "/assets/og-school-default.jpg";
@@ -388,17 +394,17 @@ export async function generateMetadata(): Promise<Metadata> {
 
   const hasCustomTenantFavicon = Boolean(
     brand.favicon_url &&
-      !brand.favicon_url.endsWith("/default-favicon.svg") &&
-      !brand.favicon_url.endsWith("/default-school-logo.svg") &&
-      !brand.favicon_url.endsWith("/favicon.svg") &&
-      brand.favicon_url !== "/favicon.ico",
+    !brand.favicon_url.endsWith("/default-favicon.svg") &&
+    !brand.favicon_url.endsWith("/default-school-logo.svg") &&
+    !brand.favicon_url.endsWith("/favicon.svg") &&
+    brand.favicon_url !== "/favicon.ico",
   );
   const hasCustomTenantLogo = Boolean(
     brand.logo_light_url &&
-      !brand.logo_light_url.endsWith("/default-school-logo.svg") &&
-      !brand.logo_light_url.endsWith("/logo-light.svg") &&
-      brand.logo_light_url !== "/brand/eduerp-logo.png" &&
-      brand.logo_light_url !== "/brand/eduerp-logo-128.png",
+    !brand.logo_light_url.endsWith("/default-school-logo.svg") &&
+    !brand.logo_light_url.endsWith("/logo-light.svg") &&
+    brand.logo_light_url !== "/brand/eduerp-logo.png" &&
+    brand.logo_light_url !== "/brand/eduerp-logo-128.png",
   );
   const preferredTenantIcon = hasCustomTenantFavicon
     ? brand.favicon_url
@@ -509,9 +515,17 @@ export default async function RootLayout({
         />
       </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-indigo-600 focus:px-4 focus:py-2 focus:text-xs focus:font-bold focus:text-white focus:shadow-lg"
+        >
+          {locale === "ar" ? "تخطي إلى المحتوى الرئيسي" : "Skip to main content"}
+        </a>
         <LocaleProvider initialLocale={locale} initialBrand={brand}>
           <PwaRuntimeRegistrar />
-          <NextThemeAndOverlayProvider>{children}</NextThemeAndOverlayProvider>
+          <NextThemeAndOverlayProvider>
+            <div id="main-content">{children}</div>
+          </NextThemeAndOverlayProvider>
         </LocaleProvider>
       </body>
     </html>

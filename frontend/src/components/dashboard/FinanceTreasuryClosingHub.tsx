@@ -24,7 +24,7 @@ export default function FinanceTreasuryClosingHub({
 
   useEffect(() => {
     if (!activeCampusId) {
-      clientApiFetch<Array<{ id: string }>>("/api/v1/sis/campuses", { locale })
+      clientApiFetch<Array<{ id: string }>>("/api/v1/campuses", { locale })
         .then((list) => {
           if (Array.isArray(list) && list[0]?.id) setFallbackCampusId(list[0].id);
         })

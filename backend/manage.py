@@ -109,8 +109,11 @@ async def _fetch_tenant_alembic_version(
     user: str,
     password: str,
     ssl_mode: str,
+    ca_cert_pem: str | None = None,
 ) -> str | None:
-    ssl_arg = "require" if ssl_mode in {"require", "verify-ca", "verify-full"} else None
+    from app.core.tenancy import build_asyncpg_ssl_arg
+
+    ssl_arg = build_asyncpg_ssl_arg(ssl_mode, ca_cert_pem)
     conn = await asyncpg.connect(
         host=host,
         port=port,
@@ -279,7 +282,7 @@ async def migrate_all_tenants(
                                db_password_encrypted, COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
                                schema_version
                         FROM tenants
-                        WHERE status = 'ACTIVE' AND slug = :slug
+                        WHERE status NOT IN ('ARCHIVED', 'DELETED') AND slug = :slug
                         ORDER BY slug ASC
                         """
                     ),
@@ -295,7 +298,7 @@ async def migrate_all_tenants(
                                db_password_encrypted, COALESCE(db_ssl_mode, 'prefer') AS db_ssl_mode,
                                schema_version
                         FROM tenants
-                        WHERE status = 'ACTIVE'
+                        WHERE status NOT IN ('ARCHIVED', 'DELETED')
                         ORDER BY slug ASC
                         """
                     )
@@ -586,7 +589,10 @@ async def verify_isolation() -> int:
         try:
             password = decrypt_secret(r["db_password_encrypted"])
             ssl_mode = r["db_ssl_mode"] or "prefer"
-            ssl_arg = "require" if ssl_mode in {"require", "verify-ca", "verify-full"} else None
+            from app.core.tenancy import build_asyncpg_ssl_arg
+
+            ca_pem = decrypt_secret(r["db_ca_cert_encrypted"]) if r.get("db_ca_cert_encrypted") else None
+            ssl_arg = build_asyncpg_ssl_arg(ssl_mode, ca_pem)
             conn = await asyncpg.connect(
                 host=direct_host,
                 port=direct_port,
@@ -657,7 +663,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_prov.add_argument(
         "--type",
         dest="institution_type",
-        choices=["K12", "COLLEGE", "MULTI_CAMPUS"],
+        choices=[
+            "K12",
+            "K12_SCHOOL",
+            "COLLEGE",
+            "COLLEGE_UNIVERSITY",
+            "MULTI_CAMPUS",
+            "MULTI_CAMPUS_GROUP",
+            "TRAINING_INSTITUTE",
+            "KINDERGARTEN_NURSERY",
+        ],
         default="K12",
     )
     p_prov.add_argument(

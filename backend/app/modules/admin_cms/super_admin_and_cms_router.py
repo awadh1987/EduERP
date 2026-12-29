@@ -29,6 +29,7 @@ from app.core.security import (
     decode_jwt_token,
     hash_password,
     is_token_revoked,
+    is_user_token_invalidated_by_password_change,
     require_permission,
     verify_cookie_csrf,
 )
@@ -49,6 +50,7 @@ from app.core.tenancy import (
     PUBLIC_DIRECTORY_CACHE_KEY,
     ControlSessionLocal,
     TenantContext,
+    build_tenant_db_uri,
     decrypt_secret,
     encrypt_secret,
     get_tenant_db,
@@ -110,6 +112,13 @@ async def require_platform_super_admin(
                     detail="Platform admin session has been revoked.",
                 )
             user_id = str(claims.get("sub") or "")
+            if user_id and await is_user_token_invalidated_by_password_change(
+                "platform", user_id, int(claims.get("iat") or 0)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Platform admin session was invalidated by a password change.",
+                )
             async with ControlSessionLocal() as ctrl_db:
                 row = (
                     await ctrl_db.execute(
@@ -257,9 +266,8 @@ async def _propagate_tenant_identity_to_isolated_db(
     updated_tables: list[str] = []
     try:
         plain_pwd = decrypt_secret(tenant_row["db_password_encrypted"])
-        tenant_db_uri = (
-            f"postgresql+asyncpg://{tenant_row['db_user']}:{plain_pwd}"
-            f"@{tenant_row['db_host']}:{tenant_row['db_port']}/{tenant_row['db_name']}"
+        tenant_db_uri = build_tenant_db_uri(
+            tenant_row["db_user"], plain_pwd, tenant_row["db_host"], tenant_row["db_port"], tenant_row["db_name"]
         )
         tctx = TenantContext(
             tenant_id=tenant_row["id"],
@@ -1060,6 +1068,21 @@ async def upload_media_asset(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported file extension '{ext}'. Allowed: {sorted(ALLOWED_MEDIA_EXTENSIONS)}",
         )
+    # SCH-HIGH-002: Enforce magic-byte validation & strict SVG XSS sanitization before writing to disk.
+    try:
+        from app.modules.branding.asset_security import _verify_binary_magic_bytes, sanitize_svg_bytes
+
+        if ext == ".svg":
+            raw_bytes = sanitize_svg_bytes(raw_bytes)
+        elif ext in {".png", ".jpg", ".jpeg", ".webp", ".ico"}:
+            _verify_binary_magic_bytes(raw_bytes, ".jpg" if ext == ".jpeg" else ext)
+        elif ext == ".pdf" and not raw_bytes.startswith(b"%PDF-"):
+            raise ValueError("File bytes do not match PDF signature.")
+        elif ext in {".docx", ".xlsx"} and not raw_bytes.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+            raise ValueError("File bytes do not match OOXML ZIP signature.")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
     stored_name = f"{uuid.uuid4().hex[:12]}{ext}"
 
     media_root_resolved = MEDIA_ROOT.resolve()
@@ -1646,9 +1669,8 @@ async def patch_super_admin_tenant_policy(
     # Best-effort sync to isolated tenant DB `institution_workspace_settings`
     try:
         plain_pwd = decrypt_secret(current["db_password_encrypted"])
-        tenant_db_uri = (
-            f"postgresql+asyncpg://{current['db_user']}:{plain_pwd}"
-            f"@{current['db_host']}:{current['db_port']}/{current['db_name']}"
+        tenant_db_uri = build_tenant_db_uri(
+            current["db_user"], plain_pwd, current["db_host"], current["db_port"], current["db_name"]
         )
         tctx = TenantContext(
             tenant_id=current["id"],
@@ -2134,9 +2156,8 @@ async def super_admin_upload_tenant_brand_asset(
     doc_branding_synced_cols = {"official_stamp_url", "principal_signature_url", "accountant_signature_url"}
     try:
         plain_pwd = decrypt_secret(tenant_row["db_password_encrypted"])
-        tenant_db_uri = (
-            f"postgresql+asyncpg://{tenant_row['db_user']}:{plain_pwd}"
-            f"@{tenant_row['db_host']}:{tenant_row['db_port']}/{tenant_row['db_name']}"
+        tenant_db_uri = build_tenant_db_uri(
+            tenant_row["db_user"], plain_pwd, tenant_row["db_host"], tenant_row["db_port"], tenant_row["db_name"]
         )
         tctx = TenantContext(
             tenant_id=tenant_row["id"],
@@ -2779,10 +2800,7 @@ async def impersonate_tenant_admin(
             raise HTTPException(status_code=409, detail=f"Tenant is {row['status']}, must be ACTIVE to open.")
 
         plain_pwd = decrypt_secret(row["db_password_encrypted"])
-        db_uri = (
-            f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
-            f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
-        )
+        db_uri = build_tenant_db_uri(row["db_user"], plain_pwd, row["db_host"], row["db_port"], row["db_name"])
         t_ctx = TenantContext(
             tenant_id=row["id"],
             slug=row["slug"],
@@ -2892,10 +2910,7 @@ async def verify_tenant_isolation(
         raise HTTPException(status_code=404, detail="Tenant not found.")
 
     plain_pwd = decrypt_secret(row["db_password_encrypted"])
-    db_uri = (
-        f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
-        f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
-    )
+    db_uri = build_tenant_db_uri(row["db_user"], plain_pwd, row["db_host"], row["db_port"], row["db_name"])
     t_ctx = TenantContext(
         tenant_id=row["id"],
         slug=row["slug"],

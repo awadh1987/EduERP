@@ -3091,7 +3091,13 @@ def _render_html_to_pdf_or_html(html: str, filename: str) -> Response:
     try:
         import weasyprint  # type: ignore[import-untyped]
 
-        pdf_bytes = weasyprint.HTML(string=html).write_pdf()
+        def _data_only_fetcher(url: str) -> dict[str, Any]:
+            # SCH-HIGH-003: Block all local file:// and outbound http(s):// fetches during PDF rendering.
+            if url.startswith("data:"):
+                return weasyprint.default_url_fetcher(url)
+            raise ValueError(f"Blocked disallowed URL fetch in PDF rendering: {url[:60]!r}")
+
+        pdf_bytes = weasyprint.HTML(string=html, url_fetcher=_data_only_fetcher).write_pdf()
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",

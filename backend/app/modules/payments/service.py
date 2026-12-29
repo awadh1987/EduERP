@@ -13,6 +13,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -32,6 +33,7 @@ from app.core.state_machines import (
 from app.core.tenancy import (
     ControlSessionLocal,
     TenantContext,
+    build_tenant_db_uri,
     decrypt_secret,
     encrypt_secret,
     get_tenant_sessionmaker,
@@ -1014,27 +1016,39 @@ async def process_saas_payment_webhook(
 
     payload_sha = hashlib.sha256(raw_body).hexdigest()
     if verified.status != "SUCCEEDED":
-        await ctrl_db.execute(
-            text(
-                """
-                INSERT INTO saas_webhook_events (
-                    provider, event_id, event_type, signature_verified,
-                    processing_status, payload_sha256, payload_json
-                )
-                VALUES (
-                    :prov, :eid, :etype, TRUE,
-                    'PROCESSED', :sha, CAST(:payload AS jsonb)
-                )
-                """
-            ),
-            {
-                "prov": norm_provider,
-                "eid": verified.event_id,
-                "etype": verified.event_type or "webhook.ignored",
-                "sha": payload_sha,
-                "payload": json.dumps(verified.raw_payload),
-            },
-        )
+        inserted_evt = (
+            await ctrl_db.execute(
+                text(
+                    """
+                    INSERT INTO saas_webhook_events (
+                        provider, event_id, event_type, signature_verified,
+                        processing_status, payload_sha256, payload_json
+                    )
+                    VALUES (
+                        :prov, :eid, :etype, TRUE,
+                        'PROCESSED', :sha, CAST(:payload AS jsonb)
+                    )
+                    ON CONFLICT (provider, event_id) DO NOTHING
+                    RETURNING id::text
+                    """
+                ),
+                {
+                    "prov": norm_provider,
+                    "eid": verified.event_id,
+                    "etype": verified.event_type or "webhook.ignored",
+                    "sha": payload_sha,
+                    "payload": json.dumps(verified.raw_payload),
+                },
+            )
+        ).scalar_one_or_none()
+        if not inserted_evt:
+            return {
+                "status": "DUPLICATE_IGNORED",
+                "idempotent_replay": True,
+                "provider": norm_provider,
+                "event_id": verified.event_id,
+                "payment_id": None,
+            }
         await ctrl_db.commit()
         return {
             "status": "ACKNOWLEDGED_NON_FINAL",
@@ -1108,30 +1122,42 @@ async def process_saas_payment_webhook(
         )
     ).mappings().one()
 
-    await ctrl_db.execute(
-        text(
-            """
-            INSERT INTO saas_webhook_events (
-                provider, event_id, event_type, invoice_id, tenant_id, payment_id,
-                signature_verified, processing_status, payload_sha256, payload_json
-            )
-            VALUES (
-                :prov, :eid, :etype, CAST(:iid AS uuid), CAST(:tid AS uuid), CAST(:pid AS uuid),
-                TRUE, 'PROCESSED', :sha, CAST(:payload AS jsonb)
-            )
-            """
-        ),
-        {
-            "prov": norm_provider,
-            "eid": verified.event_id,
-            "etype": verified.event_type or "payment.succeeded",
-            "iid": inv["id"],
-            "tid": inv["tenant_id"],
-            "pid": payment_row["id"],
-            "sha": payload_sha,
-            "payload": json.dumps(verified.raw_payload),
-        },
-    )
+    inserted_saas_evt = (
+        await ctrl_db.execute(
+            text(
+                """
+                INSERT INTO saas_webhook_events (
+                    provider, event_id, event_type, invoice_id, tenant_id, payment_id,
+                    signature_verified, processing_status, payload_sha256, payload_json
+                )
+                VALUES (
+                    :prov, :eid, :etype, CAST(:iid AS uuid), CAST(:tid AS uuid), CAST(:pid AS uuid),
+                    TRUE, 'PROCESSED', :sha, CAST(:payload AS jsonb)
+                )
+                ON CONFLICT (provider, event_id) DO NOTHING
+                RETURNING id::text
+                """
+            ),
+            {
+                "prov": norm_provider,
+                "eid": verified.event_id,
+                "etype": verified.event_type or "payment.succeeded",
+                "iid": inv["id"],
+                "tid": inv["tenant_id"],
+                "pid": payment_row["id"],
+                "sha": payload_sha,
+                "payload": json.dumps(verified.raw_payload),
+            },
+        )
+    ).scalar_one_or_none()
+    if not inserted_saas_evt:
+        await ctrl_db.rollback()
+        return {
+            "status": "DUPLICATE_IGNORED",
+            "idempotent_replay": True,
+            "provider": norm_provider,
+            "event_id": verified.event_id,
+        }
 
     settlement = await _settle_saas_invoice_and_unlock_tenant(
         ctrl_db,
@@ -1309,8 +1335,12 @@ async def verify_saas_bank_transfer_slip(
             },
         )
         await ctrl_db.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "Failed to enqueue SaaS payment receipt notification for payment_id=%s: %s",
+            payment_id,
+            exc,
+        )
 
     return {
         "payment_id": payment_id,
@@ -2052,10 +2082,7 @@ async def resolve_tenant_by_slug(tenant_slug: str) -> TenantContext:
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="School tenant not found.")
     plain_pwd = decrypt_secret(row["db_password_encrypted"])
-    db_uri = (
-        f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
-        f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
-    )
+    db_uri = build_tenant_db_uri(row["db_user"], plain_pwd, row["db_host"], row["db_port"], row["db_name"])
     return TenantContext(
         tenant_id=row["id"],
         slug=row["slug"],
@@ -2159,28 +2186,40 @@ async def process_tenant_payment_webhook(
     payload_sha = hashlib.sha256(raw_body).hexdigest()
 
     if verified.status != "SUCCEEDED":
-        await db.execute(
-            text(
-                """
-                INSERT INTO tenant_payment_webhook_events (
-                    provider, event_id, event_type, payment_purpose,
-                    signature_verified, processing_status, payload_sha256, payload_json
-                )
-                VALUES (
-                    :prov, :eid, :etype, :purpose,
-                    TRUE, 'PROCESSED', :sha, CAST(:payload AS jsonb)
-                )
-                """
-            ),
-            {
-                "prov": norm_provider,
-                "eid": verified.event_id,
-                "etype": verified.event_type or "payment.non_final",
-                "purpose": purpose,
-                "sha": payload_sha,
-                "payload": json.dumps(verified.raw_payload),
-            },
-        )
+        inserted_tevt = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO tenant_payment_webhook_events (
+                        provider, event_id, event_type, payment_purpose,
+                        signature_verified, processing_status, payload_sha256, payload_json
+                    )
+                    VALUES (
+                        :prov, :eid, :etype, :purpose,
+                        TRUE, 'PROCESSED', :sha, CAST(:payload AS jsonb)
+                    )
+                    ON CONFLICT (provider, event_id) DO NOTHING
+                    RETURNING id::text
+                    """
+                ),
+                {
+                    "prov": norm_provider,
+                    "eid": verified.event_id,
+                    "etype": verified.event_type or "payment.non_final",
+                    "purpose": purpose,
+                    "sha": payload_sha,
+                    "payload": json.dumps(verified.raw_payload),
+                },
+            )
+        ).scalar_one_or_none()
+        if not inserted_tevt:
+            return {
+                "status": "DUPLICATE_IGNORED",
+                "idempotent_replay": True,
+                "tenant_slug": tenant.slug,
+                "provider": norm_provider,
+                "event_id": verified.event_id,
+            }
         await db.commit()
         return {
             "status": "ACKNOWLEDGED_NON_FINAL",
@@ -2336,33 +2375,46 @@ async def process_tenant_payment_webhook(
                     },
                 )
             ).mappings().one()
-            await db.execute(
-                text(
-                    """
-                    INSERT INTO tenant_payment_webhook_events (
-                        provider, event_id, event_type, payment_purpose,
-                        student_id, invoice_id, receipt_id, journal_entry_id,
-                        signature_verified, processing_status, payload_sha256, payload_json
-                    )
-                    VALUES (
-                        :prov, :eid, :etype, :purpose,
-                        CAST(:sid AS uuid), CAST(:iid AS uuid), NULL, CAST(:jeid AS uuid),
-                        TRUE, 'SUSPENSE', :sha, CAST(:payload AS jsonb)
-                    )
-                    """
-                ),
-                {
-                    "prov": norm_provider,
-                    "eid": verified.event_id,
-                    "etype": verified.event_type or "payment.succeeded",
-                    "purpose": purpose,
-                    "sid": student_id,
-                    "iid": invoice_id,
-                    "jeid": je_id,
-                    "sha": payload_sha,
-                    "payload": json.dumps(verified.raw_payload),
-                },
-            )
+            inserted_susp_evt = (
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO tenant_payment_webhook_events (
+                            provider, event_id, event_type, payment_purpose,
+                            student_id, invoice_id, receipt_id, journal_entry_id,
+                            signature_verified, processing_status, payload_sha256, payload_json
+                        )
+                        VALUES (
+                            :prov, :eid, :etype, :purpose,
+                            CAST(:sid AS uuid), CAST(:iid AS uuid), NULL, CAST(:jeid AS uuid),
+                            TRUE, 'SUSPENSE', :sha, CAST(:payload AS jsonb)
+                        )
+                        ON CONFLICT (provider, event_id) DO NOTHING
+                        RETURNING id::text
+                        """
+                    ),
+                    {
+                        "prov": norm_provider,
+                        "eid": verified.event_id,
+                        "etype": verified.event_type or "payment.succeeded",
+                        "purpose": purpose,
+                        "sid": student_id,
+                        "iid": invoice_id,
+                        "jeid": je_id,
+                        "sha": payload_sha,
+                        "payload": json.dumps(verified.raw_payload),
+                    },
+                )
+            ).scalar_one_or_none()
+            if not inserted_susp_evt:
+                await db.rollback()
+                return {
+                    "status": "DUPLICATE_IGNORED",
+                    "idempotent_replay": True,
+                    "tenant_slug": tenant.slug,
+                    "provider": norm_provider,
+                    "event_id": verified.event_id,
+                }
             await db.commit()
             return {
                 "status": "ROUTED_TO_SUSPENSE",
@@ -2575,34 +2627,47 @@ async def process_tenant_payment_webhook(
         gl_balanced = gl_spec["balanced"]
     je_id = gl_entry["journal_entry_id"]
 
-    await db.execute(
-        text(
-            """
-            INSERT INTO tenant_payment_webhook_events (
-                provider, event_id, event_type, payment_purpose,
-                student_id, invoice_id, receipt_id, journal_entry_id,
-                signature_verified, processing_status, payload_sha256, payload_json
-            )
-            VALUES (
-                :prov, :eid, :etype, :purpose,
-                CAST(:sid AS uuid), CAST(:iid AS uuid), CAST(:rid AS uuid), CAST(:jeid AS uuid),
-                TRUE, 'PROCESSED', :sha, CAST(:payload AS jsonb)
-            )
-            """
-        ),
-        {
-            "prov": norm_provider,
-            "eid": verified.event_id,
-            "etype": verified.event_type or "payment.succeeded",
-            "purpose": purpose,
-            "sid": student_id,
-            "iid": invoice_id,
-            "rid": receipt_id,
-            "jeid": je_id,
-            "sha": payload_sha,
-            "payload": json.dumps(verified.raw_payload),
-        },
-    )
+    inserted_proc_evt = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO tenant_payment_webhook_events (
+                    provider, event_id, event_type, payment_purpose,
+                    student_id, invoice_id, receipt_id, journal_entry_id,
+                    signature_verified, processing_status, payload_sha256, payload_json
+                )
+                VALUES (
+                    :prov, :eid, :etype, :purpose,
+                    CAST(:sid AS uuid), CAST(:iid AS uuid), CAST(:rid AS uuid), CAST(:jeid AS uuid),
+                    TRUE, 'PROCESSED', :sha, CAST(:payload AS jsonb)
+                )
+                ON CONFLICT (provider, event_id) DO NOTHING
+                RETURNING id::text
+                """
+            ),
+            {
+                "prov": norm_provider,
+                "eid": verified.event_id,
+                "etype": verified.event_type or "payment.succeeded",
+                "purpose": purpose,
+                "sid": student_id,
+                "iid": invoice_id,
+                "rid": receipt_id,
+                "jeid": je_id,
+                "sha": payload_sha,
+                "payload": json.dumps(verified.raw_payload),
+            },
+        )
+    ).scalar_one_or_none()
+    if not inserted_proc_evt:
+        await db.rollback()
+        return {
+            "status": "DUPLICATE_IGNORED",
+            "idempotent_replay": True,
+            "tenant_slug": tenant.slug,
+            "provider": norm_provider,
+            "event_id": verified.event_id,
+        }
     await db.commit()
 
     return {

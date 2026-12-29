@@ -22,3 +22,17 @@ celerybeat-schedule*
 backups/
 *.sql.gz
 *.dump
+
+# Audit artifacts, backups & secret/key materials
+COMPREHENSIVE-SYSTEM-AUDIT/
+remediation-backups/
+*.bak
+*.dump.enc
+*.tar.gz.enc
+*.sha256
+*.jks
+*.keystore
+*.pem
+*.key
+*.pfx
+*.p12

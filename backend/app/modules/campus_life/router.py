@@ -342,8 +342,32 @@ async def canteen_pos_wallet_checkout(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> dict[str, Any]:
     assert_module_enabled(tenant.enabled_modules, "canteen_wallet")
-    if not _UUID_V4_RE.match(idempotency_key.strip()):
+    cleaned_ikey = idempotency_key.strip()
+    if not _UUID_V4_RE.match(cleaned_ikey):
         raise HTTPException(status_code=422, detail="Idempotency-Key must be a valid UUIDv4.")
+
+    # Idempotency check BEFORE locking or mutating wallet balance (SCH-HIGH-010)
+    existing_tx = (
+        await db.execute(
+            text(
+                """
+                SELECT id::text AS id, tx_type, amount, idempotency_key
+                FROM canteen_pos_transactions
+                WHERE idempotency_key = :ikey
+                LIMIT 1
+                """
+            ),
+            {"ikey": cleaned_ikey},
+        )
+    ).mappings().first()
+    if existing_tx:
+        return {
+            "id": existing_tx["id"],
+            "tx_type": existing_tx["tx_type"],
+            "amount": float(existing_tx["amount"]),
+            "idempotency_key": existing_tx["idempotency_key"],
+            "idempotent_replay": True,
+        }
 
     wallet = (
         await db.execute(
@@ -353,6 +377,7 @@ async def canteen_pos_wallet_checkout(
                        liability_gl_code, is_frozen, currency_code
                 FROM student_wallets
                 WHERE student_id = CAST(:sid AS uuid)
+                FOR UPDATE
                 """
             ),
             {"sid": str(body.student_id)},
@@ -370,9 +395,26 @@ async def canteen_pos_wallet_checkout(
     allergies = list(health["allergies_json"]) if health and health["allergies_json"] else []
 
     if body.tx_type == "PURCHASE":
+        daily_spent_today = float(
+            (
+                await db.execute(
+                    text(
+                        """
+                        SELECT COALESCE(SUM(amount), 0)
+                        FROM canteen_pos_transactions
+                        WHERE wallet_id = CAST(:wid AS uuid)
+                          AND tx_type = 'PURCHASE'
+                          AND created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'UTC')
+                        """
+                    ),
+                    {"wid": wallet["id"]},
+                )
+            ).scalar_one()
+            or 0.0
+        )
         check = evaluate_canteen_pos_checkout(
             wallet_balance=float(wallet["balance_amount"]),
-            daily_spent_today=0.0,
+            daily_spent_today=daily_spent_today,
             daily_spend_cap=float(wallet["daily_spend_cap"]),
             is_frozen=bool(wallet["is_frozen"]),
             student_allergies=allergies,
@@ -392,18 +434,35 @@ async def canteen_pos_wallet_checkout(
     )
 
     delta = body.amount if body.tx_type == "TOPUP" else -body.amount
-    await db.execute(
-        text(
-            """
-            UPDATE student_wallets
-            SET balance_amount = balance_amount + :delta,
-                liability_gl_code = :liab,
-                updated_at = NOW()
-            WHERE id = CAST(:wid AS uuid)
-            """
-        ),
-        {"delta": delta, "liab": liab_code, "wid": wallet["id"]},
-    )
+    if body.tx_type == "PURCHASE":
+        upd_res = await db.execute(
+            text(
+                """
+                UPDATE student_wallets
+                SET balance_amount = balance_amount + :delta,
+                    liability_gl_code = :liab,
+                    updated_at = NOW()
+                WHERE id = CAST(:wid AS uuid)
+                  AND balance_amount >= :amt
+                """
+            ),
+            {"delta": delta, "liab": liab_code, "wid": wallet["id"], "amt": body.amount},
+        )
+        if upd_res.rowcount == 0:
+            raise HTTPException(status_code=409, detail="Insufficient wallet balance.")
+    else:
+        await db.execute(
+            text(
+                """
+                UPDATE student_wallets
+                SET balance_amount = balance_amount + :delta,
+                    liability_gl_code = :liab,
+                    updated_at = NOW()
+                WHERE id = CAST(:wid AS uuid)
+                """
+            ),
+            {"delta": delta, "liab": liab_code, "wid": wallet["id"]},
+        )
     tx_row = (
         await db.execute(
             text(

@@ -730,28 +730,6 @@ async def delete_self_avatar(request: Request) -> dict[str, Any]:
     return {"status": "avatar_deleted", "avatar_url": None, "file_removed": deleted_file}
 
 
-@users_router.delete("/me/avatar")
-async def delete_self_avatar(
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    tenant: TenantContext = Depends(resolve_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
-) -> dict[str, Any]:
-    deleted_file = delete_stored_avatar_file(
-        tenant_slug=tenant.slug,
-        avatar_url=current_user.avatar_url,
-    )
-    await db.execute(
-        text("UPDATE users SET avatar_url = NULL, updated_at = NOW() WHERE id = CAST(:uid AS uuid)"),
-        {"uid": current_user.user_id},
-    )
-    await db.commit()
-    return {
-        "status": "avatar_deleted",
-        "avatar_url": None,
-        "file_removed": deleted_file,
-    }
-
-
 @users_router.post("/me/change-password")
 async def self_change_password(
     payload: SelfChangePasswordPayload,

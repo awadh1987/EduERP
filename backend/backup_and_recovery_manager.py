@@ -88,6 +88,8 @@ def encrypt_file_aes256(src_path: Path, dst_enc_path: Path) -> str:
             "-aes-256-cbc",
             "-salt",
             "-pbkdf2",
+            "-iter",
+            "100000",
             "-in",
             str(src_path),
             "-out",
@@ -106,9 +108,42 @@ def encrypt_file_aes256(src_path: Path, dst_enc_path: Path) -> str:
     return checksum
 
 
-def decrypt_file_aes256(src_enc_path: Path, dst_path: Path) -> None:
+def _safe_extract_tar(
+    tar: tarfile.TarFile,
+    dest: Path,
+    *,
+    expected_top_dir: str | None = None,
+) -> None:
+    """Safely validates every tar member against traversal/symlink attacks before extraction (SCH-CRIT-007)."""
+    dest_resolved = dest.resolve()
+    members = tar.getmembers()
+    for member in members:
+        name = member.name.replace("\\", "/")
+        if not name or name.startswith("/") or "\x00" in name:
+            raise ValueError(f"Unsafe tar member path rejected: {member.name!r}")
+        parts = Path(name).parts
+        if any(part == ".." for part in parts):
+            raise ValueError(f"Tar path traversal member rejected: {member.name!r}")
+        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+            raise ValueError(f"Unsafe tar member type (link/device/fifo) rejected: {member.name!r}")
+        if expected_top_dir and parts and parts[0] != expected_top_dir:
+            raise ValueError(
+                f"Tar member {member.name!r} escapes expected tenant directory {expected_top_dir!r}"
+            )
+        target_path = (dest_resolved / name).resolve()
+        if not target_path.is_relative_to(dest_resolved):
+            raise ValueError(f"Tar member resolves outside destination root: {member.name!r}")
+    tar.extractall(path=dest_resolved, members=members, filter="data")
+
+
+def decrypt_file_aes256(src_enc_path: Path, dst_path: Path, *, require_checksum: bool = True) -> None:
     sha_sidecar = src_enc_path.with_suffix(src_enc_path.suffix + ".sha256")
-    if sha_sidecar.exists():
+    if not sha_sidecar.exists():
+        if require_checksum:
+            raise RuntimeError(
+                f"Missing required SHA-256 sidecar for encrypted backup: {sha_sidecar.name}"
+            )
+    else:
         raw_sidecar = sha_sidecar.read_text(encoding="utf-8").strip()
         expected = raw_sidecar.split()[0].strip() if raw_sidecar else ""
         actual = sha256_file(src_enc_path)
@@ -120,24 +155,52 @@ def decrypt_file_aes256(src_enc_path: Path, dst_path: Path) -> None:
     passphrase = _get_passphrase()
     env = os.environ.copy()
     env["BACKUP_OPENSSL_PASS"] = passphrase
-    subprocess.run(
-        [
-            "openssl",
-            "enc",
-            "-d",
-            "-aes-256-cbc",
-            "-pbkdf2",
-            "-in",
-            str(src_enc_path),
-            "-out",
-            str(dst_path),
-            "-pass",
-            "env:BACKUP_OPENSSL_PASS",
-        ],
-        env=env,
-        check=True,
-        capture_output=True,
-    )
+    try:
+        subprocess.run(
+            [
+                "openssl",
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-iter",
+                "100000",
+                "-in",
+                str(src_enc_path),
+                "-out",
+                str(dst_path),
+                "-pass",
+                "env:BACKUP_OPENSSL_PASS",
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "PBKDF2 100k decrypt failed for %s; falling back to legacy 10k iterations.",
+            src_enc_path.name,
+        )
+        subprocess.run(
+            [
+                "openssl",
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-in",
+                str(src_enc_path),
+                "-out",
+                str(dst_path),
+                "-pass",
+                "env:BACKUP_OPENSSL_PASS",
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
 
 
 def pg_dump_to_encrypted(
@@ -150,31 +213,39 @@ def pg_dump_to_encrypted(
     out_enc_path: Path,
 ) -> dict[str, Any]:
     out_enc_path.parent.mkdir(parents=True, exist_ok=True)
-    raw_dump = out_enc_path.with_suffix("")
-
     env = os.environ.copy()
     env["PGPASSWORD"] = db_password
 
-    subprocess.run(
-        [
-            "pg_dump",
-            "-h",
-            host,
-            "-p",
-            str(port),
-            "-U",
-            db_user,
-            "-Fc",
-            "-Z",
-            "6",
-            "-f",
-            str(raw_dump),
-            db_name,
-        ],
-        env=env,
-        check=True,
-    )
-    checksum = encrypt_file_aes256(raw_dump, out_enc_path)
+    # Stage plaintext dump outside BACKUP_ROOT in a private 0700 temp dir with guaranteed cleanup (SCH-CRIT-008).
+    with tempfile.TemporaryDirectory(prefix="eduerp_pgdump_") as tmp_dir:
+        raw_dump = Path(tmp_dir) / out_enc_path.with_suffix("").name
+        try:
+            subprocess.run(
+                [
+                    "pg_dump",
+                    "-h",
+                    host,
+                    "-p",
+                    str(port),
+                    "-U",
+                    db_user,
+                    "-Fc",
+                    "-Z",
+                    "6",
+                    "-f",
+                    str(raw_dump),
+                    db_name,
+                ],
+                env=env,
+                check=True,
+            )
+            if raw_dump.exists():
+                os.chmod(raw_dump, 0o600)
+            checksum = encrypt_file_aes256(raw_dump, out_enc_path)
+            if out_enc_path.exists():
+                os.chmod(out_enc_path, 0o600)
+        finally:
+            raw_dump.unlink(missing_ok=True)
     return {
         "file": out_enc_path.name,
         "size_bytes": out_enc_path.stat().st_size,
@@ -190,11 +261,18 @@ def archive_school_media(slug: str, out_enc_path: Path, media_root: Path | None 
         return None
 
     out_enc_path.parent.mkdir(parents=True, exist_ok=True)
-    raw_tar = out_enc_path.with_suffix("")
-    with tarfile.open(raw_tar, "w:gz") as tar:
-        tar.add(school_media_dir, arcname=slug)
-
-    checksum = encrypt_file_aes256(raw_tar, out_enc_path)
+    with tempfile.TemporaryDirectory(prefix="eduerp_media_") as tmp_dir:
+        raw_tar = Path(tmp_dir) / out_enc_path.with_suffix("").name
+        try:
+            with tarfile.open(raw_tar, "w:gz") as tar:
+                tar.add(school_media_dir, arcname=slug)
+            if raw_tar.exists():
+                os.chmod(raw_tar, 0o600)
+            checksum = encrypt_file_aes256(raw_tar, out_enc_path)
+            if out_enc_path.exists():
+                os.chmod(out_enc_path, 0o600)
+        finally:
+            raw_tar.unlink(missing_ok=True)
     return {
         "file": out_enc_path.name,
         "size_bytes": out_enc_path.stat().st_size,
@@ -363,7 +441,7 @@ async def backup_full_system(
                     SELECT slug, name_en, db_host, db_port, db_name, db_user,
                            db_password_encrypted, schema_version
                     FROM tenants
-                    WHERE status = 'ACTIVE'
+                    WHERE status NOT IN ('ARCHIVED', 'DELETED')
                     ORDER BY slug ASC
                     """
                 )
@@ -791,7 +869,7 @@ async def restore_school_from_bundle(
             decrypt_file_aes256(media_enc_files[0], temp_tar)
             MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
             with tarfile.open(temp_tar, "r:gz") as tar:
-                tar.extractall(path=MEDIA_ROOT)
+                _safe_extract_tar(tar, MEDIA_ROOT, expected_top_dir=slug)
         finally:
             temp_tar.unlink(missing_ok=True)
 
@@ -835,7 +913,7 @@ async def restore_full_system(system_bundle_dir: Path) -> None:
                 "--if-exists",
                 "--no-owner",
                 "-d",
-                "erp_control_plane",
+                (urlparse(settings.CONTROL_DATABASE_URL.replace("+asyncpg", "")).path.lstrip("/") or "erp_control_plane"),
                 str(temp_ctrl),
             ],
             env=env,
@@ -912,7 +990,8 @@ def main() -> None:
                 sync_res = sync_backups_to_offsite(prune_remote=True)
                 print(f"[OFFSITE] {sync_res}")
             except Exception as exc:
-                print(f"[OFFSITE WARN] {exc}", file=sys.stderr)
+                print(f"[OFFSITE ERROR] {exc}", file=sys.stderr)
+                sys.exit(1)
     elif args.cmd == "backup-school":
         _run_cli_async(backup_single_school(slug=args.slug, tier=args.tier))
     elif args.cmd == "verify-backup":

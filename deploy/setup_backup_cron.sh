@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Automated GFS Encrypted Backup, Weekly Disk Cleanup & Off-Site S3/R2 Mirror Cron Installer
-REPO_DIR="${1:-/opt/school-erp-saas}"
+REPO_DIR="${1:-/opt/school-erp}"
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 BACKUP_SCRIPT="${REPO_DIR}/backend/backup_and_recovery_manager.py"
 OFFSITE_SCRIPT="${REPO_DIR}/backend/offsite_s3_r2_sync.py"
-BACKUP_DIR="/var/backups/school-erp"
+BACKUP_DIR="/opt/school-erp/backups"
 
 mkdir -p "${BACKUP_DIR}" /var/log
 chmod 700 "${BACKUP_DIR}"

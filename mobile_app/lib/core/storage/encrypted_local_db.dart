@@ -136,7 +136,11 @@ class EncryptedSchoolErpVault {
     required this.tenantSlug,
     this.config = const LocalVaultEncryptionConfig(),
     SecureVaultKeyManager? keyManager,
-  }) : _keyManager = keyManager ?? SecureVaultKeyManager();
+  }) : _keyManager = keyManager ??
+            SecureVaultKeyManager(
+              keyAlias:
+                  'school_erp_sqlcipher_key_${tenantSlug.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}_v1',
+            );
 
   final String tenantSlug;
   final LocalVaultEncryptionConfig config;
@@ -144,7 +148,11 @@ class EncryptedSchoolErpVault {
 
   /// Opens an isolated, tenant-scoped SQLCipher database file inside app private storage.
   Future<QueryExecutor> openEncryptedExecutor() async {
-    assert(config.isCompliant, 'SQLCipher config must enforce >=4096 page size, >=256000 KDF iterations, and 256-bit key.');
+    if (!config.isCompliant) {
+      throw StateError(
+        'SQLCipher config must enforce >=4096 page size, >=256000 KDF iterations, and 256-bit key.',
+      );
+    }
     if (Platform.isAndroid) {
       open.overrideFor(OperatingSystem.android, openCipherOnAndroid);
     }
@@ -165,6 +173,10 @@ class EncryptedSchoolErpVault {
         rawDb.execute('PRAGMA kdf_iter = ${config.kdfIterations};');
         rawDb.execute('PRAGMA cipher_hmac_algorithm = ${config.hmacAlgorithm};');
         rawDb.execute('PRAGMA cipher_kdf_algorithm = ${config.kdfAlgorithm};');
+        final cipherRows = rawDb.select('PRAGMA cipher_version;');
+        if (cipherRows.isEmpty || (cipherRows.first.values.first?.toString() ?? '').isEmpty) {
+          throw StateError('SQLCipher encryption runtime is unavailable; refusing to open plaintext DB.');
+        }
         rawDb.execute('PRAGMA foreign_keys = ON;');
         rawDb.execute('PRAGMA journal_mode = WAL;');
       },

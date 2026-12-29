@@ -30,16 +30,20 @@ function isApexPlatformHost(host: string): boolean {
 }
 
 function extractSlugFromHost(host: string, explicitSlug: string | null): string | null {
-  if (explicitSlug && explicitSlug.trim()) {
-    return explicitSlug.trim().toLowerCase();
-  }
   const clean = (host || "").split(",")[0].trim().toLowerCase().split(":")[0];
   const base = getBaseDomain();
+  const isLocalHost = clean === "localhost" || clean === "127.0.0.1";
+  if (isApexPlatformHost(clean)) {
+    return null;
+  }
   if (clean.endsWith(`.${base}`)) {
     const sub = clean.slice(0, -(base.length + 1));
     if (sub && !sub.includes(".")) {
       return sub;
     }
+  }
+  if (isLocalHost && explicitSlug && explicitSlug.trim()) {
+    return explicitSlug.trim().toLowerCase();
   }
   return null;
 }
@@ -47,7 +51,7 @@ function extractSlugFromHost(host: string, explicitSlug: string | null): string 
 export async function generateMetadata(): Promise<Metadata> {
   const hdrs = await headers();
   const host = hdrs.get("x-forwarded-host") || hdrs.get("host") || "";
-  if (isApexPlatformHost(host) && !hdrs.get("x-tenant-slug")) {
+  if (isApexPlatformHost(host)) {
     return {
       title: "سحابة التعليم المؤسسي | EduCloud ERP",
     };
@@ -67,7 +71,7 @@ export default async function DashboardPage() {
   const explicitSlug = hdrs.get("x-tenant-slug");
 
   // Defense-in-depth: never render a school control panel on the root platform domain
-  if (isApexPlatformHost(host) && !explicitSlug) {
+  if (isApexPlatformHost(host)) {
     redirect(`https://${getBaseDomain()}/login`);
   }
 

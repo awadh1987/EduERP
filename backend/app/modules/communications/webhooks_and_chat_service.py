@@ -126,36 +126,10 @@ WEBHOOK_BACKOFF_SCHEDULE_SECONDS = (30, 120, 480, 1920, 3600)
 # 1. Pure Webhook Security, Signing & Retry Helpers
 # ------------------------------------------------------------------
 def validate_webhook_target_url(url: str) -> str:
-    """Enforces HTTPS-only public destinations and blocks localhost/private/link-local SSRF targets."""
-    cleaned = (url or "").strip()
-    if not cleaned:
-        raise ValueError("Webhook target_url is required.")
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme.lower() != "https":
-        raise ValueError("Webhook target_url must use https:// scheme.")
-    if parsed.username or parsed.password:
-        raise ValueError("Webhook target_url must not contain embedded credentials.")
-    host = (parsed.hostname or "").strip().lower()
-    if not host:
-        raise ValueError("Webhook target_url must include a valid hostname.")
-    if host in {"localhost", "localhost.localdomain", "metadata.google.internal", "169.254.169.254"}:
-        raise ValueError(f"Blocked internal/metadata webhook host: {host}")
-    if host.endswith((".local", ".internal", ".localhost", ".lan", ".home.arpa")):
-        raise ValueError(f"Blocked private DNS suffix for webhook host: {host}")
-    try:
-        ip_obj = ipaddress.ip_address(host)
-    except ValueError:
-        ip_obj = None
-    if ip_obj is not None and (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
-    ):
-        raise ValueError(f"Blocked non-public IP address for webhook target: {host}")
-    return cleaned
+    """Enforces HTTPS-only public destinations and blocks DNS-resolved SSRF targets."""
+    from app.core.network_security import validate_outbound_http_url as _validate_url
+
+    return _validate_url(url, allow_private_lan=False, resolve_dns=True)
 
 
 def canonical_webhook_body(payload: dict[str, Any]) -> str:

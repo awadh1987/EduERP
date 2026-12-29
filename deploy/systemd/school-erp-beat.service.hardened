@@ -1,0 +1,35 @@
+[Unit]
+Description=School Education Cloud Celery Beat Scheduler (Hardened Template - SCH-MED-006)
+After=network.target postgresql.service pgbouncer.service redis-server.service
+
+[Service]
+Type=simple
+User=schoolerp
+Group=schoolerp
+WorkingDirectory=/opt/school-erp/backend
+EnvironmentFile=/opt/school-erp/backend/.env
+Environment=PYTHONPATH=/opt/school-erp/backend
+ExecStart=/opt/school-erp/.venv/bin/celery -A app.worker.celery_app beat --loglevel=info --schedule=/var/lib/school-erp/celerybeat-schedule
+Restart=always
+RestartSec=5
+
+# Note: Deploy with a single active beat instance only and remove --beat from school-erp-worker.service
+# Least-privilege sandboxing (SCH-HIGH-014 / SCH-MED-006)
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+StateDirectory=school-erp
+ReadWritePaths=/var/lib/school-erp
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target

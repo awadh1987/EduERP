@@ -278,30 +278,22 @@ export async function fetchLmsCourses(locale: "ar" | "en"): Promise<FrontendLmsC
 }
 
 export async function postLessonProgress(lessonId: string, watchedSeconds: number, completed: boolean, locale: "ar" | "en"): Promise<void> {
-  try {
-    await clientApiFetch(`/api/v1/lms/lessons/${lessonId}/progress`, {
-      method: "POST",
-      locale,
-      body: JSON.stringify({ watched_seconds: watchedSeconds, is_completed: completed }),
-    });
-  } catch {
-    // Offline/preview fallback handled optimistically
-  }
+  await clientApiFetch(`/api/v1/lms/lessons/${lessonId}/progress`, {
+    method: "POST",
+    locale,
+    body: JSON.stringify({ watched_seconds: watchedSeconds, is_completed: completed }),
+  });
 }
 
 export async function postGradebookSyncRequest(payload: { submissionId: string; score: number; maxScore: number }, locale: "ar" | "en"): Promise<void> {
-  try {
-    await clientApiFetch("/api/v1/lms/gradebook-sync", {
-      method: "POST",
-      locale,
-      body: JSON.stringify({
-        source_type: "ASSIGNMENT_SUBMISSION",
-        source_id: payload.submissionId,
-        score: payload.score,
-        max_score: payload.maxScore,
-      }),
-    });
-  } catch {
-    // Offline/preview fallback handled optimistically
-  }
+  await clientApiFetch("/api/v1/lms/gradebook-sync", {
+    method: "POST",
+    locale,
+    body: JSON.stringify({
+      source_type: "ASSIGNMENT_SUBMISSION",
+      source_id: payload.submissionId,
+      score: payload.score,
+      max_score: payload.maxScore,
+    }),
+  });
 }

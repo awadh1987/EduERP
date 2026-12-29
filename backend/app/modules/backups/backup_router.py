@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -534,8 +535,8 @@ async def verify_backup_dry_run_endpoint(
                 },
             )
             await ctrl_db.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Failed to persist backup verify status: %s", exc)
     return report
 
 
@@ -568,8 +569,8 @@ async def trigger_offsite_sync_now() -> dict[str, Any]:
                 {"st": st, "summary": json.dumps(res, ensure_ascii=False)},
             )
             await ctrl_db.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Failed to persist offsite backup sync status: %s", exc)
 
     if st == "FAILED":
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=res.get("error", "Off-site sync failed"))

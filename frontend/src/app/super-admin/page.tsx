@@ -13,23 +13,20 @@ async function fetchInitialTenants(accessToken: string): Promise<SchoolTenantSum
     process.env.INTERNAL_API_BASE_URL ||
     "http://127.0.0.1:8120";
 
-  try {
-    const res = await fetch(`${apiInternalUrl}/api/v1/super-admin/tenants`, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-      cache: "no-store",
-    });
-    if (res.status === 401 || res.status === 403) {
-      return null;
-    }
-    if (res.ok) {
-      return (await res.json()) as SchoolTenantSummary[];
-    }
-  } catch {
-    // Backend unavailable
+  const res = await fetch(`${apiInternalUrl}/api/v1/super-admin/tenants`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
+  });
+  if (res.status === 401 || res.status === 403) {
+    return null;
   }
-  return [];
+  if (!res.ok) {
+    throw new Error(`Super-Admin backend returned HTTP ${res.status}`);
+  }
+  return (await res.json()) as SchoolTenantSummary[];
 }
 
 export default async function SuperAdminPage() {

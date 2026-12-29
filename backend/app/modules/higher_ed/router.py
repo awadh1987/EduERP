@@ -460,11 +460,20 @@ async def public_check_admission_eligibility(
 
 @higher_ed_router.post("/public/admissions/upload-document", status_code=status.HTTP_201_CREATED)
 async def public_upload_admission_document(
+    request: Request,
     file: UploadFile = File(...),
     document_type: str = Query(default="HIGH_SCHOOL_CERT", max_length=60),
     tenant: TenantContext = Depends(resolve_tenant),
 ) -> dict[str, Any]:
     """Uploads an applicant admission document (.pdf/.png/.jpg/.webp) with magic-byte validation."""
+    from app.core.tenancy import redis_client
+    from app.modules.auth.password_policy import check_redis_rate_limit
+
+    client_ip = (request.headers.get("X-Real-IP") or (request.client.host if request.client else "unknown")).strip()
+    allowed, _ = await check_redis_rate_limit(redis_client, f"pub_upload_he:{tenant.tenant_id}:{client_ip}", 20, 300)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many document uploads. Please wait.")
+
     raw_bytes = await file.read()
     try:
         stored = validate_and_store_admission_document(

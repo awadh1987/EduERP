@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { clientApiFetch } from "@/lib/api";
+import { clientApiFetch, sanitizeSafeRedirectUrl } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 
 interface PricingTier {
@@ -111,7 +111,8 @@ export default function ForTeamsPublicPage() {
           manager_password: managerPassword,
         }),
       });
-      router.push(res.redirect_url || "/portal?tab=my_team");
+      const safeNext = sanitizeSafeRedirectUrl(res.redirect_url, { allowSameDomainHttps: false });
+      router.push(safeNext || "/portal?tab=my_team");
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Checkout failed.");
     } finally {

@@ -210,7 +210,7 @@ export default function FinancePayablesHub({
 
   useEffect(() => {
     Promise.all([
-      clientApiFetch<CampusOpt[]>("/api/v1/sis/campuses", { locale }).catch(() => []),
+      clientApiFetch<CampusOpt[]>("/api/v1/campuses", { locale }).catch(() => []),
       clientApiFetch<{ accounts?: GlAccOpt[] }>("/api/v1/finance/coa", { locale }).catch(() => ({ accounts: [] })),
       clientApiFetch<CostCenterOpt[]>("/api/v1/finance/cost-centers", { locale }).catch(() => []),
     ]).then(([cList, coaRes, ccList]) => {

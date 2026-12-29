@@ -254,9 +254,17 @@ class TestPhaseE103MigrationsAndContracts(unittest.TestCase):
         )
 
         tenant_heads, tenant_revs = _extract_alembic_heads(BACKEND_ROOT / "alembic_tenant" / "versions")
-        self.assertEqual(tenant_heads, ["0045_yemen_ministry_integration_and_accreditation"])
+        self.assertEqual(tenant_heads, ["0046_add_missing_fk_indexes"])
+        self.assertEqual(
+            tenant_revs["0046_add_missing_fk_indexes"],
+            "0045_yemen_ministry_integration_and_accreditation",
+        )
         self.assertEqual(
             tenant_revs["0045_yemen_ministry_integration_and_accreditation"],
+            "0044_fixed_assets_custody_store_and_qr_maintenance",
+        )
+        self.assertEqual(
+            tenant_revs["0044_fixed_assets_custody_store_and_qr_maintenance"],
             "0043_academic_hr_workload_and_payroll_gl",
         )
         self.assertEqual(
@@ -836,7 +844,7 @@ class TestSaasBillingCheckoutAndWebhookUnlock(unittest.TestCase):
                     }
                 ),
                 _ScriptedResult(first_val={"id": pay_id}),  # INSERT saas_payments
-                _ScriptedResult(),  # INSERT saas_webhook_events
+                _ScriptedResult(scalar_val="evt-1"),  # INSERT saas_webhook_events
                 _ScriptedResult(),  # UPDATE saas_invoices -> PAID
                 _ScriptedResult(
                     first_val={
@@ -1153,7 +1161,7 @@ class TestTenantStudentPaymentsAndBalancedGL(unittest.TestCase):
                 _ScriptedResult(scalar_val=Decimal("140.000000")),  # SELECT rate FROM fx_rates
                 _ScriptedResult(first_val={"id": receipt_id}),  # INSERT payment_receipts
                 _ScriptedResult(),  # UPDATE student_invoices
-                _ScriptedResult(),  # INSERT tenant_payment_webhook_events
+                _ScriptedResult(scalar_val="evt-1"),  # INSERT tenant_payment_webhook_events
             ]
         )
 
@@ -1564,7 +1572,7 @@ class TestStaffPayoutsAndPayrollDisbursement(unittest.TestCase):
                 ),
                 _ScriptedResult(),  # UPDATE student_wallets
                 _ScriptedResult(),  # INSERT canteen_pos_transactions
-                _ScriptedResult(),  # INSERT tenant_payment_webhook_events
+                _ScriptedResult(scalar_val="evt-1"),  # INSERT tenant_payment_webhook_events
             ]
         )
         captured: list[Any] = []

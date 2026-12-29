@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { sanitizeSafeRedirectUrl } from "@/lib/api";
 import { useLocale } from "@/lib/i18n";
 import {
   AiTtsFallbackError,
@@ -1146,7 +1147,12 @@ export function NextAICopilotDrawer({
 
   function handleActionClick(action: NextCopilotSuggestedAction) {
     if (action.kind === "pdf") {
-      window.open(action.target, "_blank", "noopener,noreferrer");
+      const safeTarget = sanitizeSafeRedirectUrl(action.target, { allowSameDomainHttps: true });
+      if (!safeTarget) {
+        showToast(isAr ? "تم حظر رابط غير آمن." : "Blocked unsafe target URL.");
+        return;
+      }
+      window.open(safeTarget, "_blank", "noopener,noreferrer");
       showToast(isAr ? "جاري فتح الوثيقة الرسمية (PDF)..." : "Opening official PDF...");
       return;
     }
@@ -1160,7 +1166,18 @@ export function NextAICopilotDrawer({
   const providerLabel = formatProviderBadge(undefined, routingPolicy, liveGemini, isAr);
 
   return (
-    <div dir={dir} className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]" onClick={handleDrawerClose}>
+    <div
+      dir={dir}
+      role="dialog"
+      aria-modal="true"
+      aria-label={isAr ? "المساعد الذكي" : "AI Copilot"}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") handleDrawerClose();
+      }}
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]"
+      onClick={handleDrawerClose}
+    >
       <aside
         className="flex h-full w-full max-w-lg flex-col border-s border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}

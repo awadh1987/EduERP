@@ -34,19 +34,22 @@ function isRootPlatformHost(host: string): boolean {
 }
 
 function resolveTenantSlugFromHost(host: string, explicitSlug: string | null): string | null {
-  if (explicitSlug && explicitSlug.trim()) {
-    return explicitSlug.trim().toLowerCase();
-  }
   const clean = (host || "").toLowerCase().split(":")[0];
   const base = getBaseDomain();
-  if (!clean || isRootPlatformHost(clean)) {
+  const isLocalHost = clean === "localhost" || clean === "127.0.0.1";
+  const isApex = clean === base || clean === `www.${base}`;
+  // SCH-HIGH-008: Never allow x-tenant-slug header to spoof a tenant on apex platform hosts.
+  if (isApex) {
     return null;
   }
-  if (clean.endsWith(`.${base}`)) {
+  if (clean && clean.endsWith(`.${base}`)) {
     const sub = clean.slice(0, -(base.length + 1));
     if (sub && !sub.includes(".")) {
       return sub;
     }
+  }
+  if (isLocalHost && explicitSlug && explicitSlug.trim()) {
+    return explicitSlug.trim().toLowerCase();
   }
   return null;
 }
@@ -61,6 +64,7 @@ async function fetchPlatformMotion(): Promise<{
   try {
     const res = await fetch(`${apiInternalUrl}/api/v1/platform/landing-motion`, {
       cache: "no-store",
+      signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
       const data = await res.json();
@@ -96,6 +100,7 @@ async function fetchSchoolLandingPage(): Promise<SchoolLandingData> {
     const res = await fetch(`${apiInternalUrl}/api/v1/cms/landing-page`, {
       headers: reqHeaders,
       cache: "no-store",
+      signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
       return (await res.json()) as SchoolLandingData;
@@ -127,6 +132,7 @@ async function fetchTenantLandingMotion(
     const res = await fetch(`${apiInternalUrl}/api/v1/public/cms/landing-motion`, {
       headers: reqHeaders,
       cache: "no-store",
+      signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
       const data = await res.json();

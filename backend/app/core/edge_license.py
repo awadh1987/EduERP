@@ -10,12 +10,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException, status
-from jose import JWTError, jwt
+try:
+    import jwt as _pyjwt  # type: ignore[import-not-found]
+    from jwt import InvalidTokenError as JWTError  # type: ignore[import-not-found]
+
+    jwt = _pyjwt
+    _USING_PYJWT = True
+except ImportError:
+    from jose import JWTError, jwt  # type: ignore[no-redef]
+
+    _USING_PYJWT = False
 from sqlalchemy import text
 
 import app.core.tenancy as tenancy_mod
@@ -28,6 +38,30 @@ BLOCKED_BILLING_STATUSES: frozenset[str] = frozenset(
     {"SUSPENDED", "EXPIRED", "CANCELLED", "PAST_DUE", "READ_ONLY_GRACE", "UNPAID"}
 )
 TRIAL_STATUSES: frozenset[str] = frozenset({"TRIAL", "TRIALING"})
+
+
+def _get_edge_lease_private_key_pem() -> str:
+    return (os.getenv("EDGE_LICENSE_PRIVATE_KEY_PEM") or "").replace("\\n", "\n").strip()
+
+
+def get_edge_lease_public_key_pem() -> str:
+    env_pub = (os.getenv("EDGE_LICENSE_PUBLIC_KEY_PEM") or "").replace("\\n", "\n").strip()
+    if env_pub:
+        return env_pub
+    priv_pem = _get_edge_lease_private_key_pem()
+    if not priv_pem:
+        return ""
+    from cryptography.hazmat.primitives import serialization
+
+    priv_key = serialization.load_pem_private_key(priv_pem.encode("utf-8"), password=None)
+    return (
+        priv_key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("utf-8")
+    )
 
 
 def _get_edge_lease_signing_secret() -> str:
@@ -84,7 +118,11 @@ def mint_edge_license_lease_jwt(
         "exp": int(expires_dt.timestamp()),
     }
 
-    token = jwt.encode(claims, _get_edge_lease_signing_secret(), algorithm=JWT_ALGORITHM)
+    priv_pem = _get_edge_lease_private_key_pem()
+    if priv_pem:
+        token = jwt.encode(claims, priv_pem, algorithm="EdDSA")
+    else:
+        token = jwt.encode(claims, _get_edge_lease_signing_secret(), algorithm=JWT_ALGORITHM)
     return {
         "lease_token": token,
         "tenant_id": claims["tenant_id"],
@@ -114,12 +152,18 @@ def verify_edge_license_lease_jwt(
 
     options = {"verify_exp": not allow_expired}
     try:
-        claims = jwt.decode(
-            cleaned,
-            _get_edge_lease_signing_secret(),
-            algorithms=[JWT_ALGORITHM],
-            options=options,
-        )
+        pub_pem = get_edge_lease_public_key_pem()
+        header = jwt.get_unverified_header(cleaned)
+        alg = str(header.get("alg") or "").upper()
+        if alg == "EDDSA" and pub_pem:
+            claims = jwt.decode(cleaned, pub_pem, algorithms=["EdDSA"], options=options)
+        else:
+            claims = jwt.decode(
+                cleaned,
+                _get_edge_lease_signing_secret(),
+                algorithms=[JWT_ALGORITHM],
+                options=options,
+            )
     except JWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

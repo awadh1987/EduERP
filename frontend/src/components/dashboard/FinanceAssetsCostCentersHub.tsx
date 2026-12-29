@@ -175,7 +175,7 @@ export default function FinanceAssetsCostCentersHub({
   });
 
   useEffect(() => {
-    clientApiFetch<CampusOpt[]>("/api/v1/sis/campuses", { locale })
+    clientApiFetch<CampusOpt[]>("/api/v1/campuses", { locale })
       .then((list) => {
         if (Array.isArray(list)) setCampuses(list);
       })

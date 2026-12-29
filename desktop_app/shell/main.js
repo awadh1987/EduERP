@@ -40,14 +40,20 @@ function isAllowedNavigationUrl(targetUrl) {
       const host = parsed.hostname.toLowerCase();
       return host === BASE_DOMAIN || host.endsWith(`.${BASE_DOMAIN}`);
     }
-    if (parsed.protocol === "http:" && parsed.hostname.toLowerCase().endsWith(".local")) {
-      return true; // Allow Campus Edge LAN server (e.g. http://edge.school.local)
+    if (
+      process.env.EDUERP_ALLOW_INSECURE_LAN === "true" &&
+      parsed.protocol === "http:" &&
+      parsed.hostname.toLowerCase().endsWith(".local")
+    ) {
+      return true;
     }
     return false;
   } catch {
     return false;
   }
 }
+
+let primaryWindow = null;
 
 function createMainWindow() {
   const startUrl = resolveTargetOrigin();
@@ -102,12 +108,20 @@ function createMainWindow() {
     }
   }
 
+  win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => {
+    callback(false);
+  });
+
+  win.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedNavigationUrl(url)) {
       return { action: "allow" };
     }
     if (url.startsWith("https://")) {
-      shell.openExternal(url).catch(() => {});
+      shell.openExternal(url).catch(() => { });
     }
     return { action: "deny" };
   });
@@ -116,21 +130,37 @@ function createMainWindow() {
     if (!isAllowedNavigationUrl(url)) {
       event.preventDefault();
       if (url.startsWith("https://")) {
-        shell.openExternal(url).catch(() => {});
+        shell.openExternal(url).catch(() => { });
       }
     }
   });
 
   win.loadURL(startUrl).catch(() => {
+    const safeUrlJson = JSON.stringify(startUrl);
     win.loadURL(
       `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
 <html lang="ar" dir="rtl"><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#070b14;color:#f8fafc;font-family:Segoe UI,sans-serif;text-align:center;padding:24px;">
 <div style="max-width:460px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:28px;">
 <h2>🟠 تعذر الاتصال بالخادم — Offline</h2>
 <p style="color:#cbd5e1;font-size:14px;">تحقق من اتصال الإنترنت أو خادم الحرم المحلي ثم أعد المحاولة.</p>
-<button onclick="location.href='${startUrl}'" style="background:#4f46e5;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;">إعادة المحاولة / Retry</button>
+<button id="retry-btn" type="button" style="background:#4f46e5;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;">إعادة المحاولة / Retry</button>
+<script>document.getElementById("retry-btn").addEventListener("click",function(){location.href=${safeUrlJson};});</script>
 </div></body></html>`)}`,
     );
+  });
+  primaryWindow = win;
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (primaryWindow) {
+      if (primaryWindow.isMinimized()) primaryWindow.restore();
+      primaryWindow.show();
+      primaryWindow.focus();
+    }
   });
 }
 
@@ -146,6 +176,7 @@ if (typeof app.setAboutPanelOptions === "function") {
 }
 
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   createMainWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();

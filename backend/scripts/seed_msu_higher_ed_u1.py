@@ -50,9 +50,11 @@ async def seed_msu_higher_ed_u1() -> dict[str, object]:
             f"Safety abort: tenant 'msu' institution_type is {row['institution_type']!r}."
         )
 
+    from urllib.parse import quote_plus as _qp
+
     plain_pwd = decrypt_secret(row["db_password_encrypted"])
     tenant_db_url = (
-        f"postgresql+asyncpg://{row['db_user']}:{plain_pwd}"
+        f"postgresql+asyncpg://{_qp(str(row['db_user']))}:{_qp(plain_pwd)}"
         f"@{row['db_host']}:{row['db_port']}/{row['db_name']}"
     )
 

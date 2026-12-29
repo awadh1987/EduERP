@@ -1,0 +1,32 @@
+[Unit]
+Description=School Education Cloud FastAPI Backend (Hardened Template - SCH-HIGH-014)
+After=network.target postgresql.service pgbouncer.service redis-server.service
+
+[Service]
+Type=simple
+User=schoolerp
+Group=schoolerp
+WorkingDirectory=/opt/school-erp/backend
+EnvironmentFile=/opt/school-erp/backend/.env
+ExecStart=/opt/school-erp/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8120 --workers 2
+Restart=always
+RestartSec=3
+
+# Least-privilege sandboxing (SCH-HIGH-014)
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/opt/school-erp/media
+MemoryMax=1536M
+
+[Install]
+WantedBy=multi-user.target

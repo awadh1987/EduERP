@@ -382,12 +382,20 @@ async def deactivate_tenant_campus(
 
 @sis_router.post("/api/v1/public/admissions/upload-document", status_code=status.HTTP_201_CREATED)
 async def public_upload_school_admission_document(
+    request: Request,
     file: UploadFile = File(...),
     document_type: str = Query(default="STUDENT_DOCUMENT", max_length=60),
     tenant: TenantContext = Depends(resolve_tenant),
 ) -> dict[str, Any]:
     """Uploads an applicant admission document (.pdf/.png/.jpg/.webp) with magic-byte validation for K-12/Kindergarten/Training."""
+    from app.core.tenancy import redis_client
+    from app.modules.auth.password_policy import check_redis_rate_limit
     from app.modules.higher_ed.service import validate_and_store_admission_document
+
+    client_ip = (request.headers.get("X-Real-IP") or (request.client.host if request.client else "unknown")).strip()
+    allowed, _ = await check_redis_rate_limit(redis_client, f"pub_upload_sis:{tenant.tenant_id}:{client_ip}", 20, 300)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many document uploads. Please wait.")
 
     raw_bytes = await file.read()
     try:
@@ -3993,7 +4001,17 @@ async def get_tenant_dashboard_kpi_overview(
 ) -> dict[str, Any]:
     """Live real-DB KPI counters for SchoolAdminDashboard (zero hardcoded placeholder numbers)."""
     async def _has(tbl: str) -> bool:
-        return bool((await db.execute(text(f"SELECT to_regclass('public.{tbl}') IS NOT NULL"))).scalar_one())
+        import re as _re
+        if not _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tbl):
+            return False
+        return bool(
+            (
+                await db.execute(
+                    text("SELECT to_regclass(:fq_tbl) IS NOT NULL"),
+                    {"fq_tbl": f"public.{tbl}"},
+                )
+            ).scalar_one()
+        )
 
     active_students = 0
     if await _has("students"):
